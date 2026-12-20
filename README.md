@@ -1,45 +1,68 @@
 # Modnip
 
-One app for managing mods across Steam games, World of Warcraft addons and Flight Simulator. Built with [Tauri](https://tauri.app): a Rust backend with a web-based interface, about 1.7 MB to install.
+One app for managing mods across Steam games, World of Warcraft addons and Flight Simulator, for Windows. Built with [Tauri](https://tauri.app): a Rust backend with a web-based interface, about 5 MB to install.
 
-![Modnip showing Stardew Valley](docs/screenshot.png)
+Modnip is in **beta**: it works, but expect rough edges. Please use **Report a problem** in the app when something goes wrong.
+
+![Modnip showing World of Warcraft Forever](docs/screenshot.png)
+
+## Games
+
+| Game | Store | Mod loader | Mods go into |
+|---|---|---|---|
+| Stardew Valley | Steam | SMAPI | `Mods` |
+| Hollow Knight | Steam | | `hollow_knight_Data\Managed\Mods` |
+| Hollow Knight: Silksong | Steam | BepInEx (can be installed for you) | `BepInEx\plugins` |
+| Valheim | Steam | BepInEx (can be installed for you) | `BepInEx\plugins` |
+| Railroader | Steam | Unity Mod Manager | `Mods` |
+| Farming Simulator 22 | Steam | | `Documents\My Games\FarmingSimulator2022\mods` |
+| Flight Simulator 2020 | Steam | | `Community` |
+| Flight Simulator 2024 | Steam | | `Community` |
+| World of Warcraft | Battle.net | | `_retail_\Interface\AddOns` |
+| World of Warcraft Forever | Battle.net | | `_forever_\Interface\AddOns` |
+
+Any game's mods folder can be changed in that game's settings.
 
 ## What it does
 
-- Finds your Steam games automatically, including extra Steam library drives, and shows their Steam artwork and logo. WoW and WoW Forever use Blizzard artwork.
-- Keeps each game's mods in one folder. Add mods by zip or folder, drag them onto the window, or search and install them from the Browse mods tab.
+- Finds your Steam games automatically, including extra Steam library drives, and shows their Steam artwork and logo. Finds World of Warcraft and WoW Forever through Battle.net and shows Blizzard artwork.
+- **Play** starts the game through Steam or Battle.net.
+- Keeps each game's mods in one folder. Add mods by zip or folder (Add zip opens in your Downloads folder), drag them onto the window, or search and install them from the Browse mods tab.
 - Turning a mod on links it into the game's mods folder with a folder junction, so each mod lives in one place. Turning it off removes only the link. WoW addon downloads with several addon folders get one link per folder.
 - Presets: save the mods that are on under a name, and switch between presets in one click.
 - Top mods: each game's most popular mods on each site, without searching.
 - Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a preset.
 - Remembers where each installed mod came from and its version, and shows the version in the mod list.
 - Select several mods (or all) and remove them at once.
-- World of Warcraft and World of Warcraft Forever are marked Beta until they've been tested with real addons.
 - Never deletes a mod unless you remove it, and never touches a real folder that's in the way.
-- Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong, Unity Mod Manager for Railroader, with a link to get it when it's missing.
+- Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong and Valheim, Unity Mod Manager for Railroader, with its version when found and a link to get it when it's missing.
+- BepInEx can be installed for you: Modnip downloads the right pack from Thunderstore and puts it next to the game's .exe, keeping any BepInEx settings you already have. It warns first that these files stay in the game's folder after Modnip is uninstalled. Or follow the step-by-step instructions to install it yourself.
 - Notices changes made outside the app (a loader installed, mods copied in) within a few seconds.
+- **Mod site** opens the game's page on its mod site, with a menu to pick the site when a game has more than one.
+- Each game's page shows its store (Steam or Battle.net), linking to its store page.
 - Backup folder: copies mods, presets and custom artwork to a folder you choose (a network share or a OneDrive, Dropbox or Google Drive folder), and brings in what other PCs added. See below.
-- Settings let you hide games you don't play from the sidebar.
 - Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons.
 - Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group.
-- Each game's page shows its store (Steam or Battle.net), linking to its store page.
-- Settings are split into Games, Mod sites, Folders and About. The welcome screen can be shown again from About.
-- Parsnip, the app's mascot, greets you on the welcome screen. See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
+- Settings, top to bottom: **Games** (choose which games show in the sidebar), **Mod sites** (API keys, each listing the games it's for), **Folders** (the global mods folder and the backup folder) and **About** (version, Report a problem, Ko-fi, the welcome screen again).
+- Updates itself: new versions download in the background, a small **Update ready · Restart** button appears in the sidebar, and the update installs when you click it or close the app. Updates are signed, and the app only installs ones signed with Modnip's key.
+- **Report a problem** (bottom right, and in About) opens a GitHub issue with the app version, Windows version and current game filled in.
+- Welcome screen: Parsnip, the app's mascot, greets you in a JRPG-style text box over a pixel-art field at night (waving grass, drifting clouds), with his head popping out over the top of the box. Click to go through his lines. Turning off animations in Windows shows a still version. Click Parsnip in About for a bounce and a chiptune "mrrp". See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
 - Folder paths and versions use JetBrains Mono (bundled under the SIL Open Font License).
-- A small Support link (Ko-fi) sits in the bottom-right corner. Every feature is free; donations are optional.
 - Light and dark mode follow Windows.
 
 ## Support
 
-Modnip is free and open source (GPL-3.0), and every feature is free. If it saves you time, you can support it at [ko-fi.com/modnip](https://ko-fi.com/modnip). Website: [modnip.app](https://modnip.app).
+Modnip is free and open source (GPL-3.0), and every feature is free. If it saves you time, you can support it at [ko-fi.com/modnip](https://ko-fi.com/modnip). The website, [modnip.app](https://modnip.app), is coming soon.
 
 ## Mod sites
 
 | Site | Games | Key | Installs in the app |
 |---|---|---|---|
-| Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Railroader, FS22, Flight Simulator 2020 and 2024 | Optional | Premium accounts only (Nexus's rule) |
+| Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Valheim, Railroader, Farming Simulator 22, Flight Simulator 2020 and 2024 | Optional | Premium accounts only (Nexus's rule) |
 | CurseForge | World of Warcraft | Required (free, from console.curseforge.com) | When the author allows it |
-| Thunderstore | Silksong | None | Yes |
+| Thunderstore | Silksong, Valheim | None | Yes |
+
+World of Warcraft Forever has no mod site yet; add its addons by zip or folder.
 
 Keys are entered in Settings, checked with the site, and stored encrypted with Windows DPAPI in the app's data folder.
 
@@ -84,6 +107,7 @@ Run the tests:
 
     cd src-tauri
     cargo test
+    cargo test -- --ignored   # live tests that talk to the mod sites and Thunderstore
 
 Publish a release (maintainers): `node scripts/release.mjs` builds a signed installer and creates the GitHub release with the `latest.json` the updater reads. It needs the update signing key, which is kept outside the repo (`%USERPROFILE%\.tauri\modnip-updater.key`, or set `TAURI_SIGNING_PRIVATE_KEY_PATH`). Installs only accept updates signed with that key.
 
@@ -93,36 +117,43 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 |---|---|
 | `src-tauri/src/vdf.rs` | Reads Steam's KeyValues files |
 | `src-tauri/src/steam.rs` | Finds Steam, its libraries and installed games |
+| `src-tauri/src/battlenet.rs` | Finds World of Warcraft through Battle.net and starts it |
 | `src-tauri/src/games.rs` | Game definitions: mod folders, mod sites, loaders |
 | `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed |
+| `src-tauri/src/loaders.rs` | Downloads and installs BepInEx packs from Thunderstore |
 | `src-tauri/src/state.rs` | Saved state in `%APPDATA%\app.modnip\state.json` |
-| `src-tauri/src/fileinfo.rs` | Reads a file's version number (SMAPI's) |
+| `src-tauri/src/fileinfo.rs` | Reads a file's version number (for loader versions) |
 | `src-tauri/src/keys.rs` | Encrypted API key storage |
 | `src-tauri/src/icons.rs` | Sidebar icons: finds a game's main .exe and saves its icon as a PNG |
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
 | `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
-| `src-tauri/windows/hooks.nsh` | Uninstaller step that removes links |
 | `src-tauri/src/service.rs` | Ties it together, without the window |
-| `src-tauri/src/lib.rs` | Commands the interface calls |
+| `src-tauri/src/lib.rs` | Commands the interface calls, and the updater |
+| `src-tauri/windows/hooks.nsh` | Uninstaller step that removes links |
 | `src/main.ts`, `src/styles.css`, `index.html` | The interface |
+| `public/` | WoW artwork, Parsnip images, the bundled font |
+| `scripts/release.mjs` | Builds a signed release and publishes it on GitHub |
+| `docs/BRAND.md` | How Parsnip and the app icon are drawn |
 
 ## Where things live
 
-- State: `%APPDATA%\\app.modnip\\state.json` (moved automatically from the old `%APPDATA%\\ModManager` location).
-- Mods: `%APPDATA%\\app.modnip\\mods\\<game key>\\` by default; each game can use its own folder.
-- Keys: `%APPDATA%\\app.modnip\\keys.dat`, encrypted.
-
-Live tests that talk to the mod sites: `cargo test -- --ignored`.
+- State: `%APPDATA%\app.modnip\state.json` (moved automatically from the Python version's `%APPDATA%\ModManager` location).
+- Mods: `%APPDATA%\app.modnip\mods\<game key>\` by default; each game can use its own folder.
+- Keys: `%APPDATA%\app.modnip\keys.dat`, encrypted.
+- Sidebar icon sprites: `%APPDATA%\app.modnip\icons\`.
+- The window's own storage (favorites, sort order, collapsed sidebar): `%LOCALAPPDATA%\app.modnip`.
 
 ## Things to check before trusting it
 
 Mod folder paths in `src-tauri/src/games.rs` marked VERIFY need checking against each game's mod documentation, especially:
 
-- Hollow Knight and Silksong, which depend on their mod loaders.
+- Hollow Knight, which depends on its mod loader.
 - Railroader, where Unity Mod Manager's install folder (`Railroader_Data\Managed\UnityModManager`) is assumed.
+- Farming Simulator 22, whose mods folder is in Documents.
 - Flight Simulator 2020 and 2024, where the Steam Community folder may differ from the Microsoft Store version.
-- World of Warcraft, where the Retail and Forever folder names need to match your install.
+
+World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras, 5 folders), linked into each and removed again.
 
 ## Roadmap
 
@@ -153,23 +184,20 @@ Later:
 - Browser extension to send downloads from sites other than Nexus to Modnip.
 - Sign in to Google Drive, OneDrive and Dropbox directly from the app, so the backup folder works without their desktop apps.
 - Nexus downloads in .7z or .rar format (only .zip can be unpacked so far).
-- Update checks.
+- Check installed mods for newer versions on their mod site.
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
 
 ## History
 
-- 0.10.0: Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. First public release.
+- 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
-
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".
-
 - 0.7.0: 16-bit pixel icons for every game, store shown on each game's page, Parsnip on the welcome screen (hopping after a butterfly), Favorites and sorting in the sidebar, Settings split into categories, Show welcome screen, Ko-fi link, JetBrains Mono for paths and versions.
 - 0.6.0: Sidebar icons from each game's .exe (or Steam's icon), collapsible sidebar, Browse mods tab moved before Top mods and Collections, artwork no longer shifts when switching tabs.
 - 0.5.0: Top mods and Collections tabs (Nexus collections, Thunderstore modpacks, exact versions), mod versions in the list, select and remove several mods, Beta tag for the WoW games.
 - 0.4.0: Backup folder with two-way sync of mods, presets and artwork, one-click OneDrive, Dropbox and Google Drive folders, Railroader, choose which games show in the sidebar, change the global mods folder from Settings.
 - 0.3.0: Clean uninstall, first-launch setup, per-game mods folder, presets, Settings with API keys, Browse mods (Nexus, CurseForge, Thunderstore), remove mods, Steam logos, Blizzard art for WoW, BepInEx check for Silksong, auto-refresh.
-
 - 0.2.0: Rewritten in Tauri (Rust and a web interface). New look, toggles that link straight away, drag and drop, Steam artwork, loader status pill, app icon, dark mode.
 - 0.1.1: Tested on Windows. FS22 no longer shows as found when it isn't installed. Stardew Valley warns when SMAPI is missing. Steam app IDs verified. Shows SMAPI's version.
 - 0.1.0: First version, in Python with Tkinter.
