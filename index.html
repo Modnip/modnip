@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>Modnip</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="app-beta" title="Modnip is in beta. Report problems from the link at the bottom right.">Beta</span>
+          <button id="collapse" class="collapse-button" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2.5" /><path d="M8 4v12" /></svg>
+          </button>
+        </div>
+        <nav class="game-nav" aria-label="Games">
+          <div class="sort-row">
+            <label class="sort-label" for="sort">Sort</label>
+            <select id="sort" class="sort-select">
+              <option value="name">Name</option>
+              <option value="recent">Recently opened</option>
+            </select>
+          </div>
+          <div class="nav-label">Favorites</div>
+          <ul id="favorites" class="game-list"></ul>
+          <div class="nav-label">Installed</div>
+          <ul id="installed" class="game-list"></ul>
+          <div class="nav-label">Not installed</div>
+          <ul id="missing" class="game-list"></ul>
+        </nav>
+        <div class="sidebar-footer">
+          <button id="update" class="update-button" type="button" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10M6 9l4 4 4-4M4 16h12" /></svg>
+            <span class="label">Update ready · Restart</span>
+          </button>
+          <button id="rescan" class="ghost-button" type="button" title="Rescan games">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5" /></svg>
+            <span class="label">Rescan games</span>
+          </button>
+          <button id="settings" class="ghost-button" type="button" title="Settings">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z" /><path d="M16.2 11.6l1.3 1-1.5 2.6-1.6-.6a6 6 0 0 1-1.6.9l-.3 1.7h-3l-.3-1.7a6 6 0 0 1-1.6-.9l-1.6.6-1.5-2.6 1.3-1a6 6 0 0 1 0-1.8l-1.3-1 1.5-2.6 1.6.6a6 6 0 0 1 1.6-.9l.3-1.7h3l.3 1.7a6 6 0 0 1 1.6.9l1.6-.6 1.5 2.6-1.3 1a6 6 0 0 1 0 1.8z" /></svg>
+            <span class="label">Settings</span>
+          </button>
+        </div>
+      </aside>
+
+      <main id="main" class="main" aria-live="polite">
+        <div class="empty-main">
+          <p>Choose a game on the left.</p>
+        </div>
+      </main>
+    </div>
+
+    <div id="toasts" class="toasts" role="status"></div>
+    <div id="drop-hint" class="drop-hint" hidden><div>Drop to add mods</div></div>
+  </body>
+</html>

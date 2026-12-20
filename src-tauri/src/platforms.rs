@@ -1,0 +1,562 @@
+//! Searching and downloading from mod sites: Nexus Mods, CurseForge and Thunderstore.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::games::Source;
+
+const USER_AGENT: &str = concat!("Modnip/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub source: String,
+    /// Identifies the mod to `download_url` (mod id, or Thunderstore's full name).
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub downloads: u64,
+    pub image: Option<String>,
+    pub page_url: String,
+    pub version: String,
+    /// The app can download and add it directly.
+    pub can_install: bool,
+    /// Why it can't, when it can't.
+    pub install_note: Option<String>,
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(30)).build().unwrap()
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    format!("The mod site didn't answer as expected: {e}")
+}
+
+// Nexus Mods
+
+fn nexus_request(req: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+    let req = req.header("Application-Name", "Modnip").header("Application-Version", env!("CARGO_PKG_VERSION"));
+    match key {
+        Some(k) => req.header("apikey", k),
+        None => req,
+    }
+}
+
+/// Checks a Nexus key. Returns (account name, is premium).
+pub async fn nexus_validate(key: &str) -> Result<(String, bool), String> {
+    let resp = nexus_request(client().get("https://api.nexusmods.com/v1/users/validate.json"), Some(key))
+        .send()
+        .await
+        .map_err(err)?;
+    if !resp.status().is_success() {
+        return Err("Nexus Mods didn't accept that key.".into());
+    }
+    let v: Value = resp.json().await.map_err(err)?;
+    Ok((s(&v["name"]), v["is_premium"].as_bool().unwrap_or(false)))
+}
+
+async fn nexus_graphql(query: &str, variables: Value) -> Result<Value, String> {
+    let body = json!({ "query": query, "variables": variables });
+    let resp = nexus_request(client().post("https://api.nexusmods.com/v2/graphql"), None)
+        .json(&body)
+        .send()
+        .await
+        .map_err(err)?;
+    let v: Value = resp.json().await.map_err(err)?;
+    if let Some(e) = v["errors"].get(0) {
+        return Err(err(s(&e["message"])));
+    }
+    Ok(v)
+}
+
+/// Search a game's mods. An empty search lists the most endorsed mods.
+async fn nexus_search(domain: &str, query: &str, premium: bool) -> Result<Vec<SearchResult>, String> {
+    const FIELDS: &str = "nodes { modId name summary author version downloads pictureUrl }";
+    let v = if query.trim().is_empty() {
+        let gql = format!("query($domain: String!) {{ mods(filter: {{ gameDomainName: [{{ value: $domain }}] }}, sort: [{{ endorsements: {{ direction: DESC }} }}], count: 25) {{ {FIELDS} }} }}");
+        nexus_graphql(&gql, json!({ "domain": domain })).await?
+    } else {
+        let gql = format!("query($domain: String!, $name: String!) {{ mods(filter: {{ gameDomainName: [{{ value: $domain }}], name: [{{ value: $name, op: WILDCARD }}] }}, sort: [{{ endorsements: {{ direction: DESC }} }}], count: 25) {{ {FIELDS} }} }}");
+        nexus_graphql(&gql, json!({ "domain": domain, "name": query })).await?
+    };
+    let nodes = v["data"]["mods"]["nodes"].as_array().cloned().unwrap_or_default();
+    Ok(nodes
+        .iter()
+        .map(|m| {
+            let id = m["modId"].as_u64().unwrap_or_default().to_string();
+            SearchResult {
+                source: "nexus".into(),
+                page_url: format!("https://www.nexusmods.com/{domain}/mods/{id}"),
+                id,
+                name: s(&m["name"]),
+                author: s(&m["author"]),
+                summary: s(&m["summary"]),
+                downloads: m["downloads"].as_u64().unwrap_or_default(),
+                image: m["pictureUrl"].as_str().map(str::to_string),
+                version: s(&m["version"]),
+                can_install: premium,
+                install_note: (!premium).then(|| {
+                    "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
+                }),
+            }
+        })
+        .collect())
+}
+
+/// `id` is a mod id (its main file is used) or "modId:fileId" for an exact file.
+async fn nexus_download_url(domain: &str, id: &str, key: &str) -> Result<String, String> {
+    if let Some((mod_id, file_id)) = id.split_once(':') {
+        return nexus_file_link(domain, mod_id, file_id, key).await;
+    }
+    let mod_id = id;
+    let files: Value = nexus_request(
+        client().get(format!("https://api.nexusmods.com/v1/games/{domain}/mods/{mod_id}/files.json?category=main")),
+        Some(key),
+    )
+    .send()
+    .await
+    .map_err(err)?
+    .json()
+    .await
+    .map_err(err)?;
+    let list = files["files"].as_array().cloned().unwrap_or_default();
+    let file = list
+        .iter()
+        .find(|f| f["is_primary"].as_bool() == Some(true))
+        .or_else(|| list.iter().max_by_key(|f| f["uploaded_timestamp"].as_u64().unwrap_or_default()))
+        .ok_or("This mod has no main file to download.")?;
+    let file_id = file["file_id"].as_u64().unwrap_or_default().to_string();
+    nexus_file_link(domain, mod_id, &file_id, key).await
+}
+
+async fn nexus_file_link(domain: &str, mod_id: &str, file_id: &str, key: &str) -> Result<String, String> {
+    let resp = nexus_request(
+        client().get(format!(
+            "https://api.nexusmods.com/v1/games/{domain}/mods/{mod_id}/files/{file_id}/download_link.json"
+        )),
+        Some(key),
+    )
+    .send()
+    .await
+    .map_err(err)?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err("Nexus only allows downloads from other apps for Premium accounts.".into());
+    }
+    let links: Value = resp.json().await.map_err(err)?;
+    links[0]["URI"].as_str().map(str::to_string).ok_or_else(|| "Nexus didn't give a download link.".into())
+}
+
+// CurseForge
+
+async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
+    let resp = client()
+        .get(format!("https://api.curseforge.com{path}"))
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(err)?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err("CurseForge didn't accept the API key. Check it in Settings.".into());
+    }
+    resp.error_for_status().map_err(err)?.json().await.map_err(err)
+}
+
+pub async fn curseforge_validate(key: &str) -> Result<(), String> {
+    curseforge_get("/v1/games/1", key).await.map(|_| ())
+}
+
+async fn curseforge_search(game_id: u32, version_type: u32, query: &str, key: &str) -> Result<Vec<SearchResult>, String> {
+    let q: String = url_encode(query);
+    let v = curseforge_get(
+        &format!(
+            "/v1/mods/search?gameId={game_id}&gameVersionTypeId={version_type}&searchFilter={q}&sortField=2&sortOrder=desc&pageSize=25"
+        ),
+        key,
+    )
+    .await?;
+    let mods = v["data"].as_array().cloned().unwrap_or_default();
+    Ok(mods
+        .iter()
+        .map(|m| {
+            let allowed = m["allowModDistribution"].as_bool() != Some(false);
+            let file = m["latestFilesIndexes"]
+                .as_array()
+                .and_then(|idx| idx.iter().find(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64)))
+                .cloned();
+            let file_id = file.as_ref().and_then(|f| f["fileId"].as_u64());
+            SearchResult {
+                source: "curseforge".into(),
+                id: format!("{}:{}", m["id"].as_u64().unwrap_or_default(), file_id.unwrap_or_default()),
+                name: s(&m["name"]),
+                author: m["authors"].get(0).map(|a| s(&a["name"])).unwrap_or_default(),
+                summary: s(&m["summary"]),
+                downloads: m["downloadCount"].as_f64().unwrap_or_default() as u64,
+                image: m["logo"]["thumbnailUrl"].as_str().map(str::to_string),
+                page_url: s(&m["links"]["websiteUrl"]),
+                version: file.as_ref().map(|f| s(&f["filename"])).unwrap_or_default(),
+                can_install: allowed && file_id.is_some(),
+                install_note: (!allowed).then(|| "The author only allows downloads from CurseForge itself.".into()),
+            }
+        })
+        .collect())
+}
+
+async fn curseforge_download_url(id: &str, key: &str) -> Result<String, String> {
+    let (mod_id, file_id) = id.split_once(':').ok_or("Unknown CurseForge file.")?;
+    let v = curseforge_get(&format!("/v1/mods/{mod_id}/files/{file_id}/download-url"), key).await?;
+    v["data"].as_str().map(str::to_string).ok_or_else(|| "The author only allows downloads from CurseForge itself.".into())
+}
+
+// Thunderstore: one public list per community, kept for ten minutes.
+
+static THUNDERSTORE_CACHE: Mutex<Option<HashMap<String, (Instant, Vec<Value>)>>> = Mutex::new(None);
+
+async fn thunderstore_packages(community: &str) -> Result<Vec<Value>, String> {
+    if let Some((at, list)) = THUNDERSTORE_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(community)) {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Ok(list.clone());
+        }
+    }
+    let list: Vec<Value> = client()
+        .get(format!("https://thunderstore.io/c/{community}/api/v1/package/"))
+        .send()
+        .await
+        .map_err(err)?
+        .json()
+        .await
+        .map_err(err)?;
+    THUNDERSTORE_CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(community.into(), (Instant::now(), list.clone()));
+    Ok(list)
+}
+
+async fn thunderstore_search(community: &str, query: &str) -> Result<Vec<SearchResult>, String> {
+    let needle = query.to_lowercase();
+    let mut hits: Vec<(u64, SearchResult)> = thunderstore_packages(community)
+        .await?
+        .iter()
+        .filter(|p| p["is_deprecated"].as_bool() != Some(true) && !is_modpack(p))
+        .filter_map(|p| {
+            let latest = p["versions"].get(0)?;
+            let name = s(&p["name"]);
+            let summary = s(&latest["description"]);
+            let matches = needle.is_empty()
+                || name.to_lowercase().replace('_', " ").contains(&needle)
+                || name.to_lowercase().contains(&needle)
+                || summary.to_lowercase().contains(&needle);
+            if !matches {
+                return None;
+            }
+            let downloads: u64 = p["versions"].as_array()?.iter().filter_map(|v| v["downloads"].as_u64()).sum();
+            Some((
+                downloads,
+                SearchResult {
+                    source: "thunderstore".into(),
+                    id: s(&p["full_name"]),
+                    name: name.replace('_', " "),
+                    author: s(&p["owner"]),
+                    summary,
+                    downloads,
+                    image: latest["icon"].as_str().map(str::to_string),
+                    page_url: s(&p["package_url"]),
+                    version: s(&latest["version_number"]),
+                    can_install: true,
+                    install_note: None,
+                },
+            ))
+        })
+        .collect();
+    hits.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(hits.into_iter().take(25).map(|(_, r)| r).collect())
+}
+
+/// `full_name` is "Owner-Name" (latest version) or "Owner-Name-1.2.3" for an exact version.
+async fn thunderstore_download_url(community: &str, full_name: &str) -> Result<String, String> {
+    if let Some((owner, name, version)) = split_thunderstore(full_name) {
+        return Ok(format!("https://thunderstore.io/package/download/{owner}/{name}/{version}/"));
+    }
+    let list = thunderstore_packages(community).await?;
+    let package = list.iter().find(|p| p["full_name"].as_str() == Some(full_name)).ok_or("That package wasn't found.")?;
+    package["versions"][0]["download_url"].as_str().map(str::to_string).ok_or_else(|| "No download for that package.".into())
+}
+
+// Collections: Nexus collections and Thunderstore modpacks.
+
+fn is_modpack(p: &Value) -> bool {
+    p["categories"].as_array().is_some_and(|c| c.iter().any(|x| x.as_str() == Some("Modpacks")))
+}
+
+/// Split "Owner-Name-1.2.3" into its parts. Thunderstore owners and names use `_`, never `-`.
+fn split_thunderstore(id: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = id.splitn(3, '-');
+    let (owner, name, version) = (parts.next()?, parts.next()?, parts.next()?);
+    version.split('.').all(|n| n.parse::<u32>().is_ok()).then_some((owner, name, version))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionInfo {
+    pub source: String,
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub summary: String,
+    pub image: Option<String>,
+    pub mod_count: u64,
+    pub downloads: u64,
+    pub page_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionMod {
+    /// What `download_url` needs for this exact version.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub page_url: String,
+    pub optional: bool,
+}
+
+async fn nexus_collections(domain: &str) -> Result<Vec<CollectionInfo>, String> {
+    let gql = "query($domain: String!) { collectionsV2(filter: { gameDomain: [{ value: $domain }] }, sort: [{ endorsements: { direction: DESC } }], count: 24) { nodes { name slug summary totalDownloads tileImage { thumbnailUrl(size: small) } latestPublishedRevision { modCount } user { name } } } }";
+    let v = nexus_graphql(gql, json!({ "domain": domain })).await?;
+    let nodes = v["data"]["collectionsV2"]["nodes"].as_array().cloned().unwrap_or_default();
+    Ok(nodes
+        .iter()
+        .map(|c| {
+            let slug = s(&c["slug"]);
+            CollectionInfo {
+                source: "nexus".into(),
+                page_url: format!("https://www.nexusmods.com/games/{domain}/collections/{slug}"),
+                id: slug,
+                name: s(&c["name"]),
+                author: s(&c["user"]["name"]),
+                summary: s(&c["summary"]),
+                image: c["tileImage"]["thumbnailUrl"].as_str().map(str::to_string),
+                mod_count: c["latestPublishedRevision"]["modCount"].as_u64().unwrap_or_default(),
+                downloads: c["totalDownloads"].as_u64().unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
+async fn nexus_collection_mods(domain: &str, slug: &str) -> Result<Vec<CollectionMod>, String> {
+    let gql = "query($slug: String!, $domain: String!) { collectionRevision(slug: $slug, domainName: $domain, viewAdultContent: false) { modFiles { optional fileId file { version mod { modId name } } } } }";
+    let v = nexus_graphql(gql, json!({ "slug": slug, "domain": domain })).await?;
+    let files = v["data"]["collectionRevision"]["modFiles"].as_array().cloned().unwrap_or_default();
+    Ok(files
+        .iter()
+        .filter(|f| f["file"]["mod"]["modId"].as_u64().is_some())
+        .map(|f| {
+            let mod_id = f["file"]["mod"]["modId"].as_u64().unwrap_or_default();
+            CollectionMod {
+                id: format!("{mod_id}:{}", f["fileId"].as_u64().unwrap_or_default()),
+                name: s(&f["file"]["mod"]["name"]),
+                version: s(&f["file"]["version"]),
+                page_url: format!("https://www.nexusmods.com/{domain}/mods/{mod_id}"),
+                optional: f["optional"].as_bool().unwrap_or(false),
+            }
+        })
+        .collect())
+}
+
+async fn thunderstore_collections(community: &str) -> Result<Vec<CollectionInfo>, String> {
+    let mut packs: Vec<CollectionInfo> = thunderstore_packages(community)
+        .await?
+        .iter()
+        .filter(|p| is_modpack(p) && p["is_deprecated"].as_bool() != Some(true))
+        .filter_map(|p| {
+            let latest = p["versions"].get(0)?;
+            Some(CollectionInfo {
+                source: "thunderstore".into(),
+                id: s(&p["full_name"]),
+                name: s(&p["name"]).replace('_', " "),
+                author: s(&p["owner"]),
+                summary: s(&latest["description"]),
+                image: latest["icon"].as_str().map(str::to_string),
+                mod_count: latest["dependencies"].as_array().map_or(0, |d| d.len() as u64),
+                downloads: p["versions"].as_array()?.iter().filter_map(|v| v["downloads"].as_u64()).sum(),
+                page_url: s(&p["package_url"]),
+            })
+        })
+        .collect();
+    packs.sort_by(|a, b| b.downloads.cmp(&a.downloads));
+    packs.truncate(24);
+    Ok(packs)
+}
+
+async fn thunderstore_collection_mods(community: &str, full_name: &str) -> Result<Vec<CollectionMod>, String> {
+    let list = thunderstore_packages(community).await?;
+    let pack = list.iter().find(|p| p["full_name"].as_str() == Some(full_name)).ok_or("That modpack wasn't found.")?;
+    let deps = pack["versions"][0]["dependencies"].as_array().cloned().unwrap_or_default();
+    Ok(deps
+        .iter()
+        .filter_map(|d| d.as_str())
+        .filter_map(|d| split_thunderstore(d).map(|parts| (d, parts)))
+        // The loader itself (BepInExPack) isn't a mod; the app shows it at the top right instead.
+        .filter(|(_, (_, name, _))| !name.starts_with("BepInExPack"))
+        .map(|(d, (owner, name, version))| CollectionMod {
+            id: d.to_string(),
+            name: name.replace('_', " "),
+            version: version.to_string(),
+            page_url: format!("https://thunderstore.io/c/{community}/p/{owner}/{name}/"),
+            optional: false,
+        })
+        .collect())
+}
+
+pub async fn collections(source: Source) -> Result<Vec<CollectionInfo>, String> {
+    match source {
+        Source::Nexus(domain) => nexus_collections(domain).await,
+        Source::Thunderstore(community) => thunderstore_collections(community).await,
+        Source::CurseForge { .. } => Ok(Vec::new()),
+    }
+}
+
+pub async fn collection_mods(source: Source, id: &str) -> Result<Vec<CollectionMod>, String> {
+    match source {
+        Source::Nexus(domain) => nexus_collection_mods(domain, id).await,
+        Source::Thunderstore(community) => thunderstore_collection_mods(community, id).await,
+        Source::CurseForge { .. } => Ok(Vec::new()),
+    }
+}
+
+// Shared
+
+fn url_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+pub struct KeyInfo {
+    pub nexus: Option<String>,
+    pub nexus_premium: bool,
+    pub curseforge: Option<String>,
+}
+
+pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<SearchResult>, String> {
+    match source {
+        Source::Nexus(domain) => nexus_search(domain, query, keys.nexus.is_some() && keys.nexus_premium).await,
+        Source::CurseForge { game_id, version_type } => {
+            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
+            curseforge_search(game_id, version_type, query, key).await
+        }
+        Source::Thunderstore(community) => thunderstore_search(community, query).await,
+    }
+}
+
+pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<String, String> {
+    match source {
+        Source::Nexus(domain) => {
+            let key = keys.nexus.as_deref().ok_or("Add a Nexus Mods API key in Settings.")?;
+            nexus_download_url(domain, id, key).await
+        }
+        Source::CurseForge { .. } => {
+            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings.")?;
+            curseforge_download_url(id, key).await
+        }
+        Source::Thunderstore(community) => thunderstore_download_url(community, id).await,
+    }
+}
+
+/// Download a file to `dest`. Only https links are followed.
+pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Refusing a download link that isn't https.".into());
+    }
+    let resp = client().get(url).timeout(Duration::from_secs(600)).send().await.map_err(err)?;
+    let bytes = resp.error_for_status().map_err(err)?.bytes().await.map_err(err)?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(dest, &bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_search_text() {
+        assert_eq!(url_encode("deadly boss mods"), "deadly%20boss%20mods");
+        assert_eq!(url_encode("a&b=c"), "a%26b%3Dc");
+    }
+}
+
+#[cfg(test)]
+mod live {
+    //! Talks to the real sites. Run with: cargo test -- --ignored
+    use super::*;
+
+    fn no_keys() -> KeyInfo {
+        KeyInfo { nexus: None, nexus_premium: false, curseforge: None }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn nexus_search_finds_lookup_anything() {
+        let r = search(Source::Nexus("stardewvalley"), "lookup anything", &no_keys()).await.unwrap();
+        assert_eq!(r[0].name, "Lookup Anything");
+        assert!(!r[0].can_install, "free/no key can't install from Nexus");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn thunderstore_search_and_download() {
+        let r = search(Source::Thunderstore("hollow-knight-silksong"), "", &no_keys()).await.unwrap();
+        assert!(!r.is_empty());
+        let url = download_url(Source::Thunderstore("hollow-knight-silksong"), &r[1].id, &no_keys()).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        download(&url, &tmp.path().join("p.zip")).await.unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(tmp.path().join("p.zip")).unwrap()).unwrap();
+        assert!(zip.by_name("manifest.json").is_ok(), "{} has a manifest", r[1].name);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn curseforge_without_key_says_so() {
+        let e = search(Source::CurseForge { game_id: 1, version_type: 517 }, "details", &no_keys()).await.unwrap_err();
+        assert!(e.contains("Settings"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn nexus_top_mods_and_collections() {
+        let top = search(Source::Nexus("stardewvalley"), "", &no_keys()).await.unwrap();
+        assert_eq!(top.len(), 25);
+        let cols = collections(Source::Nexus("stardewvalley")).await.unwrap();
+        assert!(!cols.is_empty());
+        let mods = collection_mods(Source::Nexus("stardewvalley"), &cols[0].id).await.unwrap();
+        assert!(mods.len() > 5 && mods[0].id.contains(':'), "{} has mods with exact files", cols[0].name);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn thunderstore_modpack_pinned_download() {
+        let src = Source::Thunderstore("hollow-knight-silksong");
+        let packs = collections(src).await.unwrap();
+        assert!(!packs.is_empty());
+        let mods = collection_mods(src, &packs[0].id).await.unwrap();
+        assert!(!mods.is_empty() && mods.iter().all(|m| !m.name.starts_with("BepInExPack")));
+        let url = download_url(src, &mods[0].id, &no_keys()).await.unwrap();
+        assert!(url.contains(&mods[0].version));
+        let tmp = tempfile::tempdir().unwrap();
+        download(&url, &tmp.path().join("p.zip")).await.unwrap();
+        assert!(zip::ZipArchive::new(std::fs::File::open(tmp.path().join("p.zip")).unwrap()).is_ok());
+    }
+}

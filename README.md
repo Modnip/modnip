@@ -1,0 +1,175 @@
+# Modnip
+
+One app for managing mods across Steam games, World of Warcraft addons and Flight Simulator. Built with [Tauri](https://tauri.app): a Rust backend with a web-based interface, about 1.7 MB to install.
+
+![Modnip showing Stardew Valley](docs/screenshot.png)
+
+## What it does
+
+- Finds your Steam games automatically, including extra Steam library drives, and shows their Steam artwork and logo. WoW and WoW Forever use Blizzard artwork.
+- Keeps each game's mods in one folder. Add mods by zip or folder, drag them onto the window, or search and install them from the Browse mods tab.
+- Turning a mod on links it into the game's mods folder with a folder junction, so each mod lives in one place. Turning it off removes only the link. WoW addon downloads with several addon folders get one link per folder.
+- Presets: save the mods that are on under a name, and switch between presets in one click.
+- Top mods: each game's most popular mods on each site, without searching.
+- Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a preset.
+- Remembers where each installed mod came from and its version, and shows the version in the mod list.
+- Select several mods (or all) and remove them at once.
+- World of Warcraft and World of Warcraft Forever are marked Beta until they've been tested with real addons.
+- Never deletes a mod unless you remove it, and never touches a real folder that's in the way.
+- Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong, Unity Mod Manager for Railroader, with a link to get it when it's missing.
+- Notices changes made outside the app (a loader installed, mods copied in) within a few seconds.
+- Backup folder: copies mods, presets and custom artwork to a folder you choose (a network share or a OneDrive, Dropbox or Google Drive folder), and brings in what other PCs added. See below.
+- Settings let you hide games you don't play from the sidebar.
+- Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons.
+- Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group.
+- Each game's page shows its store (Steam or Battle.net), linking to its store page.
+- Settings are split into Games, Mod sites, Folders and About. The welcome screen can be shown again from About.
+- Parsnip, the app's mascot, greets you on the welcome screen. See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
+- Folder paths and versions use JetBrains Mono (bundled under the SIL Open Font License).
+- A small Support link (Ko-fi) sits in the bottom-right corner. Every feature is free; donations are optional.
+- Light and dark mode follow Windows.
+
+## Support
+
+Modnip is free and open source (GPL-3.0), and every feature is free. If it saves you time, you can support it at [ko-fi.com/modnip](https://ko-fi.com/modnip). Website: [modnip.app](https://modnip.app).
+
+## Mod sites
+
+| Site | Games | Key | Installs in the app |
+|---|---|---|---|
+| Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Railroader, FS22, Flight Simulator 2020 and 2024 | Optional | Premium accounts only (Nexus's rule) |
+| CurseForge | World of Warcraft | Required (free, from console.curseforge.com) | When the author allows it |
+| Thunderstore | Silksong | None | Yes |
+
+Keys are entered in Settings, checked with the site, and stored encrypted with Windows DPAPI in the app's data folder.
+
+## Backup folder
+
+Choose a backup folder in Settings, or on first launch to bring in mods from another PC. Inside it the app keeps:
+
+| Path | Contents |
+|---|---|
+| `<Game name>\\<mod>\\` | One folder per game, named so it's easy to browse |
+| `.modnip\\presets.json` | Every game's presets |
+| `.modnip\\art\\` | Custom artwork |
+
+- **Sync now** copies mods that are only on one side to the other. When a mod is on both sides with different files, the copy that changed most recently wins. Nothing is ever deleted from either side.
+- Presets merge by name; the most recently saved copy wins.
+- The app checks the folder when its window comes to the front and once a minute, and shows a banner on a game's page when the folder has mods this PC doesn't (or the other way round).
+- OneDrive, Dropbox and Google Drive folders found on the PC are offered as one-click choices. Their desktop apps do the uploading.
+- A network share needs Windows to have its login saved. If it can't be reached, the banner says so.
+- The folder starts empty in every install; the path you choose is saved only in your own settings file.
+
+## Clean uninstall
+
+- Settings, keys and (by default) mods all live in `%APPDATA%\\app.modnip`. Ticking “Delete the application data” in the uninstaller removes that folder.
+- Before removing files, the uninstaller runs `modnip.exe --remove-links`, which removes every link the app made in game folders. Only recorded links are removed.
+- If you keep mods somewhere else (chosen at first launch or in a game's settings), that folder is yours and stays.
+
+## Install
+
+Download `Modnip_<version>_x64-setup.exe` from [Releases](https://github.com/Modnip/modnip/releases) and run it, or run `src-tauri\target\release\bundle\nsis\Modnip_<version>_x64-setup.exe` after building. Windows SmartScreen may say it doesn't recognise the app, because it isn't code-signed yet: choose **More info → Run anyway**.
+
+Modnip updates itself. When a new version is out, an **Update ready · Restart** button appears in the sidebar; the update also installs the next time you close the app. It installs for your user only, with a Start menu shortcut. No admin rights needed.
+
+## Build it
+
+Needs Rust (rustup), Node.js LTS, and the Visual Studio C++ build tools. WebView2 is already part of Windows 11.
+
+    npm install
+    npm run tauri dev       # run with live reload while developing
+    npm run tauri build     # make the installer
+
+Run the tests:
+
+    cd src-tauri
+    cargo test
+
+Publish a release (maintainers): `node scripts/release.mjs` builds a signed installer and creates the GitHub release with the `latest.json` the updater reads. It needs the update signing key, which is kept outside the repo (`%USERPROFILE%\.tauri\modnip-updater.key`, or set `TAURI_SIGNING_PRIVATE_KEY_PATH`). Installs only accept updates signed with that key.
+
+## Code layout
+
+| Path | What's in it |
+|---|---|
+| `src-tauri/src/vdf.rs` | Reads Steam's KeyValues files |
+| `src-tauri/src/steam.rs` | Finds Steam, its libraries and installed games |
+| `src-tauri/src/games.rs` | Game definitions: mod folders, mod sites, loaders |
+| `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed |
+| `src-tauri/src/state.rs` | Saved state in `%APPDATA%\app.modnip\state.json` |
+| `src-tauri/src/fileinfo.rs` | Reads a file's version number (SMAPI's) |
+| `src-tauri/src/keys.rs` | Encrypted API key storage |
+| `src-tauri/src/icons.rs` | Sidebar icons: finds a game's main .exe and saves its icon as a PNG |
+| `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
+| `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
+| `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
+| `src-tauri/windows/hooks.nsh` | Uninstaller step that removes links |
+| `src-tauri/src/service.rs` | Ties it together, without the window |
+| `src-tauri/src/lib.rs` | Commands the interface calls |
+| `src/main.ts`, `src/styles.css`, `index.html` | The interface |
+
+## Where things live
+
+- State: `%APPDATA%\\app.modnip\\state.json` (moved automatically from the old `%APPDATA%\\ModManager` location).
+- Mods: `%APPDATA%\\app.modnip\\mods\\<game key>\\` by default; each game can use its own folder.
+- Keys: `%APPDATA%\\app.modnip\\keys.dat`, encrypted.
+
+Live tests that talk to the mod sites: `cargo test -- --ignored`.
+
+## Things to check before trusting it
+
+Mod folder paths in `src-tauri/src/games.rs` marked VERIFY need checking against each game's mod documentation, especially:
+
+- Hollow Knight and Silksong, which depend on their mod loaders.
+- Railroader, where Unity Mod Manager's install folder (`Railroader_Data\Managed\UnityModManager`) is assumed.
+- Flight Simulator 2020 and 2024, where the Steam Community folder may differ from the Microsoft Store version.
+- World of Warcraft, where the Retail and Forever folder names need to match your install.
+
+## Roadmap
+
+Soon:
+- Paste a mod's download link to install it.
+- Handle Nexus's "Mod Manager Download" button (nxm:// links), which also works for free Nexus accounts.
+- Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
+- A mock-up of the modnip.app website, hosted locally first.
+- Leave chosen games or mods out of the backup folder.
+- Browse the backup folder (a NAS or home server share) from another PC, with Upload and Download buttons and a block list of mods that never get uploaded; automatic two-way sync becomes a setting you can turn off.
+- SteamGridDB artwork (banners, logos, sidebar icons) picked in the app, and adding non-Steam games to Steam.
+- Custom games: add a game that isn't on the list (its folder, mods folder and artwork), with a Play button.
+- New custom 16-bit game icons, hand-made where the generated ones don't read well (Farming Simulator, Flight Simulator).
+- Merge mods when moving a game's own folder back into the global mods folder, asking before replacing a mod that's in both.
+- Share a mod list with a friend: export a preset with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
+
+Later:
+- Game servers: match a server's mods (for example Valheim or Minecraft) so friends joining get the same mods and versions.
+- Mac and Linux, including the Steam Deck (symlinks instead of junctions, Proton game paths).
+- Minecraft Java and Bedrock with Modrinth, CurseForge modpacks, and other launchers (Epic, GOG, Xbox app, Prism).
+- List games in your Steam library that support mods, not just installed ones (needs a Steam Web API key).
+- Match existing mod or backup folders to games when their names don't follow Modnip's scheme.
+- Creator presets: turn a mod list from a YouTube video's description into a preset; later, let creators publish lists through Modnip.
+- Discord: sign in, update posts in a channel, and commands to look up friends' mod lists with open-in-Modnip links.
+- Sync mods between friends' PCs without a network share, by signing in (for example with Discord): each PC downloads the shared mod list's mods from the original sites, so nothing is re-hosted.
+- A phone app (iOS and Android) to browse and control Modnip on the PC; a web page served by Modnip could come first.
+- See friends' and other people's mod lists (playlists) in the app. Needs a small sharing service; mod-list sharing by file or code comes first.
+- Browser extension to send downloads from sites other than Nexus to Modnip.
+- Sign in to Google Drive, OneDrive and Dropbox directly from the app, so the backup folder works without their desktop apps.
+- Nexus downloads in .7z or .rar format (only .zip can be unpacked so far).
+- Update checks.
+- Airport or map features for flight sims.
+- A Parsnip dino-style mini game.
+
+## History
+
+- 0.10.0: Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. First public release.
+- 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
+
+- 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".
+
+- 0.7.0: 16-bit pixel icons for every game, store shown on each game's page, Parsnip on the welcome screen (hopping after a butterfly), Favorites and sorting in the sidebar, Settings split into categories, Show welcome screen, Ko-fi link, JetBrains Mono for paths and versions.
+- 0.6.0: Sidebar icons from each game's .exe (or Steam's icon), collapsible sidebar, Browse mods tab moved before Top mods and Collections, artwork no longer shifts when switching tabs.
+- 0.5.0: Top mods and Collections tabs (Nexus collections, Thunderstore modpacks, exact versions), mod versions in the list, select and remove several mods, Beta tag for the WoW games.
+- 0.4.0: Backup folder with two-way sync of mods, presets and artwork, one-click OneDrive, Dropbox and Google Drive folders, Railroader, choose which games show in the sidebar, change the global mods folder from Settings.
+- 0.3.0: Clean uninstall, first-launch setup, per-game mods folder, presets, Settings with API keys, Browse mods (Nexus, CurseForge, Thunderstore), remove mods, Steam logos, Blizzard art for WoW, BepInEx check for Silksong, auto-refresh.
+
+- 0.2.0: Rewritten in Tauri (Rust and a web interface). New look, toggles that link straight away, drag and drop, Steam artwork, loader status pill, app icon, dark mode.
+- 0.1.1: Tested on Windows. FS22 no longer shows as found when it isn't installed. Stardew Valley warns when SMAPI is missing. Steam app IDs verified. Shows SMAPI's version.
+- 0.1.0: First version, in Python with Tkinter.

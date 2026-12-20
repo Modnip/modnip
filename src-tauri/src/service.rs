@@ -1,0 +1,770 @@
+//! Ties games, Steam detection, saved state and linking together.
+//! Nothing here depends on the window, so it can be tested on its own.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::fileinfo;
+use crate::games::{self, GAMES, Game};
+use crate::linker;
+use crate::state::{Origin, Preset, State};
+use crate::steam::Installed;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoaderStatus {
+    pub name: String,
+    pub url: String,
+    /// None when the loader isn't installed.
+    pub version: Option<String>,
+    /// The app can install it for you.
+    pub installable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStatus {
+    pub key: String,
+    pub name: String,
+    pub steam_appid: Option<u32>,
+    pub found: bool,
+    pub install_dir: Option<String>,
+    pub target_dir: Option<String>,
+    pub mod_site: String,
+    pub needs_manual_install: bool,
+    pub loader: Option<LoaderStatus>,
+    /// Sites that can be searched for this game's mods ("nexus", "curseforge", "thunderstore").
+    pub sources: Vec<String>,
+    /// Not tested with real mods yet.
+    pub beta: bool,
+    /// Where the game comes from: "Steam", "Battle.net" or "Other".
+    pub store: String,
+    /// Websites with mods for this game, as (name, address).
+    pub mod_sites: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModInfo {
+    pub name: String,
+    pub enabled: bool,
+    /// Where it was installed from, when it came from a mod site.
+    pub origin: Option<Origin>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetInfo {
+    pub name: String,
+    pub count: usize,
+}
+
+/// Everything the game page shows below the header.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDetail {
+    pub mods: Vec<ModInfo>,
+    pub presets: Vec<PresetInfo>,
+    pub active_preset: Option<String>,
+    /// The enabled mods no longer match the active preset.
+    pub preset_changed: bool,
+    pub mods_dir: String,
+    pub mods_dir_is_default: bool,
+}
+
+fn install_dir_for(game: &Game, state: &State, installed: &HashMap<u32, Installed>) -> Option<PathBuf> {
+    if let Some(found) = game.steam_appid.and_then(|id| installed.get(&id)) {
+        return Some(found.install_dir.clone());
+    }
+    if game.needs_manual_install {
+        let dir = state.game_ref(game.key).map(|g| g.install_dir.as_str()).unwrap_or("");
+        if !dir.is_empty() && Path::new(dir).exists() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    // Battle.net games are found on their own; a folder chosen by hand (above) still wins.
+    if let Some(product) = game.battlenet {
+        return crate::battlenet::find_wow(product);
+    }
+    None
+}
+
+pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed>) -> GameStatus {
+    let install_dir = install_dir_for(game, state, installed);
+    // A game only counts as found when its install folder is known, even if its
+    // mods live under Documents (like FS22).
+    let target_dir = install_dir.as_deref().map(|dir| games::mods_target(game, dir));
+    let loader = match (&game.loader, &install_dir) {
+        (Some(loader), Some(dir)) => {
+            let version = dir
+                .join(loader.file)
+                .exists()
+                .then(|| fileinfo::file_version(&dir.join(loader.version_file)).unwrap_or_else(|| "installed".into()));
+            Some(LoaderStatus { name: loader.name.into(), url: loader.url.into(), version, installable: loader.pack.is_some() })
+        }
+        _ => None,
+    };
+    GameStatus {
+        key: game.key.into(),
+        name: game.name.into(),
+        steam_appid: game.steam_appid,
+        found: install_dir.is_some(),
+        install_dir: install_dir.map(|p| p.to_string_lossy().to_string()),
+        target_dir: target_dir.map(|p| p.to_string_lossy().to_string()),
+        mod_site: game.mod_site.into(),
+        needs_manual_install: game.needs_manual_install,
+        loader,
+        sources: game.sources.iter().map(|s| s.id().to_string()).collect(),
+        beta: games::BETA.contains(&game.key),
+        store: games::store(game).into(),
+        mod_sites: games::mod_sites(game),
+    }
+}
+
+pub fn detect_games(state: &State, installed: &HashMap<u32, Installed>) -> Vec<GameStatus> {
+    GAMES.iter().map(|g| status_for(g, state, installed)).collect()
+}
+
+/// Names of the mod folders kept for this game.
+fn mod_names(state: &State, key: &str) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(state.central_dir(key)) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+pub fn list_mods(state: &State, key: &str) -> Vec<ModInfo> {
+    let enabled: BTreeSet<&str> =
+        state.game_ref(key).map(|g| g.enabled.iter().map(String::as_str).collect()).unwrap_or_default();
+    let origins = state.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
+    mod_names(state, key)
+        .into_iter()
+        .map(|name| ModInfo { enabled: enabled.contains(name.as_str()), origin: origins.get(&name).cloned(), name })
+        .collect()
+}
+
+fn same_set(a: &[String], b: &[String]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+pub fn detail(state: &State, key: &str) -> GameDetail {
+    let mods = list_mods(state, key);
+    let game = state.game_ref(key).cloned().unwrap_or_default();
+    let active = game.presets.iter().find(|p| p.name == game.active_preset);
+    let mods_dir = state.central_dir(key);
+    GameDetail {
+        presets: game.presets.iter().map(|p| PresetInfo { name: p.name.clone(), count: p.mods.len() }).collect(),
+        active_preset: active.map(|p| p.name.clone()),
+        preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
+        mods_dir_is_default: mods_dir == state.default_dir(key),
+        mods_dir: mods_dir.to_string_lossy().into(),
+        mods,
+    }
+}
+
+fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let to = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Move a folder, falling back to copy-then-delete when it's on another drive.
+fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_dir(from, to)?;
+    fs::remove_dir_all(from)
+}
+
+/// Put `incoming` in place as the mod folder `name`, replacing an older copy.
+fn install_folder(state: &State, key: &str, incoming: &Path, name: &str) -> io::Result<String> {
+    let dest = state.central_dir(key).join(name);
+    if dest.exists() {
+        // An update: the link (if any) points at this path, so it keeps working.
+        fs::remove_dir_all(&dest)?;
+    }
+    move_dir(incoming, &dest)?;
+    Ok(name.to_string())
+}
+
+pub fn add_mod_folder(state: &State, key: &str, source: &Path) -> io::Result<String> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| io::Error::other("That folder has no name"))?
+        .to_string_lossy()
+        .to_string();
+    let central = state.central_dir(key);
+    if source.starts_with(&central) {
+        return Err(io::Error::other("That folder is already in the mods folder."));
+    }
+    let staging = central.join(format!(".incoming-{name}"));
+    let _ = fs::remove_dir_all(&staging);
+    copy_dir(source, &staging)?;
+    install_folder(state, key, &staging, &name)
+}
+
+/// Unpack a mod zip. A zip that holds a single folder (the usual layout) becomes that
+/// folder; otherwise the zip's name is used. WoW keeps the zip's layout, because its
+/// addon folders are linked one by one.
+pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Option<&str>) -> io::Result<String> {
+    let game = games::by_key(key).ok_or_else(|| io::Error::other("Unknown game"))?;
+    let stem = zip_path
+        .file_stem()
+        .ok_or_else(|| io::Error::other("That zip has no name"))?
+        .to_string_lossy()
+        .to_string();
+    let central = state.central_dir(key);
+    let staging = central.join(format!(".incoming-{stem}"));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+    let result = (|| {
+        let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).map_err(io::Error::other)?;
+        // `extract` refuses entries that would escape the folder (like "../x").
+        archive.extract(&staging).map_err(io::Error::other)?;
+        let entries: Vec<_> = fs::read_dir(&staging)?.flatten().collect();
+        let single_dir = entries.len() == 1 && entries[0].file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if single_dir && !game.link_children {
+            let inner = entries[0].path();
+            let name = preferred_name.map(str::to_string).unwrap_or_else(|| entries[0].file_name().to_string_lossy().to_string());
+            install_folder(state, key, &inner, &name)
+        } else {
+            let name = preferred_name.map(str::to_string).unwrap_or(stem.clone());
+            let moved = install_folder(state, key, &staging, &name)?;
+            Ok(moved)
+        }
+    })();
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+/// Delete a mod: unlink it from the game first, then remove its folder.
+pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
+    set_enabled(state, key, name, false);
+    let dir = state.central_dir(key).join(name);
+    let game = state.game(key);
+    if !game.linked_dir.is_empty() {
+        let names = link_names_for(key, name, &dir);
+        let linked_dir = PathBuf::from(&game.linked_dir);
+        linker::remove_named(&linked_dir, &names);
+        game.links.retain(|l| !names.contains(l));
+    }
+    for preset in &mut state.game(key).presets {
+        preset.mods.retain(|m| m != name);
+    }
+    state.game(key).origins.remove(name);
+    if dir.is_dir() { fs::remove_dir_all(dir) } else { Ok(()) }
+}
+
+pub fn set_enabled(state: &mut State, key: &str, name: &str, enabled: bool) {
+    let game = state.game(key);
+    let has = game.enabled.iter().any(|n| n == name);
+    if enabled && !has {
+        game.enabled.push(name.to_string());
+    }
+    if !enabled && has {
+        game.enabled.retain(|n| n != name);
+    }
+}
+
+/// Link names one mod produces: the mod itself, or for WoW each folder inside it.
+fn link_names_for(key: &str, name: &str, dir: &Path) -> Vec<String> {
+    let children = games::by_key(key).is_some_and(|g| g.link_children);
+    if !children {
+        return vec![name.to_string()];
+    }
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Link enabled mods into the game. Returns warnings.
+pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> {
+    let Some(target) = &status.target_dir else {
+        return Ok(vec!["The game's folder wasn't found, so nothing was linked.".into()]);
+    };
+    let key = status.key.as_str();
+    let central = state.central_dir(key);
+    let mut warnings = Vec::new();
+    let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let enabled: Vec<String> =
+        state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
+    for name in &enabled {
+        let dir = central.join(name);
+        let children = games::by_key(key).is_some_and(|g| g.link_children);
+        for link in link_names_for(key, name, &dir) {
+            let source = if children { dir.join(&link) } else { dir.clone() };
+            if entries.contains_key(&link) {
+                warnings.push(format!("{link} is in more than one mod, so only the first was linked."));
+                continue;
+            }
+            entries.insert(link, source);
+        }
+    }
+    let game = state.game(key);
+    let previous: BTreeSet<String> = game.links.iter().cloned().collect();
+    // If the game's mods folder moved, take the old links down first.
+    if !game.linked_dir.is_empty() && Path::new(&game.linked_dir) != Path::new(target) {
+        linker::remove_named(Path::new(&game.linked_dir), &game.links);
+    }
+    let previous = if Path::new(&game.linked_dir) == Path::new(target) { previous } else { BTreeSet::new() };
+    let (present, more) = linker::sync(Path::new(target), &entries, &previous)?;
+    warnings.extend(more);
+    game.links = present.into_iter().collect();
+    game.linked_dir = target.clone();
+    game.enabled = enabled;
+    Ok(warnings)
+}
+
+/// Remove every link this app made, in every game. Used by the uninstaller.
+/// Mods stay enabled in the saved state, so reinstalling restores them.
+pub fn remove_all_links(state: &mut State) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (key, game) in state.games.iter_mut() {
+        if game.linked_dir.is_empty() || game.links.is_empty() {
+            continue;
+        }
+        let kept = linker::remove_named(Path::new(&game.linked_dir), &game.links);
+        problems.extend(kept.iter().map(|n| format!("{key}: {n}")));
+        game.links = kept;
+    }
+    problems
+}
+
+/// Recreate links for enabled mods in installed games (after an update or reinstall).
+pub fn resync_all(state: &mut State, installed: &HashMap<u32, Installed>) {
+    for game in GAMES {
+        let has_enabled = state.game_ref(game.key).is_some_and(|g| !g.enabled.is_empty());
+        if !has_enabled {
+            continue;
+        }
+        let status = status_for(game, state, installed);
+        if status.found {
+            let _ = apply(state, &status);
+        }
+    }
+}
+
+/// Move this game's mods to another folder. Links are taken down first and remade after.
+pub fn move_mods_dir(state: &mut State, status: &GameStatus, new_dir: &Path) -> io::Result<()> {
+    let key = status.key.as_str();
+    let old = state.central_dir(key);
+    if new_dir == old {
+        return Ok(());
+    }
+    if let Some(target) = &status.target_dir {
+        if new_dir.starts_with(target) {
+            return Err(io::Error::other("Mods can't be kept inside the game's own mods folder."));
+        }
+    }
+    if new_dir.starts_with(&old) {
+        return Err(io::Error::other("Choose a folder outside the current mods folder."));
+    }
+    if new_dir.exists() && fs::read_dir(new_dir)?.next().is_some() {
+        return Err(io::Error::other("Choose an empty folder, so nothing already there gets mixed in."));
+    }
+    let game = state.game(key);
+    if !game.linked_dir.is_empty() {
+        let kept = linker::remove_named(Path::new(&game.linked_dir), &game.links);
+        game.links = kept;
+    }
+    fs::create_dir_all(new_dir)?;
+    if old.exists() {
+        for entry in fs::read_dir(&old)?.flatten() {
+            move_dir(&entry.path(), &new_dir.join(entry.file_name()))?;
+        }
+        let _ = fs::remove_dir(&old);
+    }
+    let is_default = new_dir == state.default_dir(key);
+    state.game(key).mods_dir = if is_default { String::new() } else { new_dir.to_string_lossy().into() };
+    if status.found {
+        apply(state, status)?;
+    }
+    Ok(())
+}
+
+/// How many mods sit in the default folder (games without their own folder).
+pub fn mods_in_root(state: &State) -> usize {
+    GAMES
+        .iter()
+        .filter(|g| state.game_ref(g.key).is_none_or(|s| s.mods_dir.is_empty()))
+        .map(|g| mod_names(state, g.key).len())
+        .sum()
+}
+
+/// Change the default mods folder. With `move_mods`, each game's mods move along
+/// (games with their own folder stay put). Without it, mods left behind are no longer
+/// listed and their links are taken down.
+pub fn change_mods_root(
+    state: &mut State,
+    new_root: &Path,
+    statuses: &[GameStatus],
+    move_mods: bool,
+) -> io::Result<()> {
+    let old_root = PathBuf::from(&state.central_root);
+    if new_root == old_root {
+        return Ok(());
+    }
+    for status in statuses {
+        if let Some(target) = &status.target_dir {
+            if new_root.starts_with(target) {
+                return Err(io::Error::other(format!("That folder is inside {}'s own mods folder.", status.name)));
+            }
+        }
+    }
+    let uses_default: Vec<&GameStatus> =
+        statuses.iter().filter(|s| state.game_ref(&s.key).is_none_or(|g| g.mods_dir.is_empty())).collect();
+    if move_mods {
+        // Check everything first, so a problem doesn't leave mods half moved.
+        for status in &uses_default {
+            let dest = new_root.join(&status.key);
+            if dest.exists() && fs::read_dir(&dest)?.next().is_some() && !mod_names(state, &status.key).is_empty() {
+                return Err(io::Error::other(format!("{} already has files in the new folder.", status.name)));
+            }
+        }
+        for status in &uses_default {
+            if !mod_names(state, &status.key).is_empty() {
+                move_mods_dir(state, status, &new_root.join(&status.key))?;
+            }
+        }
+    }
+    state.central_root = new_root.to_string_lossy().into();
+    // Games moved above now match the new default, so they don't need their own folder.
+    for status in &uses_default {
+        let key = status.key.as_str();
+        if state.game_ref(key).is_some_and(|g| Path::new(&g.mods_dir) == state.default_dir(key)) {
+            state.game(key).mods_dir.clear();
+        }
+        if !move_mods && status.found {
+            apply(state, status)?;
+        }
+    }
+    let _ = fs::remove_dir(&old_root); // only if it ended up empty
+    Ok(())
+}
+
+// Presets
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the preset a name.".into());
+    }
+    let game = state.game(key);
+    let mods = game.enabled.clone();
+    match game.presets.iter_mut().find(|p| p.name == name) {
+        Some(existing) => {
+            existing.mods = mods;
+            existing.updated = now();
+        }
+        None => game.presets.push(Preset { name: name.into(), mods, updated: now() }),
+    }
+    game.active_preset = name.into();
+    Ok(())
+}
+
+/// Turn on exactly the preset's mods. Returns mods the preset names that are no longer installed.
+pub fn use_preset(state: &mut State, key: &str, name: &str) -> Result<Vec<String>, String> {
+    let available: BTreeSet<String> = mod_names(state, key).into_iter().collect();
+    let game = state.game(key);
+    let preset = game.presets.iter().find(|p| p.name == name).ok_or("That preset doesn't exist.")?.clone();
+    let (present, missing): (Vec<String>, Vec<String>) = preset.mods.into_iter().partition(|m| available.contains(m));
+    game.enabled = present;
+    game.active_preset = name.into();
+    Ok(missing)
+}
+
+pub fn delete_preset(state: &mut State, key: &str, name: &str) {
+    let game = state.game(key);
+    game.presets.retain(|p| p.name != name);
+    if game.active_preset == name {
+        game.active_preset.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn installed_at(appid: u32, dir: &Path) -> HashMap<u32, Installed> {
+        HashMap::from([(appid, Installed { name: String::new(), install_dir: dir.to_path_buf() })])
+    }
+
+    fn temp_state(root: &Path) -> State {
+        State { central_root: root.join("central").to_string_lossy().into(), ..State::default() }
+    }
+
+    fn write_zip(path: &Path, files: &[&str]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for file in files {
+            zip.start_file(*file, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn documents_game_not_found_without_install() {
+        let statuses = detect_games(&State::default(), &HashMap::new());
+        let fs22 = statuses.iter().find(|s| s.key == "fs22").unwrap();
+        assert!(!fs22.found);
+        assert!(fs22.target_dir.is_none());
+    }
+
+    #[test]
+    fn missing_loader_is_reported_then_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = installed_at(413150, tmp.path());
+        let stardew = status_for(games::by_key("stardew").unwrap(), &State::default(), &installed);
+        assert!(stardew.found);
+        assert_eq!(stardew.loader.as_ref().unwrap().version, None);
+        fs::write(tmp.path().join("StardewModdingAPI.exe"), "").unwrap();
+        let stardew = status_for(games::by_key("stardew").unwrap(), &State::default(), &installed);
+        assert!(stardew.loader.unwrap().version.is_some());
+    }
+
+    #[test]
+    fn add_enable_apply_disable_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("Stardew Valley");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut state = temp_state(tmp.path());
+
+        let source = tmp.path().join("downloads/LookupAnything");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("manifest.json"), "{}").unwrap();
+        let name = add_mod_folder(&state, "stardew", &source).unwrap();
+        assert_eq!(list_mods(&state, "stardew")[0].name, name);
+
+        let status = status_for(games::by_key("stardew").unwrap(), &state, &installed_at(413150, &game_dir));
+        set_enabled(&mut state, "stardew", &name, true);
+        assert!(apply(&mut state, &status).unwrap().is_empty());
+        assert!(game_dir.join("Mods/LookupAnything/manifest.json").exists());
+
+        set_enabled(&mut state, "stardew", &name, false);
+        apply(&mut state, &status).unwrap();
+        assert!(!game_dir.join("Mods/LookupAnything").exists());
+        assert!(state.central_dir("stardew").join("LookupAnything/manifest.json").exists());
+
+        set_enabled(&mut state, "stardew", &name, true);
+        apply(&mut state, &status).unwrap();
+        remove_mod(&mut state, "stardew", &name).unwrap();
+        assert!(fs::symlink_metadata(game_dir.join("Mods/LookupAnything")).is_err(), "link removed");
+        assert!(list_mods(&state, "stardew").is_empty());
+    }
+
+    #[test]
+    fn zip_with_one_folder_becomes_that_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = temp_state(tmp.path());
+        let zip_path = tmp.path().join("Lookup Anything 1.40-541-1-40.zip");
+        write_zip(&zip_path, &["LookupAnything/manifest.json", "LookupAnything/LookupAnything.dll"]);
+        let name = add_mod_zip(&state, "stardew", &zip_path, None).unwrap();
+        assert_eq!(name, "LookupAnything");
+        assert!(state.central_dir("stardew").join("LookupAnything/manifest.json").exists());
+        assert!(!state.central_dir("stardew").join(".incoming-Lookup Anything 1.40-541-1-40").exists());
+    }
+
+    #[test]
+    fn zip_with_loose_files_uses_zip_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = temp_state(tmp.path());
+        let zip_path = tmp.path().join("CJB Cheats Menu.zip");
+        write_zip(&zip_path, &["manifest.json", "CJBCheatsMenu.dll"]);
+        assert_eq!(add_mod_zip(&state, "stardew", &zip_path, None).unwrap(), "CJB Cheats Menu");
+    }
+
+    /// Links a real addon zip (WOW_ZIP) into the real WoW install found through Battle.net,
+    /// checks every addon folder arrives in AddOns, then removes the links again.
+    #[test]
+    #[ignore]
+    fn real_wow_install_links_and_unlinks() {
+        let zip_path = PathBuf::from(std::env::var("WOW_ZIP").expect("set WOW_ZIP"));
+        for key in ["wow-retail", "wow-forever"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut state = temp_state(tmp.path());
+            let game = games::by_key(key).unwrap();
+            let status = status_for(game, &state, &HashMap::new());
+            let install = status.install_dir.clone().expect("WoW not found through Battle.net");
+            let addons = PathBuf::from(status.target_dir.clone().unwrap());
+            println!("{key}: {install} -> {}", addons.display());
+            let before: Vec<_> = fs::read_dir(&addons).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+            let name = add_mod_zip(&state, key, &zip_path, None).unwrap();
+            set_enabled(&mut state, key, &name, true);
+            apply(&mut state, &status).unwrap();
+            let folders: Vec<_> = fs::read_dir(state.central_dir(key).join(&name)).unwrap().flatten().map(|e| e.file_name()).collect();
+            for f in &folders {
+                assert!(addons.join(f).join(format!("{}.toc", f.to_string_lossy())).exists() || addons.join(f).is_dir(), "{f:?} missing");
+                assert!(linker::is_link(&addons.join(f)), "{f:?} isn't a link");
+            }
+            println!("{key}: linked {} addon folders", folders.len());
+            set_enabled(&mut state, key, &name, false);
+            apply(&mut state, &status).unwrap();
+            let after: Vec<_> = fs::read_dir(&addons).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+            assert_eq!(before, after, "AddOns should be back as it was");
+        }
+    }
+
+    #[test]
+    fn wow_links_each_addon_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wow = tmp.path().join("World of Warcraft");
+        fs::create_dir_all(&wow).unwrap();
+        let mut state = temp_state(tmp.path());
+        state.game("wow-retail").install_dir = wow.to_string_lossy().into();
+        let zip_path = tmp.path().join("Details.zip");
+        write_zip(&zip_path, &["Details/Details.toc", "Details_Compare/Details_Compare.toc"]);
+        let name = add_mod_zip(&state, "wow-retail", &zip_path, None).unwrap();
+        assert_eq!(name, "Details");
+
+        let status = status_for(games::by_key("wow-retail").unwrap(), &state, &HashMap::new());
+        set_enabled(&mut state, "wow-retail", &name, true);
+        apply(&mut state, &status).unwrap();
+        let addons = wow.join(r"_retail_\Interface\AddOns");
+        assert!(addons.join("Details/Details.toc").exists());
+        assert!(addons.join("Details_Compare/Details_Compare.toc").exists());
+
+        set_enabled(&mut state, "wow-retail", &name, false);
+        apply(&mut state, &status).unwrap();
+        assert!(fs::read_dir(&addons).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn uninstall_removes_links_and_startup_restores_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("Stardew Valley");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(game_dir.join("Mods/MyOwnMod")).unwrap();
+        let mut state = temp_state(tmp.path());
+        fs::create_dir_all(state.central_dir("stardew").join("A")).unwrap();
+        let installed = installed_at(413150, &game_dir);
+        let status = status_for(games::by_key("stardew").unwrap(), &state, &installed);
+        set_enabled(&mut state, "stardew", "A", true);
+        apply(&mut state, &status).unwrap();
+        assert!(linker::is_link(&game_dir.join("Mods/A")));
+
+        assert!(remove_all_links(&mut state).is_empty());
+        assert!(fs::symlink_metadata(game_dir.join("Mods/A")).is_err());
+        assert!(game_dir.join("Mods/MyOwnMod").is_dir(), "a real folder is never touched");
+        assert_eq!(state.games["stardew"].enabled, vec!["A"]);
+
+        resync_all(&mut state, &installed);
+        assert!(linker::is_link(&game_dir.join("Mods/A")));
+    }
+
+    #[test]
+    fn moving_mods_folder_keeps_mods_and_relinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("Stardew Valley");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut state = temp_state(tmp.path());
+        fs::create_dir_all(state.central_dir("stardew").join("A")).unwrap();
+        fs::write(state.central_dir("stardew").join("A/manifest.json"), "{}").unwrap();
+        let status = status_for(games::by_key("stardew").unwrap(), &state, &installed_at(413150, &game_dir));
+        set_enabled(&mut state, "stardew", "A", true);
+        apply(&mut state, &status).unwrap();
+
+        let new_dir = tmp.path().join("BigDrive/StardewMods");
+        move_mods_dir(&mut state, &status, &new_dir).unwrap();
+        assert!(new_dir.join("A/manifest.json").exists());
+        assert_eq!(state.central_dir("stardew"), new_dir);
+        assert!(game_dir.join("Mods/A/manifest.json").exists(), "link points at the new place");
+
+        let full = tmp.path().join("Full");
+        fs::create_dir_all(full.join("something")).unwrap();
+        assert!(move_mods_dir(&mut state, &status, &full).is_err(), "won't mix into a non-empty folder");
+    }
+
+    #[test]
+    fn changing_mods_root_moves_mods_and_keeps_custom_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("Stardew Valley");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut state = temp_state(tmp.path());
+        fs::create_dir_all(state.central_dir("stardew").join("A")).unwrap();
+        let custom = tmp.path().join("Custom/HK");
+        state.game("hollow-knight").mods_dir = custom.to_string_lossy().into();
+        fs::create_dir_all(custom.join("HKMod")).unwrap();
+        let installed = installed_at(413150, &game_dir);
+        let statuses = detect_games(&state, &installed);
+        let stardew = statuses.iter().find(|s| s.key == "stardew").unwrap().clone();
+        set_enabled(&mut state, "stardew", "A", true);
+        apply(&mut state, &stardew).unwrap();
+        assert_eq!(mods_in_root(&state), 1);
+
+        let new_root = tmp.path().join("D/Mods");
+        change_mods_root(&mut state, &new_root, &statuses, true).unwrap();
+        assert!(new_root.join("stardew/A").is_dir());
+        assert_eq!(state.central_dir("stardew"), new_root.join("stardew"));
+        assert!(state.games["stardew"].mods_dir.is_empty(), "follows the new default");
+        assert!(linker::is_link(&game_dir.join("Mods/A")));
+        assert_eq!(state.central_dir("hollow-knight"), custom, "own folder untouched");
+        assert!(custom.join("HKMod").is_dir());
+        assert!(!tmp.path().join("central").exists(), "empty old folder removed");
+
+        let elsewhere = tmp.path().join("E/Mods");
+        change_mods_root(&mut state, &elsewhere, &statuses, false).unwrap();
+        assert!(new_root.join("stardew/A").is_dir(), "left where it was");
+        assert!(fs::symlink_metadata(game_dir.join("Mods/A")).is_err(), "its link is taken down");
+    }
+
+    #[test]
+    fn presets_save_switch_and_report_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = temp_state(tmp.path());
+        for m in ["A", "B", "C"] {
+            fs::create_dir_all(state.central_dir("stardew").join(m)).unwrap();
+        }
+        set_enabled(&mut state, "stardew", "A", true);
+        set_enabled(&mut state, "stardew", "B", true);
+        save_preset(&mut state, "stardew", "Farming").unwrap();
+        let d = detail(&state, "stardew");
+        assert_eq!(d.active_preset.as_deref(), Some("Farming"));
+        assert!(!d.preset_changed);
+
+        set_enabled(&mut state, "stardew", "C", true);
+        assert!(detail(&state, "stardew").preset_changed);
+        save_preset(&mut state, "stardew", "Everything").unwrap();
+
+        assert!(use_preset(&mut state, "stardew", "Farming").unwrap().is_empty());
+        let mut enabled = state.games["stardew"].enabled.clone();
+        enabled.sort();
+        assert_eq!(enabled, vec!["A", "B"]);
+
+        fs::remove_dir_all(state.central_dir("stardew").join("B")).unwrap();
+        assert_eq!(use_preset(&mut state, "stardew", "Farming").unwrap(), vec!["B"]);
+
+        delete_preset(&mut state, "stardew", "Farming");
+        assert_eq!(detail(&state, "stardew").active_preset, None);
+        assert!(save_preset(&mut state, "stardew", "  ").is_err());
+    }
+}

@@ -1,0 +1,1447 @@
+import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open } from "@tauri-apps/plugin-dialog";
+import { downloadDir } from "@tauri-apps/api/path";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+type Loader = { name: string; url: string; version: string | null; installable: boolean };
+type Game = {
+  key: string;
+  name: string;
+  steamAppid: number | null;
+  found: boolean;
+  installDir: string | null;
+  targetDir: string | null;
+  modSite: string;
+  needsManualInstall: boolean;
+  loader: Loader | null;
+  sources: string[];
+  beta: boolean;
+  store: string;
+  modSites: [string, string][];
+};
+type Origin = { source: string; id: string; version: string };
+type Mod = { name: string; enabled: boolean; origin: Origin | null };
+type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
+type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
+type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
+type Detail = {
+  mods: Mod[];
+  presets: { name: string; count: number }[];
+  activePreset: string | null;
+  presetChanged: boolean;
+  modsDir: string;
+  modsDirIsDefault: boolean;
+};
+type Changed = { detail: Detail; warnings: string[] };
+type KeyStatus = { id: string; hint: string | null; note: string | null };
+type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; lastSync: number };
+type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number };
+type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: number; art: number; errors: string[] };
+type Result = {
+  source: string; id: string; name: string; author: string; summary: string; downloads: number;
+  image: string | null; pageUrl: string; version: string; canInstall: boolean; installNote: string | null;
+};
+
+const STEAM_ART = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
+/** Artwork for games that aren't on Steam. */
+const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
+  "wow-retail": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-retail-hero.jpg" },
+  "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
+};
+const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore" };
+
+let games: Game[] = [];
+let appVersion = "";
+getVersion().then((v) => { appVersion = v; }).catch(() => {});
+let detail: Detail | null = null;
+let currentKey: string | null = localStorage.getItem("lastGame");
+let tab: "installed" | "top" | "collections" | "browse" = "installed";
+let top = { key: "", source: "", results: [] as Result[], loading: false, error: "" };
+let cols = { key: "", source: "", list: null as CollectionList | null, loading: false, error: "" };
+let selected = new Set<string>();
+let search = { key: "", source: "", query: "", results: [] as Result[], loading: false, searched: false, error: "" };
+let busy = new Set<string>();
+let hidden = new Set<string>();
+/** Sidebar icons from the app: each installed game's .exe icon, else Steam's. */
+let gameIcons: Record<string, string> = {};
+let syncInfo: SyncCheck | null = null;
+let syncing = false;
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+/** Small DOM helper: el("div", { class: "x", onClick }, child, "text"). Text is always set safely. */
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | boolean | ((e: Event) => void) | undefined> = {},
+  ...children: (Node | string | null | false | undefined)[]
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value === undefined || value === false) continue;
+    if (typeof value === "function") node.addEventListener(name.slice(2).toLowerCase(), value);
+    else if (value === true) node.setAttribute(name, "");
+    else node.setAttribute(name, value);
+  }
+  for (const child of children) if (child) node.append(child);
+  return node;
+}
+
+function icon(path: string): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of path.split("|")) {
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+const ICONS = {
+  heart: "M10 16.5S3 12.4 3 7.6A3.6 3.6 0 0 1 10 6a3.6 3.6 0 0 1 7 1.6c0 4.8-7 8.9-7 8.9z",
+  star: "M10 2.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z",
+  starOn: "M10 2.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z",
+  bag: "M5 7h10l-1 10H6zM7.5 7a2.5 2.5 0 0 1 5 0",
+  play: "M7 4.5v11l9-5.5z",
+  plus: "M10 4v12M4 10h12",
+  globe: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z",
+  chevron: "M6 8l4 4 4-4",
+  flag: "M5 17V3.5M5 4h9l-2 3.2L14 10.5H5",
+  folder: "M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l2 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z",
+  zip: "M6 2.5h5.5L15 6v11.5H6zM11 2.5V6h4M9 7h1M9 9h1M9 11h1",
+  arrow: "M7 13l6-6M8 7h5v5",
+  gear: "M10 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z|M16.2 11.6l1.3 1-1.5 2.6-1.6-.6a6 6 0 0 1-1.6.9l-.3 1.7h-3l-.3-1.7a6 6 0 0 1-1.6-.9l-1.6.6-1.5-2.6 1.3-1a6 6 0 0 1 0-1.8l-1.3-1 1.5-2.6 1.6.6a6 6 0 0 1 1.6-.9l.3-1.7h3l.3 1.7a6 6 0 0 1 1.6.9l1.6-.6 1.5 2.6-1.3 1a6 6 0 0 1 0 1.8z",
+  search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
+  trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
+  download: "M10 3v10M6 9l4 4 4-4M4 16h12",
+  refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
+  key: "M7.5 12.5a4 4 0 1 1 2.8-1.2L17 18M14 15l1.5-1.5M12 13l1.5-1.5",
+  close: "M5 5l10 10M15 5L5 15",
+  sync: "M4 8a6 6 0 0 1 10.5-3M16 4v3.5h-3.5M16 12a6 6 0 0 1-10.5 3M4 16v-3.5h3.5",
+};
+
+function toast(message: string, kind: "info" | "warn" | "error" = "info") {
+  const node = el("div", { class: `toast toast-${kind}` }, message);
+  $("toasts").append(node);
+  const life = kind === "info" ? 2600 : 6000;
+  setTimeout(() => node.classList.add("leaving"), life);
+  setTimeout(() => node.remove(), life + 400);
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    toast(String(e), "error");
+    return undefined;
+  }
+}
+
+function button(label: string, iconPath: string | null, onClick: () => void, cls = "button", disabled = false) {
+  return el("button", { class: cls, type: "button", onClick, disabled }, iconPath ? icon(iconPath) : null, label);
+}
+
+function iconButton(label: string, iconPath: string, onClick: () => void, cls = "icon-button") {
+  return el("button", { class: cls, type: "button", title: label, "aria-label": label, onClick }, icon(iconPath));
+}
+
+const fmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+
+// Modals
+
+function modal(title: string, body: (Node | string | null)[], actions: HTMLElement[], opts: { wide?: boolean; dismissable?: boolean } = {}) {
+  const dismissable = opts.dismissable ?? true;
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && dismissable) close(); };
+  const dialog = el("div", { class: `modal${opts.wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
+    el("div", { class: "modal-head" }, el("h2", {}, title), dismissable ? iconButton("Close", ICONS.close, () => close()) : null),
+    el("div", { class: "modal-body" }, ...body),
+    actions.length ? el("div", { class: "modal-actions" }, ...actions) : null,
+  );
+  const overlay = el("div", { class: "overlay", onMousedown: (e) => { if (e.target === overlay && dismissable) close(); } }, dialog);
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+  const scroller = dialog.querySelector(".modal-body") as HTMLElement;
+  const fades = () => {
+    scroller.classList.toggle("fade-top", scroller.scrollTop > 2);
+    scroller.classList.toggle("fade-bottom", scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 2);
+  };
+  scroller.addEventListener("scroll", fades, { passive: true });
+  new ResizeObserver(fades).observe(scroller);
+  requestAnimationFrame(fades);
+  (dialog.querySelector("input, .button.primary") as HTMLElement | null)?.focus({ preventScroll: true });
+  return close;
+}
+
+function confirmDialog(title: string, message: string, confirm: string, danger = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => { if (!done) { done = true; close(); resolve(v); } };
+    const close = modal(title, [el("p", {}, message)], [
+      button("Cancel", null, () => finish(false)),
+      button(confirm, null, () => finish(true), danger ? "button danger" : "button primary"),
+    ]);
+    const observer = new MutationObserver(() => { if (!document.querySelector(".overlay")) { observer.disconnect(); if (!done) { done = true; resolve(false); } } });
+    observer.observe(document.body, { childList: true });
+  });
+}
+
+/** A message with several buttons; resolves with the chosen id, or null if closed. */
+function choiceDialog(title: string, message: string, choices: [string, string][]): Promise<string | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: string | null) => { if (!done) { done = true; close(); resolve(v); } };
+    const close = modal(title, [el("p", {}, message)], choices.map(([id, label], i) =>
+      button(label, null, () => finish(id), i === choices.length - 1 ? "button primary" : i === 0 ? "button subtle" : "button")));
+    const observer = new MutationObserver(() => { if (!document.querySelector(".overlay .modal[aria-label=\"" + title + "\"]")) { observer.disconnect(); if (!done) { done = true; resolve(null); } } });
+    observer.observe(document.body, { childList: true });
+  });
+}
+
+function promptDialog(title: string, label: string, initial: string, confirm: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = el("input", { class: "text-input", type: "text", value: initial, "aria-label": label, maxlength: "60" });
+    let done = false;
+    const finish = (v: string | null) => { if (!done) { done = true; close(); resolve(v); } };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && input.value.trim()) finish(input.value.trim()); });
+    const close = modal(title, [el("label", { class: "field-label" }, label), input], [
+      button("Cancel", null, () => finish(null)),
+      button(confirm, null, () => input.value.trim() && finish(input.value.trim()), "button primary"),
+    ]);
+    input.select();
+  });
+}
+
+// Artwork
+
+function thumb(game: Game, cls: string): HTMLElement {
+  const sprite = gameIcons[game.key];
+  const src = sprite ?? LOCAL_ART[game.key]?.icon ?? null;
+  if (src) {
+    const img = el("img", { class: sprite ? `${cls} sprite` : cls, src, alt: "", loading: "lazy" });
+    img.addEventListener("error", () => img.replaceWith(initials(game, cls)));
+    return img;
+  }
+  return initials(game, cls);
+}
+
+function initials(game: Game, cls: string): HTMLElement {
+  const letters = game.name.split(/\s+/).filter((w) => /^[A-Z]/.test(w)).map((w) => w[0]).join("").slice(0, 2);
+  return el("div", { class: `${cls} initials` }, letters || game.name[0]);
+}
+
+/** The game's logo from Steam, falling back to its name in text. */
+function title(game: Game): HTMLElement {
+  const text = el("h1", {}, game.name);
+  if (!game.steamAppid) return text;
+  const img = el("img", { class: "hero-logo", src: `${STEAM_ART}/${game.steamAppid}/logo.png`, alt: game.name });
+  img.addEventListener("error", () => img.replaceWith(text));
+  return el("div", { class: "hero-title" }, img);
+}
+
+function betaTag() {
+  return el("span", { class: "beta-tag", title: "Not tested with real mods yet" }, "Beta");
+}
+
+// Sidebar
+
+// Favorites, sort order and when each game was last opened, kept on this PC.
+const favorites = new Set<string>(JSON.parse(localStorage.getItem("favorites") ?? "[]"));
+const lastOpened: Record<string, number> = JSON.parse(localStorage.getItem("lastOpened") ?? "{}");
+let sortBy: "name" | "recent" = localStorage.getItem("sortBy") === "recent" ? "recent" : "name";
+
+function sorted(list: Game[]): Game[] {
+  const byName = (a: Game, b: Game) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  return [...list].sort(sortBy === "recent" ? (a, b) => (lastOpened[b.key] ?? 0) - (lastOpened[a.key] ?? 0) || byName(a, b) : byName);
+}
+
+function toggleFavorite(key: string) {
+  if (!favorites.delete(key)) favorites.add(key);
+  localStorage.setItem("favorites", JSON.stringify([...favorites]));
+  renderSidebar();
+}
+
+function renderSidebar() {
+  const shown = games.filter((g) => !hidden.has(g.key));
+  for (const [id, list] of [
+    ["favorites", shown.filter((g) => favorites.has(g.key))],
+    ["installed", shown.filter((g) => g.found && !favorites.has(g.key))],
+    ["missing", shown.filter((g) => !g.found && !favorites.has(g.key))],
+  ] as const) {
+    const ul = $(id);
+    ul.replaceChildren(
+      ...sorted(list).map((game) => {
+        const fav = favorites.has(game.key);
+        return el("li", { class: "game-row" },
+          el("button", {
+            class: `game-item${game.key === currentKey ? " selected" : ""}${game.found ? "" : " not-found"}`,
+            type: "button",
+            "aria-current": game.key === currentKey ? "page" : undefined,
+            title: game.beta ? `${game.name} (Beta)` : game.name,
+            onClick: () => selectGame(game.key),
+          }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null),
+          el("button", {
+            class: `star-button${fav ? " on" : ""}`,
+            type: "button",
+            "aria-label": fav ? `Remove ${game.name} from favorites` : `Add ${game.name} to favorites`,
+            "aria-pressed": fav ? "true" : "false",
+            title: fav ? "Remove from favorites" : "Add to favorites",
+            onClick: () => toggleFavorite(game.key),
+          }, icon(fav ? ICONS.starOn : ICONS.star)),
+        );
+      }),
+    );
+    ul.previousElementSibling?.toggleAttribute("hidden", list.length === 0);
+  }
+}
+
+// Main pane
+
+/** Where the game comes from, linking to its store page. */
+function storeTag(game: Game): HTMLElement {
+  if (game.store === "Other") return el("span", { class: "store-tag" }, "Added by hand");
+  return el("button", {
+    class: "store-tag", type: "button", title: `Open ${game.name} on ${game.store}`,
+    onClick: () => call("open_link", { key: game.key, kind: "store" }),
+  }, icon(ICONS.bag), game.store);
+}
+
+function loaderPill(game: Game): HTMLElement | null {
+  const loader = game.loader;
+  if (!loader) return null;
+  if (loader.version) {
+    return el("div", { class: "pill pill-ok", title: `${loader.name} is installed` },
+      el("span", { class: "dot" }), `${loader.name} ${loader.version}`);
+  }
+  return el("div", { class: "pill pill-warn" },
+    el("span", { class: "dot" }),
+    `${loader.name} undetected`,
+    el("button", { class: "pill-link", type: "button", onClick: () => loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
+      `Get ${loader.name}`, icon(ICONS.arrow)),
+  );
+}
+
+/** Install a loader (BepInEx) for the user, or show how to do it by hand. */
+function loaderDialog(game: Game, loader: Loader) {
+  const steps = el("ol", { class: "steps" },
+    el("li", {}, "Download ", el("strong", {}, loader.name), " from its Thunderstore page with ", el("strong", {}, "Manual Download"), "."),
+    el("li", {}, "Open the zip, then the ", el("code", {}, "BepInExPack"), " folder inside it."),
+    el("li", {}, "Copy everything in that folder into the game's folder, next to the game's .exe. You should end up with a ", el("code", {}, "BepInEx"), " folder and ", el("code", {}, "winhttp.dll"), " beside the .exe."),
+    el("li", {}, "Start the game once and close it. ", loader.name, " finishes setting itself up, and Modnip shows its version."),
+  );
+  let close = () => {};
+  const auto = button(`Install for me`, null, async () => {
+    auto.setAttribute("disabled", "");
+    auto.lastChild!.textContent = "Installing…";
+    const r = await call<string>("install_loader", { key: game.key });
+    close();
+    if (r) { toast(`${loader.name} installed. Start the game once to finish setting it up.`); await refresh(true); }
+  }, "button primary");
+  close = modal(`Install ${loader.name}`, [
+    el("p", {}, `${game.name} needs ${loader.name} to load mods. Unlike mods, it has to be real files in the game's own folder, next to the .exe.`),
+    el("p", { class: "note warn-note" }, `If Modnip installs it, the files go straight into the game's folder and stay there when Modnip is uninstalled. To remove ${loader.name} later, delete the BepInEx folder, winhttp.dll and doorstop_config.ini from the game's folder, or use Steam's "Verify integrity of game files".`),
+    el("h3", { class: "section-title" }, "Or install it yourself"),
+    steps,
+    el("div", { class: "row-buttons" },
+      button(`${loader.name} on Thunderstore`, ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
+      button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small"),
+    ),
+  ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** Report a problem: opens a new issue on GitHub with the app's details filled in. */
+function reportDialog() {
+  const what = el("textarea", { class: "input report-text", rows: "5", placeholder: "What happened, and what did you expect? Steps to make it happen again help a lot." }) as HTMLTextAreaElement;
+  const game = games.find((g) => g.key === currentKey);
+  const details = [`Modnip ${appVersion}`, navigator.userAgent.match(/Windows NT [\d.]+/)?.[0] ?? navigator.platform, game ? `Game: ${game.name}` : null].filter(Boolean).join(" · ");
+  let close = () => {};
+  close = modal("Report a problem", [
+    el("p", {}, "Tell us what went wrong. Modnip opens a report on GitHub with this filled in, so you can check it and send it."),
+    what,
+    el("p", { class: "muted small" }, `Added to the report: ${details}. Nothing else is sent.`),
+  ], [
+    button("Cancel", null, () => close(), "button subtle"),
+    button("Open report", ICONS.arrow, () => {
+      const body = `${what.value.trim() || "(describe the problem)"}\n\n---\n${details}`;
+      const title = what.value.trim().split("\n")[0].slice(0, 80) || "Problem report";
+      call("open_page", { url: `https://github.com/Modnip/modnip/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}` });
+      close();
+    }, "button primary"),
+  ]);
+}
+
+function renderMain() {
+  const main = $("main");
+  const game = games.find((g) => g.key === currentKey);
+  if (!game || !detail) {
+    main.replaceChildren(el("div", { class: "empty-main" }, el("p", {}, "Choose a game on the left.")));
+    return;
+  }
+
+  const hero = el("header", { class: "hero" });
+  const heroArt = LOCAL_ART[game.key]?.hero ?? (game.steamAppid ? `${STEAM_ART}/${game.steamAppid}/library_hero.jpg` : null);
+  if (heroArt) {
+    hero.style.setProperty("--hero", `url("${heroArt}")`);
+    hero.classList.add("has-art");
+  }
+  const subtitle = game.found
+    ? `Mods link into ${game.targetDir}`
+    : game.needsManualInstall
+      ? "This game isn't on Steam, so choose its folder in the game's settings."
+      : "Not installed on this PC.";
+  hero.append(
+    el("div", { class: "hero-text" }, title(game), game.beta ? el("div", { class: "hero-tags" }, betaTag()) : null, el("p", { class: "hero-sub", title: subtitle }, subtitle)),
+    loaderPill(game) ?? "",
+  );
+
+  const toolbar = el("div", { class: "toolbar" });
+  if (game.steamAppid || (game.store === "Battle.net" && game.found)) {
+    toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary", !game.found));
+  } else if (!game.found) {
+    toolbar.append(button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button primary"));
+  }
+  toolbar.append(
+    button("Add zip", ICONS.zip, () => addMod(game, false)),
+    button("Add folder", ICONS.plus, () => addMod(game, true)),
+    el("div", { class: "toolbar-spacer" }),
+  );
+  if (game.modSites.length) toolbar.append(modSiteButton(game));
+  toolbar.append(
+    button("Open mods folder", ICONS.folder, () => call("open_mods_folder", { key: game.key }), "button subtle"),
+    iconButton(`${game.name} settings`, ICONS.gear, () => gameSettings(game), "icon-button subtle gear-button"),
+  );
+
+  const tabs = el("div", { class: "tabs", role: "tablist" },
+    tabButton("installed", `Installed${detail.mods.length ? ` · ${detail.mods.length}` : ""}`),
+    game.sources.length ? tabButton("browse", "Browse mods") : null,
+    game.sources.length ? tabButton("top", "Top mods") : null,
+    collectionSources(game).length ? tabButton("collections", "Collections") : null,
+    el("div", { class: "tabs-spacer" }),
+    storeTag(game),
+  );
+
+  let body: HTMLElement[];
+  if (tab === "top" && game.sources.length) body = renderTop(game);
+  else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
+  else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
+  else body = renderInstalled(game, detail);
+  main.replaceChildren(hero, toolbar, tabs, ...body);
+}
+
+/** "Mod site": opens the site straight away, or offers a menu when the game has several. */
+function modSiteButton(game: Game): HTMLElement {
+  const open = (i: number) => call("open_link", { key: game.key, kind: `site:${i}` });
+  if (game.modSites.length === 1) {
+    const b = button("Mod site", ICONS.globe, () => open(0), "button subtle");
+    b.title = `Open ${game.modSites[0][0]}`;
+    return b;
+  }
+  const wrap = el("div", { class: "menu-wrap" });
+  const menu = el("div", { class: "menu", role: "menu" },
+    ...game.modSites.map(([name], i) => el("button", { class: "menu-item", type: "button", role: "menuitem", onClick: () => { close(); open(i); } }, name)));
+  const onDoc = (e: Event) => { if (!wrap.contains(e.target as Node)) close(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+  const close = () => { wrap.classList.remove("open"); document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
+  const trigger = el("button", { class: "button subtle", type: "button", "aria-haspopup": "menu", onClick: () => {
+    if (wrap.classList.toggle("open")) { document.addEventListener("mousedown", onDoc); document.addEventListener("keydown", onKey); (menu.firstElementChild as HTMLElement | null)?.focus(); }
+    else close();
+  } }, icon(ICONS.globe), "Mod site", icon(ICONS.chevron));
+  wrap.append(trigger, menu);
+  return wrap;
+}
+
+function tabButton(id: typeof tab, label: string) {
+  return el("button", {
+    class: `tab${tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(tab === id),
+    onClick: () => { tab = id; renderMain(); if (id === "browse") $("search-input")?.focus(); },
+  }, label);
+}
+
+function renderInstalled(game: Game, d: Detail): HTMLElement[] {
+  const parts: HTMLElement[] = [];
+  if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with real addons yet, so check that addons show up in the game before relying on it.`));
+  const banner = syncBanner(game);
+  if (banner) parts.push(banner);
+  parts.push(presetBar(game, d));
+  if (d.mods.length === 0) {
+    parts.push(el("div", { class: "card empty-list" },
+      el("p", { class: "empty-title" }, "No mods yet"),
+      el("p", { class: "empty-body" }, game.sources.length
+        ? "Find some in Browse mods, drag a zip here, or use Add zip."
+        : "Drag a mod's zip or folder here, or use Add zip."),
+    ));
+  } else {
+    for (const name of [...selected]) if (!d.mods.some((m) => m.name === name)) selected.delete(name);
+    const all = el("input", { type: "checkbox", "aria-label": "Select all mods" });
+    all.checked = selected.size > 0 && selected.size === d.mods.length;
+    all.indeterminate = selected.size > 0 && selected.size < d.mods.length;
+    all.addEventListener("change", () => { selected = all.checked ? new Set(d.mods.map((m) => m.name)) : new Set(); renderMain(); });
+    const head = el("li", { class: "mod-row mod-head" },
+      el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
+      selected.size ? button(`Delete ${selected.size === 1 ? "mod" : `${selected.size} mods`}`, ICONS.trash, () => removeSelected(game), "button small danger") : null,
+    );
+    parts.push(el("ul", { class: "card mod-list" }, head,
+      ...d.mods.map((mod) => {
+        const box = el("input", { type: "checkbox", "aria-label": `Select ${mod.name}` });
+        box.checked = selected.has(mod.name);
+        box.addEventListener("change", () => { if (box.checked) selected.add(mod.name); else selected.delete(mod.name); renderMain(); });
+        const ver = mod.origin?.version ? el("span", { class: "mod-version" }, mod.origin.version) : null;
+        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}` },
+          box,
+          el("span", { class: "mod-name", title: mod.name }, mod.name),
+          ver,
+          iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
+          toggle(game, mod),
+        );
+      }),
+    ));
+  }
+  if (!game.found && d.mods.length) parts.push(el("p", { class: "note" }, "Mods can be turned on once the game is installed."));
+  return parts;
+}
+
+function plural(n: number, word: string) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
+
+function syncBanner(game: Game): HTMLElement | null {
+  if (!syncInfo) return null;
+  if (!syncInfo.available) {
+    return el("div", { class: "sync-banner warn" }, icon(ICONS.sync),
+      el("span", {}, syncInfo.error ?? "Can't reach the backup folder."));
+  }
+  const g = syncInfo.games.find((x) => x.key === game.key);
+  const pieces: string[] = [];
+  if (g?.toPull.length) pieces.push(`${plural(g.toPull.length, "mod")} in your backup folder ${g.toPull.length === 1 ? "isn't" : "aren't"} on this PC`);
+  if (g?.toPush.length) pieces.push(`${plural(g.toPush.length, "mod")} here ${g.toPush.length === 1 ? "isn't" : "aren't"} backed up yet`);
+  if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "preset")} changed on another PC`);
+  if (!pieces.length) return null;
+  const names = [...(g?.toPull ?? []).map((n) => `↓ ${n}`), ...(g?.toPush ?? []).map((n) => `↑ ${n}`)].join("\n");
+  return el("div", { class: "sync-banner", title: names }, icon(ICONS.sync),
+    el("span", {}, pieces.join(" · ")),
+    button(syncing ? "Syncing…" : "Sync now", null, () => runSync(), "button small primary", syncing));
+}
+
+/// Buttons for cloud folders found on this PC (OneDrive, Dropbox, Google Drive).
+function cloudChoices(onPick: (path: string) => void): HTMLElement {
+  const box = el("div", { class: "row-buttons cloud-choices" });
+  call<{ service: string; path: string }[]>("cloud_folders").then((list) => {
+    for (const c of list ?? []) box.append(button(`Use ${c.service}`, ICONS.sync, () => onPick(c.path), "button small"));
+  });
+  return box;
+}
+
+async function checkSync() {
+  const next = (await invoke<SyncCheck | null>("sync_check").catch(() => null)) ?? null;
+  if (JSON.stringify(next) === JSON.stringify(syncInfo)) return;
+  syncInfo = next;
+  const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.type !== "checkbox";
+  if (!document.querySelector(".overlay") && !typing) renderMain();
+}
+
+async function runSync(): Promise<boolean> {
+  if (syncing) return false;
+  syncing = true;
+  renderMain();
+  toast("Syncing with your backup folder…");
+  const r = await call<SyncReport>("sync_now");
+  syncing = false;
+  if (r) {
+    const done = [
+      r.pulled && `${plural(r.pulled, "mod")} brought in`,
+      r.pushed && `${plural(r.pushed, "mod")} backed up`,
+      r.updated && `${plural(r.updated, "mod")} updated`,
+      r.presetsIn && `${plural(r.presetsIn, "preset")} brought in`,
+      r.art && `${plural(r.art, "picture")} copied`,
+    ].filter(Boolean);
+    toast(done.length ? `Synced: ${done.join(", ")}` : "Everything's already in sync");
+    for (const e of r.errors) toast(e, "warn");
+  }
+  await refresh(true);
+  await checkSync();
+  renderMain();
+  return !!r;
+}
+
+function presetBar(game: Game, d: Detail): HTMLElement {
+  const select = el("select", { class: "select", "aria-label": "Preset" },
+    el("option", { value: "" }, d.presets.length ? "No preset" : "No presets yet"),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name} (${p.count})`)),
+  );
+  select.disabled = d.presets.length === 0;
+  select.addEventListener("change", async () => {
+    if (!select.value) return;
+    const r = await call<Changed>("use_preset", { key: game.key, name: select.value });
+    if (r) { applyChange(r); toast(`Switched to ${select.value}`); }
+  });
+  const active = d.activePreset;
+  const actions: HTMLElement[] = [];
+  if (active && d.presetChanged) {
+    actions.push(button(`Update “${active}”`, null, async () => {
+      const r = await call<Changed>("save_preset", { key: game.key, name: active });
+      if (r) { applyChange(r); toast(`Updated ${active}`); }
+    }, "button small"));
+  }
+  actions.push(button("Save as preset", null, async () => {
+    const name = await promptDialog("Save preset", "Name", "", "Save");
+    if (!name) return;
+    if (d.presets.some((p) => p.name === name) && !(await confirmDialog("Replace preset?", `A preset called “${name}” already exists. Replace it with the mods that are on now?`, "Replace"))) return;
+    const r = await call<Changed>("save_preset", { key: game.key, name });
+    if (r) { applyChange(r); toast(`Saved ${name}`); }
+  }, "button small"));
+  if (active) {
+    actions.push(iconButton(`Delete preset ${active}`, ICONS.trash, async () => {
+      if (!(await confirmDialog("Delete preset?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
+      const r = await call<Changed>("delete_preset", { key: game.key, name: active });
+      if (r) applyChange(r);
+    }, "icon-button subtle"));
+  }
+  return el("div", { class: "preset-bar" },
+    el("span", { class: "preset-label" }, "Preset"),
+    select,
+    d.presetChanged ? el("span", { class: "changed-badge" }, "changed") : null,
+    el("div", { class: "toolbar-spacer" }),
+    ...actions,
+  );
+}
+
+function toggle(game: Game, mod: Mod): HTMLElement {
+  const input = el("input", {
+    type: "checkbox", role: "switch", "aria-label": `${mod.name}`,
+    checked: mod.enabled, disabled: !game.found || busy.has(mod.name),
+  });
+  input.addEventListener("change", async () => {
+    busy.add(mod.name);
+    input.disabled = true;
+    const r = await call<Changed>("set_mod_enabled", { key: game.key, name: mod.name, enabled: input.checked });
+    busy.delete(mod.name);
+    if (r) applyChange(r); else renderMain();
+  });
+  return el("label", { class: "switch" }, input, el("span", { class: "track" }, el("span", { class: "thumb" })));
+}
+
+function applyChange(r: Changed) {
+  detail = r.detail;
+  r.warnings.forEach((w) => toast(w, "warn"));
+  renderMain();
+}
+
+// Browse
+
+function renderBrowse(game: Game): HTMLElement[] {
+  if (search.key !== game.key) search = { key: game.key, source: game.sources[0], query: "", results: [], loading: false, searched: false, error: "" };
+  const input = el("input", {
+    id: "search-input", class: "search-input", type: "search", placeholder: `Search ${SOURCE_NAMES[search.source]}`,
+    value: search.query, "aria-label": "Search mods",
+  });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(game, input.value); });
+  const sourceSwitch = game.sources.length > 1
+    ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Site" },
+      ...game.sources.map((s) => el("button", {
+        class: s === search.source ? "active" : "", type: "button", role: "radio", "aria-checked": String(s === search.source),
+        onClick: () => { search.source = s; search.results = []; search.searched = false; renderMain(); },
+      }, SOURCE_NAMES[s])))
+    : null;
+  const bar = el("div", { class: "search-bar" },
+    el("div", { class: "search-field" }, icon(ICONS.search), input),
+    sourceSwitch,
+    button("Search", null, () => runSearch(game, input.value), "button primary"),
+  );
+
+  let content: HTMLElement;
+  if (search.loading) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, "Searching…"));
+  else if (search.error) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, search.error),
+    search.error.includes("Settings") ? button("Open Settings", ICONS.gear, () => openSettings(), "button small") : null);
+  else if (!search.searched) content = el("div", { class: "card empty-list" },
+    el("p", { class: "empty-title" }, `Search ${SOURCE_NAMES[search.source]}`),
+    el("p", { class: "empty-body" }, search.source === "thunderstore" ? "Leave it empty and press Search to see the most popular." : "Type a mod's name and press Enter."));
+  else if (!search.results.length) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, "Nothing found. Try fewer words."));
+  else content = el("ul", { class: "results" }, ...search.results.map((r) => resultCard(game, r)));
+  return [bar, content];
+}
+
+function sourceSwitch(sources: string[], current: string, pick: (s: string) => void): HTMLElement | null {
+  return sources.length > 1
+    ? el("div", { class: "segmented", role: "radiogroup", "aria-label": "Site" },
+      ...sources.map((s) => el("button", {
+        class: s === current ? "active" : "", type: "button", role: "radio", "aria-checked": String(s === current),
+        onClick: () => pick(s),
+      }, SOURCE_NAMES[s])))
+    : null;
+}
+
+function message(text: string, extra: HTMLElement | null = null): HTMLElement {
+  return el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, text), extra);
+}
+
+function settingsLink(error: string) {
+  return error.includes("Settings") ? button("Open Settings", ICONS.gear, () => openSettings(), "button small") : null;
+}
+
+function renderTop(game: Game): HTMLElement[] {
+  if (top.key !== game.key) { top = { key: game.key, source: game.sources[0], results: [], loading: false, error: "" }; loadTop(game); }
+  const bar = el("div", { class: "search-bar" },
+    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}.`),
+    sourceSwitch(game.sources, top.source, (s) => { top.source = s; top.results = []; loadTop(game); }),
+  );
+  let content: HTMLElement;
+  if (top.loading) content = message("Loading…");
+  else if (top.error) content = message(top.error, settingsLink(top.error));
+  else if (!top.results.length) content = message("Nothing here yet.");
+  else content = el("ul", { class: "results" }, ...top.results.map((r) => resultCard(game, r)));
+  return [bar, content];
+}
+
+async function loadTop(game: Game) {
+  top.loading = true; top.error = "";
+  if (currentKey === game.key && tab === "top") renderMain();
+  try { top.results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "" }); }
+  catch (e) { top.error = String(e); top.results = []; }
+  top.loading = false;
+  if (currentKey === game.key && tab === "top") renderMain();
+}
+
+/** Sites with collections for this game: Nexus collections and Thunderstore modpacks. */
+function collectionSources(game: Game) { return game.sources.filter((s) => s === "nexus" || s === "thunderstore"); }
+
+function renderCollections(game: Game): HTMLElement[] {
+  const sources = collectionSources(game);
+  if (cols.key !== game.key) { cols = { key: game.key, source: sources[0], list: null, loading: false, error: "" }; loadCollections(game); }
+  const label = cols.source === "thunderstore" ? "modpacks" : "collections";
+  const bar = el("div", { class: "search-bar" },
+    el("p", { class: "muted small grow" }, `Popular ${label} for ${game.name}: ready-made sets of mods that work together.`),
+    sourceSwitch(sources, cols.source, (s) => { cols.source = s; cols.list = null; loadCollections(game); }),
+  );
+  let content: HTMLElement;
+  if (cols.loading || (!cols.list && !cols.error)) content = message("Loading…");
+  else if (cols.error) content = message(cols.error, settingsLink(cols.error));
+  else if (!cols.list!.items.length) content = message(`No ${label} for this game yet.`);
+  else content = el("ul", { class: "results" }, ...cols.list!.items.map((c) => collectionCard(game, c, cols.list!)));
+  const note = cols.list && !cols.list.canInstall && cols.list.installNote ? el("p", { class: "note" }, cols.list.installNote) : null;
+  return note ? [bar, note, content] : [bar, content];
+}
+
+async function loadCollections(game: Game) {
+  cols.loading = true; cols.error = "";
+  if (currentKey === game.key && tab === "collections") renderMain();
+  try { cols.list = await invoke<CollectionList>("get_collections", { key: game.key, source: cols.source }); }
+  catch (e) { cols.error = String(e); cols.list = null; }
+  cols.loading = false;
+  if (currentKey === game.key && tab === "collections") renderMain();
+}
+
+function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLElement {
+  const img = c.image ? el("img", { class: "result-img", src: c.image, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
+  const meta = [c.author && `by ${c.author}`, plural(c.modCount, "mod"), c.downloads ? `${fmt.format(c.downloads)} downloads` : ""].filter(Boolean).join(" · ");
+  return el("li", { class: "result" },
+    img,
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, c.name),
+      el("div", { class: "result-meta" }, meta),
+      el("p", { class: "result-summary" }, c.summary),
+    ),
+    el("div", { class: "result-actions" },
+      button("See mods", null, () => openCollection(game, c, list.canInstall), "button small primary"),
+      button("View", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button small subtle"),
+    ),
+  );
+}
+
+/** The site's id for a mod without its version, so different versions of one mod match. */
+function baseId(source: string, id: string) {
+  if (source === "thunderstore") return id.split("-").slice(0, 2).join("-");
+  return id.split(":")[0];
+}
+
+function installedAs(source: string, id: string, name: string): Mod | undefined {
+  const want = baseId(source, id);
+  return detail?.mods.find((m) => m.origin?.source === source && baseId(source, m.origin.id) === want)
+    ?? detail?.mods.find((m) => !m.origin && m.name.toLowerCase() === name.toLowerCase());
+}
+
+async function openCollection(game: Game, c: Collection, canInstall: boolean) {
+  const rows = el("ul", { class: "card mod-list collection-mods" }, el("li", { class: "mod-row" }, el("span", { class: "muted" }, "Loading the mod list…")));
+  const status = el("p", { class: "muted small" }, "");
+  const installBtn = button("Install missing", ICONS.download, () => installAll(), "button primary", true);
+  const actions = [button("Open on site", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button subtle")];
+  if (canInstall) actions.push(installBtn);
+  modal(c.name, [
+    el("p", { class: "muted small" }, [c.author && `by ${c.author}`, plural(c.modCount, "mod")].filter(Boolean).join(" · ")),
+    rows, status,
+  ], actions, { wide: true });
+
+  let mods: CollectionMod[] = [];
+  try { mods = await invoke<CollectionMod[]>("get_collection_mods", { key: game.key, source: c.source, id: c.id }); }
+  catch (e) { rows.replaceChildren(el("li", { class: "mod-row" }, el("span", {}, String(e)))); return; }
+  const state = new Map<string, string>();
+  const draw = () => {
+    let missing = 0;
+    rows.replaceChildren(...mods.map((m) => {
+      const have = installedAs(c.source, m.id, m.name);
+      const sameVersion = have?.origin ? have.origin.version === m.version : !!have;
+      const label = state.get(m.id) ?? (have ? (sameVersion ? "Installed" : `You have ${have.origin?.version || "another version"}`) : m.optional ? "Optional" : "Not installed");
+      if (!have && !m.optional) missing++;
+      return el("li", { class: "mod-row" },
+        el("span", { class: "mod-name", title: m.name }, m.name),
+        el("span", { class: "mod-version" }, m.version),
+        el("span", { class: `mod-state${have && sameVersion ? " ok" : have ? " warn" : ""}` }, label),
+        iconButton(`View ${m.name}`, ICONS.arrow, () => call("open_page", { url: m.pageUrl }), "icon-button subtle"),
+      );
+    }));
+    installBtn.textContent = missing ? `Install ${plural(missing, "missing mod")}` : "All installed";
+    (installBtn as HTMLButtonElement).disabled = missing === 0;
+    if (!canInstall) status.textContent = "Install these from the site, or add the downloaded zips with Add zip.";
+  };
+  draw();
+
+  async function installAll() {
+    (installBtn as HTMLButtonElement).disabled = true;
+    const todo = mods.filter((m) => !m.optional && !installedAs(c.source, m.id, m.name));
+    let done = 0, failed = 0;
+    for (const m of todo) {
+      state.set(m.id, "Installing…"); draw();
+      status.textContent = `Installing ${done + failed + 1} of ${todo.length}…`;
+      try {
+        const r = await invoke<Changed>("install_mod", { key: game.key, source: c.source, id: m.id, name: m.name, version: m.version });
+        detail = r.detail; state.delete(m.id); done++;
+      } catch (e) {
+        state.set(m.id, "Failed"); failed++;
+        toast(`${m.name}: ${e}`, "warn");
+        if (String(e).includes("Premium")) break;
+      }
+      draw();
+    }
+    status.textContent = failed ? `Installed ${done}; ${failed} failed.` : `Installed ${plural(done, "mod")}.`;
+    renderMain();
+    const names = mods.map((m) => installedAs(c.source, m.id, m.name)?.name).filter((n): n is string => !!n);
+    if (names.length && await confirmDialog("Save as a preset?", `Turn on just this collection's ${plural(names.length, "mod")} and save them as the preset “${c.name}”? Your other mods stay installed, just off.`, "Save preset")) {
+      const r = await call<Changed>("save_preset_of", { key: game.key, name: c.name, mods: names });
+      if (r) { applyChange(r); toast(`Preset “${c.name}” saved and turned on`); }
+    }
+  }
+}
+
+async function runSearch(game: Game, query: string) {
+  search.query = query;
+  search.loading = true;
+  search.error = "";
+  renderMain();
+  try {
+    search.results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query });
+  } catch (e) {
+    search.error = String(e);
+    search.results = [];
+  }
+  search.loading = false;
+  search.searched = true;
+  if (currentKey === game.key && tab === "browse") renderMain();
+}
+
+function resultCard(game: Game, r: Result): HTMLElement {
+  const installed = !!installedAs(r.source, r.id, r.name);
+  const installKey = `${r.source}:${r.id}`;
+  const img = r.image ? el("img", { class: "result-img", src: r.image, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
+  const meta = [r.author && `by ${r.author}`, r.downloads ? `${fmt.format(r.downloads)} downloads` : "", r.version].filter(Boolean).join(" · ");
+  const actions = el("div", { class: "result-actions" });
+  if (r.canInstall) {
+    actions.append(button(busy.has(installKey) ? "Installing…" : installed ? "Reinstall" : "Install", ICONS.download, async () => {
+      busy.add(installKey); renderMain();
+      const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
+      busy.delete(installKey);
+      if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); }
+      renderMain();
+    }, installed ? "button small" : "button small primary", busy.has(installKey)));
+  }
+  actions.append(button("View", ICONS.arrow, () => call("open_page", { url: r.pageUrl }), "button small subtle"));
+  return el("li", { class: "result" },
+    img,
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, r.name, installed ? el("span", { class: "installed-badge" }, "Installed") : null),
+      el("div", { class: "result-meta" }, meta),
+      el("p", { class: "result-summary" }, r.summary),
+      !r.canInstall && r.installNote ? el("p", { class: "result-note" }, r.installNote) : null,
+    ),
+    actions,
+  );
+}
+
+// Settings windows
+
+/** The games a mod site serves, from the games list itself, so it's always current. */
+function gamesFor(source: string): string {
+  const names = games.filter((g) => g.sources.includes(source)).map((g) => g.name).sort((a, b) => a.localeCompare(b));
+  if (names.length === 0) return "No games yet";
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }> = {
+  nexus: {
+    title: "Nexus Mods",
+    about: "Optional. Searching works without a key. With a key from a Premium account, mods install right from the app; Nexus doesn't allow that for free accounts.",
+    getUrl: "https://next.nexusmods.com/settings/api-keys",
+  },
+  curseforge: {
+    title: "CurseForge",
+    about: "Needed to search and install addons from CurseForge. Create a free key in the CurseForge developer console.",
+    getUrl: "https://console.curseforge.com/",
+  },
+};
+
+async function openSettings() {
+  const [keys, settings] = await Promise.all([call<KeyStatus[]>("get_api_keys"), call<Settings>("get_settings")]);
+  if (!keys || !settings) return;
+  const list = el("div", { class: "key-list" });
+  const rootPath = el("code", { class: "path" }, settings.modsRoot);
+  const syncPath = el("code", { class: "path" }, "");
+  const syncNote = el("p", { class: "muted small" }, "");
+  const chooseSync = button("Choose…", ICONS.folder, async () => {
+    const picked = await open({ directory: true, title: "Choose a backup folder" });
+    if (typeof picked === "string") await setSync(picked);
+  }, "button small");
+  const removeSync = button("Stop using it", null, () => setSync(null), "button small subtle");
+  const syncNow = button("Sync now", ICONS.sync, async () => {
+    await runSync();
+    const after = await call<Settings>("get_settings");
+    if (after) renderSync(after);
+  }, "button small");
+  const render = (ks: KeyStatus[]) => list.replaceChildren(...ks.map((k) => keyCard(k, render)), thunderstoreCard());
+  render(keys);
+  const gameToggles = el("div", { class: "game-picks" }, ...[...games].sort((a, b) => a.name.localeCompare(b.name)).map((g) => {
+    const box = el("input", { type: "checkbox", checked: !hidden.has(g.key), "aria-label": `Show ${g.name}` });
+    box.addEventListener("change", async () => {
+      if (await call("set_game_hidden", { key: g.key, hidden: !box.checked }) === undefined) return;
+      if (box.checked) hidden.delete(g.key); else hidden.add(g.key);
+      if (hidden.has(currentKey ?? "")) { const next = games.find((x) => !hidden.has(x.key)); if (next) await selectGame(next.key); }
+      renderSidebar();
+    });
+    return el("label", { class: "game-pick" }, box, thumb(g, "game-thumb"), el("span", {}, g.name), g.found ? null : el("span", { class: "muted small" }, "not installed"));
+  }));
+  const panes: Record<string, [string, HTMLElement]> = {
+    games: ["Games", el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Games in the sidebar"),
+    el("p", { class: "muted small" }, "Untick games you don't play to hide them. Their mods and settings are kept."),
+    gameToggles,
+    )],
+    keys: ["Mod sites", el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "API keys"),
+    el("p", { class: "muted" }, "Keys are encrypted with your Windows account and kept in the app's data folder, so uninstalling with “Delete the application data” removes them."),
+    list,
+    )],
+    folders: ["Folders", el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Global mods folder"),
+    rootPath,
+    el("div", { class: "row-buttons" }, button("Change…", ICONS.folder, () => changeRoot(), "button small")),
+    el("p", { class: "muted small" }, "Every game's mods are kept here, each in its own subfolder, unless you've given a game its own folder in that game's settings."),
+    el("h3", { class: "section-title" }, "Backup folder"),
+    syncPath,
+    el("div", { class: "row-buttons" }, chooseSync, removeSync, syncNow),
+    cloudChoices((p) => setSync(p)),
+    syncNote,
+    el("p", { class: "muted small" }, "Using OneDrive, Dropbox or Google Drive? Pick a folder inside its synced folder and its desktop app uploads everything for you. Mods, presets and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
+    )],
+    about: ["About", el("div", { class: "settings-pane" },
+      el("div", { class: "about-card" },
+        aboutParsnip(),
+        el("div", {},
+          el("strong", {}, "Modnip"),
+          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta`),
+          el("p", { class: "muted small" }, "Free and open source under the GPL-3.0 license. Every feature is free."),
+        ),
+      ),
+      el("h3", { class: "section-title" }, "Found a problem?"),
+      el("p", { class: "muted small" }, "Modnip is in beta. Reports help fix things fast."),
+      el("div", { class: "row-buttons" }, button("Report a problem", ICONS.flag, () => reportDialog(), "button small")),
+      el("h3", { class: "section-title" }, "Support"),
+      el("p", { class: "muted small" }, "If Modnip saves you time, you can buy Parsnip a treat. Donations are optional."),
+      el("div", { class: "row-buttons" },
+        button("Support on Ko-fi", ICONS.heart, () => call("open_page", { url: "https://ko-fi.com/modnip" }), "button small primary"),
+        button("modnip.app · coming soon", ICONS.globe, () => {}, "button small", true),
+      ),
+    el("h3", { class: "section-title" }, "Welcome screen"),
+    el("p", { class: "muted small" }, "See the first-launch screen again, with Parsnip and the folder choices."),
+    el("div", { class: "row-buttons" }, button("Show welcome screen", null, async () => {
+      closeSettings();
+      const now = await call<Settings>("get_settings");
+      if (now) welcome(now, true);
+    }, "button small")),
+
+    )],
+  };
+  // Always start at the top of the list, so moving through it reads downward.
+  let settingsTab = "games";
+  const navButtons = Object.entries(panes).map(([id, [label]]) =>
+    el("button", { class: "settings-tab", type: "button", "data-id": id, onClick: () => showPane(id) }, label));
+  const holder = el("div", { class: "settings-content" });
+  function showPane(id: string) {
+    settingsTab = id;
+    for (const b of navButtons) {
+      const on = b.dataset.id === id;
+      b.classList.toggle("selected", on);
+      b.setAttribute("aria-current", on ? "page" : "false");
+    }
+    holder.replaceChildren(panes[id][1]);
+    holder.scrollTop = 0;
+  }
+  showPane(settingsTab);
+  const closeSettings = modal("Settings", [
+    el("div", { class: "settings-layout" }, el("nav", { class: "settings-nav", "aria-label": "Settings categories" }, ...navButtons), holder),
+  ], [], { wide: true });
+  function renderSync(s: Settings) {
+    syncPath.textContent = s.syncDir || "None chosen";
+    syncPath.classList.toggle("muted", !s.syncDir);
+    removeSync.hidden = !s.syncDir;
+    syncNow.hidden = !s.syncDir;
+    syncNote.textContent = s.syncDir ? (s.lastSync ? `Last synced ${new Date(s.lastSync * 1000).toLocaleString()}.` : "Not synced yet.") : "";
+  }
+  renderSync(settings);
+  async function setSync(path: string | null) {
+    const s = await call<Settings>("set_sync_dir", { path });
+    if (!s) return;
+    renderSync(s);
+    await checkSync();
+    if (path && await confirmDialog("Sync now?", "Copy your mods, presets and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
+      await runSync();
+      const after = await call<Settings>("get_settings");
+      if (after) renderSync(after);
+    }
+  }
+  async function changeRoot() {
+    const picked = await open({ directory: true, title: "Choose the global mods folder" });
+    if (typeof picked !== "string") return;
+    const r = await moveModsRoot(picked);
+    if (r) rootPath.textContent = r.modsRoot;
+  }
+}
+
+/** Switch the global mods folder, asking whether to bring the mods along. */
+async function moveModsRoot(picked: string): Promise<Settings | undefined> {
+  const current = await call<Settings>("get_settings");
+  if (!current) return;
+  let moveMods = false;
+  if (current.modsInRoot > 0) {
+    const choice = await choiceDialog("Move your mods too?",
+      `There ${current.modsInRoot === 1 ? "is 1 mod" : `are ${current.modsInRoot} mods`} in the current folder. Move them to the new folder? Mods that are on stay on.`,
+      [["cancel", "Cancel"], ["leave", "Leave them"], ["move", "Move mods"]]);
+    if (choice === "cancel" || choice === null) return;
+    moveMods = choice === "move";
+  }
+  const r = await call<Settings>("set_mods_root", { path: picked, moveMods });
+  if (r) {
+    toast(moveMods ? "Mods moved to the new global folder" : "Global mods folder changed");
+    await refresh();
+  }
+  return r;
+}
+
+function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement {
+  const info = KEY_INFO[k.id];
+  const input = el("input", { class: "text-input", type: "password", placeholder: "Paste your API key", "aria-label": `${info.title} API key`, autocomplete: "off" });
+  const status = el("span", { class: "key-status" }, k.hint ? `Saved ${k.hint}` : "Not set");
+  const save = button("Save", null, async () => {
+    if (!input.value.trim()) return;
+    save.disabled = true; status.textContent = "Checking…";
+    const r = await call<KeyStatus[]>("set_api_key", { id: k.id, value: input.value });
+    save.disabled = false;
+    if (r) { rerender(r); toast(`${info.title} key saved`); } else status.textContent = k.hint ? `Saved ${k.hint}` : "Not set";
+  }, "button small primary");
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") save.click(); });
+  return el("div", { class: "key-card" },
+    el("div", { class: "key-head" },
+      el("strong", {}, info.title),
+      status,
+      el("div", { class: "toolbar-spacer" }),
+      button("Get a key", ICONS.arrow, () => call("open_page", { url: info.getUrl }), "button small subtle"),
+    ),
+    el("p", { class: "key-games" }, el("span", { class: "muted" }, "For: "), gamesFor(k.id)),
+    el("p", { class: "muted small" }, info.about),
+    k.note ? el("p", { class: "key-note" }, k.note) : null,
+    el("div", { class: "key-row" }, input, save,
+      k.hint ? iconButton(`Remove ${info.title} key`, ICONS.trash, async () => {
+        const r = await call<KeyStatus[]>("delete_api_key", { id: k.id });
+        if (r) rerender(r);
+      }, "icon-button subtle") : null),
+  );
+}
+
+function thunderstoreCard(): HTMLElement {
+  return el("div", { class: "key-card" },
+    el("div", { class: "key-head" }, el("strong", {}, "Thunderstore"), el("span", { class: "key-status ok" }, "No key needed")),
+    el("p", { class: "key-games" }, el("span", { class: "muted" }, "For: "), gamesFor("thunderstore")),
+    el("p", { class: "muted small" }, "Free and public. Mods install right from the app."),
+  );
+}
+
+function gameSettings(game: Game) {
+  if (!detail) return;
+  const d = detail;
+  const body: (Node | string)[] = [
+    el("h3", { class: "section-title" }, "Where mods are kept"),
+    el("code", { class: "path" }, d.modsDir),
+    el("p", { class: "muted" }, "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
+    el("div", { class: "row-buttons" },
+      button("Move to another folder…", ICONS.folder, async () => {
+        const picked = await open({ directory: true, title: `Choose where to keep ${game.name} mods` });
+        if (typeof picked !== "string") return;
+        const r = await call<Changed>("set_mods_folder", { key: game.key, path: picked });
+        if (r) { close(); applyChange(r); toast("Mods moved"); }
+      }, "button small"),
+      !d.modsDirIsDefault ? button("Move back to global folder", null, async () => {
+        const r = await call<Changed>("set_mods_folder", { key: game.key, path: null });
+        if (r) { close(); applyChange(r); toast("Mods moved back"); }
+      }, "button small subtle") : "",
+    ),
+  ];
+  if (game.found) {
+    body.push(el("h3", { class: "section-title" }, "Game's mods folder"), el("code", { class: "path" }, game.targetDir ?? ""));
+  }
+  if (game.needsManualInstall) {
+    body.push(
+      el("h3", { class: "section-title" }, "Game folder"),
+      el("code", { class: "path" }, game.installDir ?? "Not set"),
+      el("div", { class: "row-buttons" }, button(game.found ? "Change…" : "Choose…", ICONS.folder, async () => { close(); await chooseInstallFolder(game); }, "button small")),
+    );
+  }
+  const close = modal(`${game.name} settings`, body, [], { wide: true });
+}
+
+/** Parsnip, the app's mascot, saying hello. Same portrait and colours everywhere. */
+/** Parsnip in About: click him for a bounce and a little chiptune "mrrp". */
+function aboutParsnip(): HTMLElement {
+  const img = el("img", { class: "about-parsnip", src: "/brand/parsnip.png", alt: "" });
+  const b = el("button", { class: "about-parsnip-button", type: "button", title: "Parsnip", "aria-label": "Say hi to Parsnip" }, img);
+  b.addEventListener("click", () => {
+    meow();
+    img.classList.remove("boing");
+    void img.offsetWidth; // restart the animation
+    img.classList.add("boing");
+  });
+  return b;
+}
+
+let audio: AudioContext | null = null;
+/** A short square-wave "mrrp", made in code: a quick trill up, then a fall. */
+function meow() {
+  audio ??= new AudioContext();
+  const ctx = audio, now = ctx.currentTime;
+  const notes: [number, number, number][] = [[660, 0, 0.05], [880, 0.05, 0.05], [990, 0.1, 0.07], [740, 0.17, 0.16]];
+  for (const [freq, at, len] of notes) {
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.type = "square";
+    osc.frequency.setValueAtTime(freq, now + at);
+    if (at > 0.15) osc.frequency.exponentialRampToValueAtTime(freq * 0.7, now + at + len);
+    gain.gain.setValueAtTime(0.0001, now + at);
+    gain.gain.exponentialRampToValueAtTime(0.06, now + at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + at + len);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now + at);
+    osc.stop(now + at + len + 0.02);
+  }
+}
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * The welcome scene: a pixel-art field at night, grass waving in the wind and clouds
+ * drifting past, with Parsnip popping up from a JRPG-style text box whose words type out.
+ * Click the box to finish a line or go to the next one.
+ */
+function parsnipHello(): HTMLElement {
+  const lines = ["Hi, I'm Parsnip!", "I'll keep your mods tidy, so your games stay happy.", "First, let's pick where your mods live."];
+  const canvas = el("canvas", { class: "field", width: "200", height: "76", "aria-hidden": "true" }) as HTMLCanvasElement;
+  const text = el("p", { class: "jrpg-text", "aria-live": "polite" });
+  const more = el("span", { class: "jrpg-more", "aria-hidden": "true" }, "◆");
+  const box = el("div", { class: "jrpg-box", role: "button", tabindex: "0", "aria-label": "Parsnip's message. Click to continue." },
+    el("span", { class: "jrpg-name" }, "Parsnip"), text, more);
+  // Parsnip stands in a frame at the left of the box, and his head pokes out over its top edge.
+  const portrait = el("div", { class: "jrpg-frame" },
+    el("img", { class: "jrpg-portrait", src: "/brand/parsnip-cutout.png", alt: "Parsnip, an orange tabby cat with a teal collar" }));
+  box.prepend(portrait);
+  const scene = el("div", { class: "parsnip-scene" }, canvas, el("div", { class: "jrpg" }, box));
+
+  // Typed dialogue
+  let line = 0, shown = 0, timer = 0;
+  const type = () => {
+    const full = lines[line];
+    if (reducedMotion()) shown = full.length;
+    text.textContent = full.slice(0, shown);
+    box.classList.toggle("done", shown >= full.length);
+    box.classList.toggle("last", line === lines.length - 1);
+    if (shown < full.length) timer = window.setTimeout(() => { shown++; type(); }, ".,!".includes(full[shown - 1] ?? "") ? 180 : 34);
+  };
+  const advance = () => {
+    window.clearTimeout(timer);
+    if (shown < lines[line].length) { shown = lines[line].length; type(); }
+    else if (line < lines.length - 1) { line++; shown = 0; type(); }
+  };
+  box.addEventListener("click", advance);
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); advance(); } });
+  window.setTimeout(type, reducedMotion() ? 0 : 650); // after Parsnip pops up
+
+  // Field and sky, drawn at 200×64 and scaled up with hard pixel edges
+  const ctx = canvas.getContext("2d")!;
+  const W = 200, H = 76;
+  const stars = Array.from({ length: 22 }, (_, i) => [(i * 53 + 7) % W, (i * 29 + 3) % 40, i % 3]);
+  const clouds = [
+    { x: 10, y: 8, w: 26, speed: 3.2 }, { x: 92, y: 15, w: 34, speed: 2.1 }, { x: 150, y: 5, w: 20, speed: 4.0 },
+  ];
+  const blades = Array.from({ length: 110 }, (_, i) => ({ x: (i * 37) % W + (i % 2), h: 5 + ((i * 7) % 9), shade: i % 3, phase: (i * 0.61) % 6.28 }));
+  const cloudShape = (x: number, y: number, w: number) => {
+    const px = (cx: number, cy: number, cw: number, ch: number, col: string) => { ctx.fillStyle = col; ctx.fillRect(Math.round(cx), Math.round(cy), cw, ch); };
+    px(x, y + 3, w, 4, "#2c4a66");
+    px(x + 3, y + 1, w - 8, 3, "#2c4a66");
+    px(x + w * 0.35, y - 1, w * 0.35, 3, "#2c4a66");
+    px(x + 2, y + 3, w - 4, 1, "#3a5c7c");
+    px(x + 4, y + 1, w - 12, 1, "#3a5c7c");
+    px(x, y + 7, w, 1, "#20394f");
+  };
+  const draw = (time: number) => {
+    const s = time / 1000;
+    ctx.fillStyle = "#193147"; ctx.fillRect(0, 0, W, H);
+    for (const [x, y, k] of stars) {
+      const twinkle = reducedMotion() ? 1 : (Math.sin(s * 1.7 + x) + 1) / 2;
+      ctx.fillStyle = k === 0 ? "#f4ede1" : twinkle > 0.5 ? "#c9d6e3" : "#4f6b86";
+      ctx.fillRect(x, y, 1, 1);
+    }
+    ctx.fillStyle = "#e0d7b8"; ctx.fillRect(176, 5, 4, 6); ctx.fillRect(175, 6, 6, 4); // moon
+    ctx.fillStyle = "#c9bf9c"; ctx.fillRect(177, 7, 1, 1); ctx.fillRect(178, 9, 1, 1);
+    for (const cl of clouds) cloudShape(((cl.x + s * cl.speed) % (W + cl.w)) - cl.w, cl.y, cl.w);
+    // hills, then the field
+    ctx.fillStyle = "#1f3d36";
+    for (let x = 0; x < W; x++) { const hy = 52 + Math.round(Math.sin(x / 23) * 3 + Math.sin(x / 9) * 1); ctx.fillRect(x, hy, 1, H - hy); }
+    ctx.fillStyle = "#2b4a3a"; ctx.fillRect(0, 58, W, H - 58);
+    ctx.fillStyle = "#335a45"; ctx.fillRect(0, 66, W, H - 66);
+    const colors = ["#3f6e52", "#4c8160", "#5c946c"];
+    for (const b of blades) {
+      const gust = reducedMotion() ? 0 : Math.sin(s * 1.6 + b.phase + b.x / 30) * 1.6 + Math.sin(s * 0.7 + b.x / 50);
+      ctx.fillStyle = colors[b.shade];
+      for (let i = 0; i < b.h; i++) {
+        const lean = Math.round(gust * (i / b.h) * (i / b.h) * 2.2);
+        ctx.fillRect(b.x + lean, H - 1 - i, 1, 1);
+      }
+    }
+  };
+  const loop = (time: number) => {
+    if (!canvas.isConnected) return;
+    draw(time);
+    if (!reducedMotion()) requestAnimationFrame(loop);
+  };
+  requestAnimationFrame((time) => { draw(time); requestAnimationFrame(loop); });
+  return scene;
+}
+
+function welcome(settings: Settings, again = false) {
+  // Shown again from Settings: start from the current choices, and only change what's picked.
+  let root = again ? settings.modsRoot : settings.defaultModsRoot;
+  let backup = again ? settings.syncDir : "";
+  const path = el("code", { class: "path" }, root);
+  const backupPath = el("code", { class: `path${backup ? "" : " muted"}` }, backup || "None");
+  const close = modal("Welcome to Modnip", [
+    parsnipHello(),
+    el("p", {}, "Modnip keeps each game's mods in one folder. When you turn a mod on, it puts a link to it in the game's mods folder, so the game loads it while the mod itself stays put. Turning a mod off removes just the link, and your own files in game folders are never touched."),
+    el("h3", { class: "section-title" }, "Global mods folder"),
+    path,
+    el("p", { class: "muted small" }, "The default is inside the app's data folder, so uninstalling with “Delete the application data” leaves nothing behind. You can move any game's mods later from its settings."),
+    el("div", { class: "row-buttons" }, button("Choose another folder…", ICONS.folder, async () => {
+      const picked = await open({ directory: true, title: "Choose the global mods folder" });
+      if (typeof picked === "string") { root = picked; path.textContent = picked; }
+    }, "button small")),
+    el("h3", { class: "section-title" }, "Backup folder (optional)"),
+    el("p", { class: "muted small" }, "Already keep mods in a backup folder, maybe from another PC? Choose it to bring your mods, presets and artwork in. You can set this up later in Settings."),
+    backupPath,
+    el("div", { class: "row-buttons" }, button("Choose backup folder…", ICONS.folder, async () => {
+      const picked = await open({ directory: true, title: "Choose a backup folder" });
+      if (typeof picked === "string") { backup = picked; backupPath.textContent = picked; backupPath.classList.remove("muted"); }
+    }, "button small")),
+    cloudChoices((p) => { backup = p; backupPath.textContent = p; backupPath.classList.remove("muted"); }),
+  ], [
+    button(again ? "Done" : "Get started", null, async () => {
+      if (again) {
+        close();
+        if (root !== settings.modsRoot) await moveModsRoot(root);
+        if (backup && backup !== settings.syncDir && await call("set_sync_dir", { path: backup }) !== undefined) await runSync();
+        return;
+      }
+      if (await call("finish_setup", { modsRoot: root }) === undefined) return;
+      close();
+      if (backup && await call("set_sync_dir", { path: backup }) !== undefined) await runSync();
+    }, "button primary"),
+  ], { dismissable: again, wide: true });
+}
+
+// Actions
+
+async function refresh(quiet = false) {
+  const newGames = (await (quiet ? invoke<Game[]>("get_games").catch(() => undefined) : call<Game[]>("get_games"))) ?? games;
+  const newDetail = currentKey ? await invoke<Detail>("get_detail", { key: currentKey }).catch(() => undefined) : undefined;
+  const changed = JSON.stringify([newGames, newDetail]) !== JSON.stringify([games, detail]);
+  games = newGames;
+  if (newDetail) detail = newDetail;
+  if (!games.some((g) => g.key === currentKey)) {
+    currentKey = games.find((g) => g.found && !hidden.has(g.key))?.key ?? games.find((g) => !hidden.has(g.key))?.key ?? null;
+    if (currentKey) detail = await invoke<Detail>("get_detail", { key: currentKey });
+  }
+  if (changed || !quiet) {
+    renderSidebar();
+    // Don't redraw under someone who's typing or has a window open.
+    const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.type !== "checkbox";
+    if (!document.querySelector(".overlay") && !typing) renderMain();
+  }
+}
+
+async function selectGame(key: string) {
+  if (key !== currentKey) { tab = "installed"; selected.clear(); }
+  currentKey = key;
+  localStorage.setItem("lastGame", key);
+  lastOpened[key] = Date.now();
+  localStorage.setItem("lastOpened", JSON.stringify(lastOpened));
+  detail = (await call<Detail>("get_detail", { key })) ?? null;
+  renderSidebar();
+  renderMain();
+}
+
+async function addPaths(game: Game, paths: string[]) {
+  let added = 0;
+  for (const path of paths) if (await call<string>("add_mod", { key: game.key, path })) added++;
+  if (added) {
+    toast(added === 1 ? "Mod added. Turn it on below." : `${added} mods added. Turn them on below.`);
+    tab = "installed";
+    await selectGame(game.key);
+  }
+}
+
+async function addMod(game: Game, folder: boolean) {
+  const downloads = folder ? undefined : await downloadDir().catch(() => undefined);
+  const picked = await open(folder
+    ? { directory: true, multiple: true, title: "Choose mod folders" }
+    : { multiple: true, title: "Choose mod zips", defaultPath: downloads, filters: [{ name: "Zip files", extensions: ["zip"] }] });
+  if (!picked) return;
+  await addPaths(game, Array.isArray(picked) ? picked : [picked]);
+}
+
+async function removeMod(game: Game, mod: Mod) {
+  if (!(await confirmDialog(`Remove ${mod.name}?`, "It's turned off in the game and its folder is deleted from your mods folder. Presets that use it will skip it.", "Remove", true))) return;
+  const r = await call<Changed>("remove_mod", { key: game.key, name: mod.name });
+  if (r) { applyChange(r); toast(`${mod.name} removed`); }
+}
+
+async function removeSelected(game: Game) {
+  const names = [...selected];
+  if (!names.length) return;
+  const what = names.length === 1 ? names[0] : `${names.length} mods`;
+  if (!(await confirmDialog(`Remove ${what}?`, "They're turned off in the game and their folders are deleted from your mods folder. Presets that use them will skip them.", "Remove", true))) return;
+  const r = await call<Changed>("remove_mods", { key: game.key, names });
+  if (r) { selected.clear(); applyChange(r); toast(`Removed ${what}`); }
+}
+
+async function chooseInstallFolder(game: Game) {
+  const picked = await open({ directory: true, title: `Choose the ${game.name} folder` });
+  if (typeof picked !== "string") return;
+  await call("set_install_folder", { key: game.key, path: picked });
+  await refresh();
+}
+
+// Drag and drop zips or folders onto the window.
+getCurrentWebview().onDragDropEvent(async (event) => {
+  const hint = $("drop-hint");
+  const game = games.find((g) => g.key === currentKey);
+  if (event.payload.type === "enter" || event.payload.type === "over") hint.hidden = !game;
+  else if (event.payload.type === "leave") hint.hidden = true;
+  else if (event.payload.type === "drop") {
+    hint.hidden = true;
+    if (game) await addPaths(game, event.payload.paths);
+  }
+});
+
+$("rescan").addEventListener("click", async () => { await refresh(); await loadIcons(); toast("Games rescanned"); });
+
+function setCollapsed(collapsed: boolean) {
+  document.querySelector(".app")!.classList.toggle("collapsed", collapsed);
+  const b = $("collapse");
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "");
+}
+setCollapsed(localStorage.getItem("sidebarCollapsed") === "1");
+// Quiet links in the bottom-right corner: report a problem, and Ko-fi.
+document.body.append(el("div", { class: "corner-links" },
+  el("button", { class: "kofi-link", type: "button", title: "Report a problem", onClick: () => reportDialog() }, icon(ICONS.flag), "Report a problem"),
+  el("button", { class: "kofi-link", type: "button", title: "Support Modnip on Ko-fi", onClick: () => call("open_page", { url: "https://ko-fi.com/modnip" }) }, icon(ICONS.heart), "Support"),
+));
+
+const sortSelect = $("sort") as HTMLSelectElement;
+sortSelect.value = sortBy;
+sortSelect.addEventListener("change", () => {
+  sortBy = sortSelect.value === "recent" ? "recent" : "name";
+  localStorage.setItem("sortBy", sortBy);
+  renderSidebar();
+});
+$("collapse").addEventListener("click", () => setCollapsed(!document.querySelector(".app")!.classList.contains("collapsed")));
+
+async function loadIcons() {
+  const next = await invoke<Record<string, string>>("get_icons").catch(() => null);
+  if (next && JSON.stringify(next) !== JSON.stringify(gameIcons)) { gameIcons = next; renderSidebar(); }
+}
+$("settings").addEventListener("click", () => openSettings());
+
+// Notice changes made outside the app (a loader installed, mods copied into the folder):
+// check when the window comes back into focus, and every few seconds while it's visible.
+window.addEventListener("focus", () => { refresh(true); checkSync(); });
+setInterval(() => { if (document.visibilityState === "visible") checkSync(); }, 60000);
+setInterval(() => { if (document.visibilityState === "visible") refresh(true); }, 4000);
+
+// Updates: checked quietly at start and every few hours. A new version downloads in the
+// background; then a small "Update ready" button appears, and it's installed when the
+// app closes if it hasn't been already.
+let pendingUpdate: Update | null = null;
+async function checkForUpdate() {
+  if (pendingUpdate) return;
+  try {
+    const update = await check();
+    if (!update) return;
+    await update.download();
+    pendingUpdate = update;
+    const b = $("update");
+    b.hidden = false;
+    b.title = `Modnip ${update.version} is ready. Restart to finish updating.`;
+  } catch {
+    // Offline, or no release yet: try again later.
+  }
+}
+async function installUpdate() {
+  if (!pendingUpdate) return;
+  const b = $("update") as HTMLButtonElement;
+  b.disabled = true;
+  b.querySelector(".label")!.textContent = "Updating…";
+  try {
+    await pendingUpdate.install();
+    await relaunch();
+  } catch (e) {
+    b.disabled = false;
+    b.querySelector(".label")!.textContent = "Update ready · Restart";
+    toast(`The update didn't install: ${e}`, "error");
+  }
+}
+$("update").addEventListener("click", () => installUpdate());
+getCurrentWindow().onCloseRequested(async (event) => {
+  if (!pendingUpdate) return;
+  event.preventDefault();
+  await installUpdate();
+}).catch(() => {});
+setTimeout(checkForUpdate, 5000);
+setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
+
+(async () => {
+  const settings = await call<Settings>("get_settings");
+  hidden = new Set(settings?.hiddenGames ?? []);
+  if (currentKey && hidden.has(currentKey)) currentKey = null;
+  await refresh();
+  loadIcons();
+  if (settings && !settings.setupDone) welcome(settings);
+  else checkSync();
+})();

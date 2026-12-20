@@ -1,0 +1,644 @@
+mod battlenet;
+mod fileinfo;
+mod games;
+mod icons;
+mod pixel;
+mod keys;
+mod linker;
+mod loaders;
+mod platforms;
+mod service;
+mod state;
+mod steam;
+mod sync;
+mod vdf;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::State as TauriState;
+use tauri_plugin_opener::OpenerExt;
+
+use games::Source;
+use service::{GameDetail, GameStatus};
+use state::State;
+
+struct AppState {
+    path: PathBuf,
+    keys_path: PathBuf,
+    data: Mutex<State>,
+    keys: Mutex<keys::Keys>,
+    /// Cached from the last key check, so searches know whether downloads are allowed.
+    nexus_premium: Mutex<bool>,
+    /// A backup-folder sync is running.
+    syncing: std::sync::atomic::AtomicBool,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+fn game_or_err(key: &str) -> CmdResult<&'static games::Game> {
+    games::by_key(key).ok_or_else(|| format!("Unknown game: {key}"))
+}
+
+fn current_status(key: &str, data: &State) -> CmdResult<GameStatus> {
+    Ok(service::status_for(game_or_err(key)?, data, &steam::find_installed()))
+}
+
+fn save(app: &AppState, data: &State) -> CmdResult<()> {
+    state::save(data, &app.path).map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Changed {
+    detail: GameDetail,
+    warnings: Vec<String>,
+}
+
+/// Apply links if the game is installed, save, and return the new detail.
+fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>) -> CmdResult<Changed> {
+    let status = current_status(key, data)?;
+    if status.found {
+        warnings.extend(service::apply(data, &status).map_err(err)?);
+    }
+    save(app, data)?;
+    Ok(Changed { detail: service::detail(data, key), warnings })
+}
+
+// Games and mods
+
+#[tauri::command]
+fn get_games(app: TauriState<AppState>) -> Vec<GameStatus> {
+    let data = app.data.lock().unwrap();
+    service::detect_games(&data, &steam::find_installed())
+}
+
+#[tauri::command]
+fn get_detail(key: String, app: TauriState<AppState>) -> GameDetail {
+    service::detail(&app.data.lock().unwrap(), &key)
+}
+
+/// Turn a mod on or off; it's linked or unlinked straight away when the game is installed.
+#[tauri::command]
+fn set_mod_enabled(key: String, name: String, enabled: bool, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::set_enabled(&mut data, &key, &name, enabled);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+#[tauri::command]
+fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<String> {
+    game_or_err(&key)?;
+    let data = app.data.lock().unwrap();
+    let path = Path::new(&path);
+    let is_zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    if path.is_file() && !is_zip {
+        return Err("Only .zip files can be added for now. Unpack it first, then add the folder.".into());
+    }
+    if is_zip { service::add_mod_zip(&data, &key, path, None) } else { service::add_mod_folder(&data, &key, path) }
+        .map_err(err)
+}
+
+#[tauri::command]
+fn remove_mod(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::remove_mod(&mut data, &key, &name).map_err(err)?;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Sidebar icons by game key: the .exe's icon for installed games (as a data URL),
+/// else Steam's community icon.
+#[tauri::command]
+async fn get_icons(app: TauriState<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
+    let statuses = {
+        let data = app.data.lock().unwrap();
+        service::detect_games(&data, &steam::find_installed())
+    };
+    let cache = state::app_dir().join("icons");
+    // Steam's icon for games that aren't installed, saved so it's only downloaded once.
+    let need: Vec<(String, u32)> = statuses
+        .iter()
+        .filter(|s| s.install_dir.is_none() || icons::find_exe(Path::new(s.install_dir.as_deref().unwrap_or("")), &s.name).is_none())
+        .filter(|s| !cache.join(format!("{}-steam.jpg", s.key)).exists())
+        .filter_map(|s| Some((s.key.clone(), s.steam_appid?)))
+        .collect();
+    if !need.is_empty() {
+        let urls = icons::steam_icon_urls(&need.iter().map(|(_, id)| *id).collect::<Vec<_>>()).await;
+        let _ = std::fs::create_dir_all(&cache);
+        for (key, id) in need {
+            if let Some(bytes) = match urls.get(&id) {
+                Some(url) => icons::download(url).await,
+                None => None,
+            } {
+                let _ = std::fs::write(cache.join(format!("{key}-steam.jpg")), bytes);
+            }
+        }
+    }
+    let games: Vec<(String, Option<String>, String)> = statuses.iter().map(|s| (s.key.clone(), s.install_dir.clone(), s.name.clone())).collect();
+    let icons = tauri::async_runtime::spawn_blocking(move || {
+        games
+            .into_iter()
+            .filter_map(|(key, dir, name)| {
+                let source = if key.starts_with("wow-") {
+                    Some(WOW_ICON.to_vec())
+                } else {
+                    dir.and_then(|d| icons::cached_exe_icon(&cache, &key, Path::new(&d), &name))
+                        .or_else(|| std::fs::read(cache.join(format!("{key}-steam.jpg"))).ok())
+                }?;
+                Some((key, icons::data_url(&pixel::pixelate(&source)?)))
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    })
+    .await
+    .map_err(err)?;
+    Ok(icons)
+}
+
+/// Blizzard's World of Warcraft icon, used for both WoW games.
+const WOW_ICON: &[u8] = include_bytes!("../../public/art/wow-retail-icon.png");
+
+/// Remove several mods at once.
+#[tauri::command]
+fn remove_mods(key: String, names: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let mut warnings = Vec::new();
+    for name in &names {
+        if let Err(e) = service::remove_mod(&mut data, &key, name) {
+            warnings.push(format!("Couldn't remove {name}: {e}"));
+        }
+    }
+    finish(&app, &mut data, &key, warnings)
+}
+
+#[tauri::command]
+fn set_install_folder(key: String, path: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).install_dir = path;
+    finish(&app, &mut data, &key, Vec::new()).map(|_| ())
+}
+
+#[tauri::command]
+fn set_mods_folder(key: String, path: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let status = current_status(&key, &data)?;
+    let new_dir = path.map(PathBuf::from).unwrap_or_else(|| data.default_dir(&key));
+    service::move_mods_dir(&mut data, &status, &new_dir).map_err(err)?;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+#[tauri::command]
+fn open_mods_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
+    let folder = app.data.lock().unwrap().central_dir(&key);
+    std::fs::create_dir_all(&folder).map_err(err)?;
+    app_handle.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(err)
+}
+
+/// Open the game's own install folder (to put a loader in by hand).
+#[tauri::command]
+fn open_game_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let dir = status.install_dir.ok_or("The game isn't installed.")?;
+    app_handle.opener().open_path(dir, None::<&str>).map_err(err)
+}
+
+/// Open the game's mod site, the loader's site or its store page, or launch it through Steam.
+#[tauri::command]
+fn open_link(key: String, kind: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
+    let game = game_or_err(&key)?;
+    let url = match kind.as_str() {
+        "mods" => game.mod_site.to_string(),
+        site if site.starts_with("site:") => {
+            let index: usize = site[5..].parse().map_err(err)?;
+            games::mod_sites(game).get(index).map(|(_, url)| url.clone()).unwrap_or_default()
+        }
+        "loader" => game.loader.as_ref().map(|l| l.url.to_string()).unwrap_or_default(),
+        "play" => match (game.steam_appid, game.battlenet) {
+            (Some(id), _) => format!("steam://rungameid/{id}"),
+            (None, Some(product)) => battlenet::launch_uri(product),
+            _ => String::new(),
+        },
+        "store" => match (game.steam_appid, games::store(game)) {
+            (Some(id), _) => format!("https://store.steampowered.com/app/{id}"),
+            (None, "Battle.net") => "https://shop.battle.net/".into(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    if url.is_empty() {
+        return Err("There's no link for that.".into());
+    }
+    app_handle.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+/// Install the game's mod loader (BepInEx) into its folder from Thunderstore.
+/// These files stay when Modnip is uninstalled; the window says so first.
+#[tauri::command]
+async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let game = game_or_err(&key)?;
+    let pack = game.loader.as_ref().and_then(|l| l.pack).ok_or("Modnip can't install this game's loader.")?;
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let dir = status.install_dir.ok_or("The game isn't installed.")?;
+    let url = loaders::latest_download_url(pack).await?;
+    let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+    let count = tauri::async_runtime::spawn_blocking(move || loaders::install_pack(&bytes, std::path::Path::new(&dir)))
+        .await
+        .map_err(err)?
+        .map_err(err)?;
+    let mut data = app.data.lock().unwrap();
+    finish(&app, &mut data, &key, Vec::new())?;
+    Ok(format!("{count} files"))
+}
+
+/// Open a web page from a search result. Only https pages on the mod sites are allowed.
+#[tauri::command]
+fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
+    let allowed = ["https://www.nexusmods.com/", "https://www.curseforge.com/", "https://thunderstore.io/",
+        "https://next.nexusmods.com/", "https://www.steamgriddb.com/", "https://console.curseforge.com/", "https://ko-fi.com/", "https://modnip.app/", "https://github.com/Modnip/"];
+    if !allowed.iter().any(|p| url.starts_with(p)) {
+        return Err("That link isn't on a known mod site.".into());
+    }
+    app_handle.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+// Presets
+
+#[tauri::command]
+fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::save_preset(&mut data, &key, &name)?;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Turn on exactly these mods and save them as a preset (used after installing a collection).
+#[tauri::command]
+fn save_preset_of(key: String, name: String, mods: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
+    data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
+    service::save_preset(&mut data, &key, &name)?;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+#[tauri::command]
+fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let missing = service::use_preset(&mut data, &key, &name)?;
+    let warnings = missing.iter().map(|m| format!("{m} is in this preset but no longer installed.")).collect();
+    finish(&app, &mut data, &key, warnings)
+}
+
+#[tauri::command]
+fn delete_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::delete_preset(&mut data, &key, &name);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+// First run and settings
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppSettings {
+    setup_done: bool,
+    mods_root: String,
+    default_mods_root: String,
+    /// Mods currently in that folder, so the window knows whether to offer moving them.
+    mods_in_root: usize,
+    hidden_games: Vec<String>,
+    sync_dir: String,
+    last_sync: u64,
+}
+
+#[tauri::command]
+fn get_settings(app: TauriState<AppState>) -> AppSettings {
+    let data = app.data.lock().unwrap();
+    AppSettings {
+        setup_done: data.setup_done,
+        mods_root: data.central_root.clone(),
+        default_mods_root: state::default_mods_root().to_string_lossy().into(),
+        mods_in_root: service::mods_in_root(&data),
+        hidden_games: data.hidden_games.clone(),
+        sync_dir: data.sync_dir.clone(),
+        last_sync: data.last_sync,
+    }
+}
+
+#[tauri::command]
+fn set_game_hidden(key: String, hidden: bool, app: TauriState<AppState>) -> CmdResult<()> {
+    game_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    data.hidden_games.retain(|k| k != &key);
+    if hidden {
+        data.hidden_games.push(key);
+    }
+    save(&app, &data)
+}
+
+#[tauri::command]
+fn set_mods_root(path: String, move_mods: bool, app: TauriState<AppState>) -> CmdResult<AppSettings> {
+    {
+        let mut data = app.data.lock().unwrap();
+        let statuses = service::detect_games(&data, &steam::find_installed());
+        service::change_mods_root(&mut data, Path::new(&path), &statuses, move_mods).map_err(err)?;
+        save(&app, &data)?;
+    }
+    Ok(get_settings(app))
+}
+
+#[tauri::command]
+fn finish_setup(mods_root: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    if !mods_root.trim().is_empty() {
+        data.central_root = mods_root;
+    }
+    data.setup_done = true;
+    save(&app, &data)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyStatus {
+    id: String,
+    /// "••••a1b2" when saved.
+    hint: Option<String>,
+    /// Extra detail, like "Premium account".
+    note: Option<String>,
+}
+
+fn key_status(app: &AppState) -> Vec<KeyStatus> {
+    let keys = app.keys.lock().unwrap();
+    let premium = *app.nexus_premium.lock().unwrap();
+    ["nexus", "curseforge"]
+        .into_iter()
+        .map(|id| KeyStatus {
+            id: id.into(),
+            hint: keys.get(id).map(|k| keys::hint(k)),
+            note: (id == "nexus" && keys.contains_key(id))
+                .then(|| if premium { "Premium account: mods install right in the app." } else { "Free account: search works, downloads open on Nexus." }.into()),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_api_keys(app: TauriState<'_, AppState>) -> Vec<KeyStatus> {
+    key_status(&app)
+}
+
+/// Check a key with the site, then save it encrypted.
+#[tauri::command]
+async fn set_api_key(id: String, value: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<KeyStatus>> {
+    let value = value.trim().to_string();
+    match id.as_str() {
+        "nexus" => {
+            let (_, premium) = platforms::nexus_validate(&value).await?;
+            *app.nexus_premium.lock().unwrap() = premium;
+        }
+        "curseforge" => platforms::curseforge_validate(&value).await?,
+        _ => return Err("Unknown key.".into()),
+    }
+    let mut keys = app.keys.lock().unwrap();
+    keys.insert(id, value);
+    keys::save(&keys, &app.keys_path).map_err(err)?;
+    drop(keys);
+    Ok(key_status(&app))
+}
+
+#[tauri::command]
+fn delete_api_key(id: String, app: TauriState<AppState>) -> CmdResult<Vec<KeyStatus>> {
+    let mut keys = app.keys.lock().unwrap();
+    keys.remove(&id);
+    keys::save(&keys, &app.keys_path).map_err(err)?;
+    drop(keys);
+    Ok(key_status(&app))
+}
+
+// Search and install
+
+fn source_for(key: &str, source: &str) -> CmdResult<Source> {
+    game_or_err(key)?.sources.iter().copied().find(|s| s.id() == source).ok_or_else(|| "Can't search that site for this game.".into())
+}
+
+fn key_info(app: &AppState) -> platforms::KeyInfo {
+    let keys = app.keys.lock().unwrap();
+    platforms::KeyInfo {
+        nexus: keys.get("nexus").cloned(),
+        nexus_premium: *app.nexus_premium.lock().unwrap(),
+        curseforge: keys.get("curseforge").cloned(),
+    }
+}
+
+#[tauri::command]
+async fn search_mods(key: String, source: String, query: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
+    let source = source_for(&key, &source)?;
+    platforms::search(source, query.trim(), &key_info(&app)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionList {
+    items: Vec<platforms::CollectionInfo>,
+    /// Whether the app can download the mods in them.
+    can_install: bool,
+    install_note: Option<String>,
+}
+
+#[tauri::command]
+async fn get_collections(key: String, source: String, app: TauriState<'_, AppState>) -> CmdResult<CollectionList> {
+    let items = platforms::collections(source_for(&key, &source)?).await?;
+    let keys = key_info(&app);
+    let can_install = source != "nexus" || (keys.nexus.is_some() && keys.nexus_premium);
+    let install_note = (!can_install).then(|| {
+        "Nexus only lets other apps download collections for Premium accounts. You can still see what's in each one and open the mods on Nexus.".to_string()
+    });
+    Ok(CollectionList { items, can_install, install_note })
+}
+
+#[tauri::command]
+async fn get_collection_mods(key: String, source: String, id: String) -> CmdResult<Vec<platforms::CollectionMod>> {
+    platforms::collection_mods(source_for(&key, &source)?, &id).await
+}
+
+#[tauri::command]
+async fn install_mod(
+    key: String,
+    source: String,
+    id: String,
+    name: String,
+    version: String,
+    app: TauriState<'_, AppState>,
+) -> CmdResult<Changed> {
+    let src = source_for(&key, &source)?;
+    let url = platforms::download_url(src, &id, &key_info(&app)).await?;
+    let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
+    let lower = file_name.to_lowercase();
+    if !lower.ends_with(".zip") && source != "thunderstore" {
+        let ext = lower.rsplit('.').next().unwrap_or("?");
+        return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
+    }
+    let temp = state::app_dir().join("downloads").join(if lower.ends_with(".zip") { file_name } else { "package.zip".into() });
+    platforms::download(&url, &temp).await?;
+    let clean = |n: &str| n.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect::<String>().trim().to_string();
+    let added = {
+        let data = app.data.lock().unwrap();
+        // Thunderstore packages are loose files, so name them after the package.
+        let preferred = (source == "thunderstore").then(|| clean(&name));
+        service::add_mod_zip(&data, &key, &temp, preferred.as_deref())
+    };
+    let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_dir(temp.parent().unwrap());
+    let added = added.map_err(err)?;
+    let mut data = app.data.lock().unwrap();
+    service::set_enabled(&mut data, &key, &added, true);
+    data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version });
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+// Backup folder
+
+#[tauri::command]
+fn set_sync_dir(path: Option<String>, app: TauriState<AppState>) -> CmdResult<AppSettings> {
+    if let Some(p) = path.as_deref().filter(|p| !p.trim().is_empty()) {
+        // Cloud suggestions point at a "Modnip" folder that may not exist yet.
+        std::fs::create_dir_all(p.trim()).map_err(|e| format!("Can't use that folder: {e}"))?;
+    }
+    {
+        let mut data = app.data.lock().unwrap();
+        data.sync_dir = path.unwrap_or_default().trim().to_string();
+        save(&app, &data)?;
+    }
+    Ok(get_settings(app))
+}
+
+/// Quick look at what differs between this PC and the backup folder. None when no folder is set.
+#[tauri::command]
+async fn sync_check(app: TauriState<'_, AppState>) -> CmdResult<Option<sync::Check>> {
+    let data = app.data.lock().unwrap().clone();
+    if data.sync_dir.is_empty() {
+        return Ok(None);
+    }
+    let root = PathBuf::from(&data.sync_dir);
+    tauri::async_runtime::spawn_blocking(move || Some(sync::check(&data, &root))).await.map_err(err)
+}
+
+#[tauri::command]
+fn cloud_folders() -> Vec<sync::CloudFolder> {
+    sync::cloud_folders()
+}
+
+/// Copy mods and artwork both ways and merge presets.
+#[tauri::command]
+async fn sync_now(app: TauriState<'_, AppState>) -> CmdResult<sync::Report> {
+    use std::sync::atomic::Ordering;
+    if app.syncing.swap(true, Ordering::SeqCst) {
+        return Err("A sync is already running.".into());
+    }
+    let result = run_sync(&app).await;
+    app.syncing.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
+    let snapshot = app.data.lock().unwrap().clone();
+    if snapshot.sync_dir.is_empty() {
+        return Err("Choose a backup folder in Settings first.".into());
+    }
+    let root = PathBuf::from(&snapshot.sync_dir);
+    let files_root = root.clone();
+    let mut report = tauri::async_runtime::spawn_blocking(move || sync::sync_files(&snapshot, &files_root, &sync::art_dir()))
+        .await
+        .map_err(err)??;
+    let mut data = app.data.lock().unwrap();
+    match sync::merge_presets(&mut data, &root) {
+        Ok(n) => report.presets_in = n,
+        Err(e) => report.errors.push(format!("Presets: {e}")),
+    }
+    data.last_sync = service::now();
+    save(app, &data)?;
+    Ok(report)
+}
+
+/// Run by the uninstaller: remove every link this app made in game folders, then exit.
+pub fn remove_links_and_exit() -> ! {
+    let path = state::default_path();
+    let mut data = state::load(&path);
+    service::remove_all_links(&mut data);
+    let _ = state::save(&data, &path);
+    std::process::exit(0)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    if std::env::args().any(|a| a == "--remove-links") {
+        remove_links_and_exit();
+    }
+    let path = state::default_path();
+    let mut data = state::load_or_migrate(&path, &state::legacy_path());
+    // Put links back for enabled mods (for example after an update or reinstall).
+    service::resync_all(&mut data, &steam::find_installed());
+    let _ = state::save(&data, &path);
+    let keys_path = state::app_dir().join("keys.dat");
+    let keys = keys::load(&keys_path);
+    let nexus_key = keys.get("nexus").cloned();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default() })
+        .setup(move |app| {
+            // Check the Nexus account type in the background, so search knows if downloads work.
+            if let Some(key) = nexus_key {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok((_, premium)) = platforms::nexus_validate(&key).await {
+                        use tauri::Manager;
+                        *handle.state::<AppState>().nexus_premium.lock().unwrap() = premium;
+                    }
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_games,
+            get_detail,
+            set_mod_enabled,
+            add_mod,
+            remove_mod,
+            remove_mods,
+            get_icons,
+            set_install_folder,
+            set_mods_folder,
+            open_mods_folder,
+            open_link,
+            install_loader,
+            open_game_folder,
+            open_page,
+            save_preset,
+            save_preset_of,
+            use_preset,
+            delete_preset,
+            get_settings,
+            finish_setup,
+            set_mods_root,
+            set_game_hidden,
+            set_sync_dir,
+            sync_check,
+            sync_now,
+            cloud_folders,
+            get_api_keys,
+            set_api_key,
+            delete_api_key,
+            search_mods,
+            install_mod,
+            get_collections,
+            get_collection_mods,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Modnip");
+}

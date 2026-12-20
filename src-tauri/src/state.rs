@@ -1,0 +1,188 @@
+//! Saved settings: where mods are kept, manual install paths, enabled mods, presets.
+//!
+//! Everything lives in the app's own data folder, %APPDATA%\app.modnip,
+//! so the uninstaller's "Delete the application data" box removes it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const APP_ID: &str = "app.modnip";
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preset {
+    pub name: String,
+    pub mods: Vec<String>,
+    /// When it was last saved (seconds since 1970), so the newest copy wins when syncing.
+    pub updated: u64,
+}
+
+/// Where an installed mod came from, so the app can tell which version you have.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Origin {
+    /// nexus, curseforge or thunderstore.
+    pub source: String,
+    /// The site's id for it: a mod id, "modId:fileId", or Thunderstore's "Owner-Name".
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameState {
+    pub enabled: Vec<String>,
+    /// Names of the links this app made in the game's mods folder.
+    pub links: Vec<String>,
+    /// Folder the links above live in, so they can be removed without detecting the game.
+    pub linked_dir: String,
+    /// Only used for manual installs, like WoW.
+    pub install_dir: String,
+    /// Where this game's mods are kept, if not the default.
+    pub mods_dir: String,
+    pub presets: Vec<Preset>,
+    pub active_preset: String,
+    /// Mods installed from a mod site, by folder name.
+    pub origins: BTreeMap<String, Origin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// Default folder for mods; each game gets a subfolder.
+    pub central_root: String,
+    /// The first-run welcome has been completed.
+    pub setup_done: bool,
+    /// Games left out of the sidebar.
+    pub hidden_games: Vec<String>,
+    /// Backup folder that mods, presets and artwork are copied to and from. Empty = none.
+    pub sync_dir: String,
+    /// When the last sync finished (seconds since 1970).
+    pub last_sync: u64,
+    pub games: BTreeMap<String, GameState>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new() }
+    }
+}
+
+impl State {
+    pub fn game(&mut self, key: &str) -> &mut GameState {
+        self.games.entry(key.to_string()).or_default()
+    }
+
+    pub fn game_ref(&self, key: &str) -> Option<&GameState> {
+        self.games.get(key)
+    }
+
+    pub fn default_dir(&self, key: &str) -> PathBuf {
+        PathBuf::from(&self.central_root).join(key)
+    }
+
+    /// Folder this game's mods are kept in.
+    pub fn central_dir(&self, key: &str) -> PathBuf {
+        match self.game_ref(key).map(|g| g.mods_dir.as_str()) {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => self.default_dir(key),
+        }
+    }
+}
+
+/// %APPDATA%\app.modnip
+pub fn app_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_default().join(APP_ID)
+}
+
+pub fn default_mods_root() -> PathBuf {
+    app_dir().join("mods")
+}
+
+pub fn default_path() -> PathBuf {
+    app_dir().join("state.json")
+}
+
+/// Where the Python version and 0.2.0 kept the state file.
+pub fn legacy_path() -> PathBuf {
+    dirs::config_dir().unwrap_or_default().join("ModManager").join("state.json")
+}
+
+pub fn load(path: &Path) -> State {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Load state, moving it from the old location first if that's where it is.
+pub fn load_or_migrate(path: &Path, legacy: &Path) -> State {
+    if !path.exists() && legacy.exists() {
+        let mut state = load(legacy);
+        // Someone who used the old version already chose where mods live.
+        state.setup_done = true;
+        if save(&state, path).is_ok() {
+            let _ = fs::remove_file(legacy);
+            if let Some(dir) = legacy.parent() {
+                let _ = fs::remove_dir(dir); // only succeeds if empty
+            }
+        }
+        return state;
+    }
+    load(path)
+}
+
+pub fn save(state: &State, path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Write to a temp file first so a crash can't leave a half-written state file.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
+    fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_python_version_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.json");
+        fs::write(
+            &path,
+            r#"{"central_root": "C:\\Users\\Player\\ModManager", "games": {"stardew": {"enabled": ["A"], "links": ["A"], "install_dir": ""}}}"#,
+        )
+        .unwrap();
+        let state = load(&path);
+        assert_eq!(state.games["stardew"].enabled, vec!["A"]);
+        save(&state, &path).unwrap();
+        assert_eq!(load(&path).games["stardew"].links, vec!["A"]);
+    }
+
+    #[test]
+    fn migrates_from_legacy_location_and_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = tmp.path().join("ModManager/state.json");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, r#"{"central_root": "C:\\Mods", "games": {"stardew": {"enabled": ["A"]}}}"#).unwrap();
+        let path = tmp.path().join("app.modnip/state.json");
+
+        let state = load_or_migrate(&path, &legacy);
+        assert_eq!(state.central_root, r"C:\Mods");
+        assert!(state.setup_done);
+        assert!(path.exists());
+        assert!(!legacy.exists());
+        assert!(!legacy.parent().unwrap().exists(), "empty old folder is removed too");
+    }
+
+    #[test]
+    fn per_game_mods_folder_overrides_default() {
+        let mut state = State { central_root: r"C:\Mods".into(), ..State::default() };
+        assert_eq!(state.central_dir("stardew"), PathBuf::from(r"C:\Mods\stardew"));
+        state.game("stardew").mods_dir = r"D:\StardewMods".into();
+        assert_eq!(state.central_dir("stardew"), PathBuf::from(r"D:\StardewMods"));
+    }
+}
