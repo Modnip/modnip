@@ -33,5 +33,5 @@ writeFileSync(latest, JSON.stringify(manifest, null, 2));
 
 const notesFile = process.env.RELEASE_NOTES_FILE;
 run("gh", ["release", "create", `v${version}`, exe, latest, "--repo", repo, "--title", `Modnip ${version} (beta)`,
-  ...(notesFile ? ["--notes-file", notesFile] : ["--notes", manifest.notes])]);
+  ...(notesFile ? ["--notes-file", notesFile] : ["--notes", manifest.notes])], { shell: false });
 console.log(`Released v${version}`);
