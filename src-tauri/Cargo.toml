@@ -1,6 +1,6 @@
 [package]
 name = "modnip"
-version = "0.10.0"
+version = "0.11.0"
 description = "One place to manage game mods"
 authors = ["Modnip"]
 edition = "2024"
@@ -31,6 +31,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "bzip2", "ppmd"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -47,4 +49,5 @@ winreg = "0.56.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "compress"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }

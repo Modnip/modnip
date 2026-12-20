@@ -612,3 +612,7 @@ body:has(.overlay) .corner-links { display: none; }
 .app.collapsed .update-button .label { display: none; }
 .modal:has(.settings-layout) { height: min(720px, calc(100vh - 48px)); }
 .modal:has(.settings-layout) .modal-body { flex: 1; }
+
+.nxm-row { margin: 10px 0 12px; }
+.nxm-label { display: flex; align-items: center; gap: 10px; font-weight: 550; cursor: pointer; }
+.nxm-note { margin: 6px 0 0; }

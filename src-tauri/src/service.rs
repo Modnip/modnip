@@ -221,9 +221,33 @@ pub fn add_mod_folder(state: &State, key: &str, source: &Path) -> io::Result<Str
     install_folder(state, key, &staging, &name)
 }
 
-/// Unpack a mod zip. A zip that holds a single folder (the usual layout) becomes that
-/// folder; otherwise the zip's name is used. WoW keeps the zip's layout, because its
-/// addon folders are linked one by one.
+/// The archive formats mods can be added from.
+pub const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z"];
+
+pub fn is_archive(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ARCHIVE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Unpack a .zip or .7z into `dest`. Both refuse entries that would land outside it
+/// (like "../x" or an absolute path). A .7z is also capped in size and entry count,
+/// so a "zip bomb" is refused before anything is written.
+pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
+    let is_7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    if is_7z {
+        let limits = sevenz_rust2::ExtractLimits::new()
+            .max_total_size(200 * 1024 * 1024 * 1024)
+            .max_entries(500_000)
+            .max_memory_kb(2 * 1024 * 1024);
+        sevenz_rust2::decompress_file_with_limits(archive, dest, limits).map_err(|e| io::Error::other(format!("Couldn't unpack the .7z: {e}")))
+    } else {
+        let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
+        zip.extract(dest).map_err(io::Error::other)
+    }
+}
+
+/// Unpack a mod archive (.zip or .7z). One that holds a single folder (the usual layout)
+/// becomes that folder; otherwise the archive's name is used. WoW keeps the archive's
+/// layout, because its addon folders are linked one by one.
 pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Option<&str>) -> io::Result<String> {
     let game = games::by_key(key).ok_or_else(|| io::Error::other("Unknown game"))?;
     let stem = zip_path
@@ -236,9 +260,7 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
     let result = (|| {
-        let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).map_err(io::Error::other)?;
-        // `extract` refuses entries that would escape the folder (like "../x").
-        archive.extract(&staging).map_err(io::Error::other)?;
+        unpack(zip_path, &staging)?;
         let entries: Vec<_> = fs::read_dir(&staging)?.flatten().collect();
         let single_dir = entries.len() == 1 && entries[0].file_type().map(|t| t.is_dir()).unwrap_or(false);
         if single_dir && !game.link_children {
@@ -601,6 +623,31 @@ mod tests {
         let zip_path = tmp.path().join("CJB Cheats Menu.zip");
         write_zip(&zip_path, &["manifest.json", "CJBCheatsMenu.dll"]);
         assert_eq!(add_mod_zip(&state, "stardew", &zip_path, None).unwrap(), "CJB Cheats Menu");
+    }
+
+    #[test]
+    fn seven_zip_with_one_folder_becomes_that_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = temp_state(tmp.path());
+        let src = tmp.path().join("src/SpaceCore");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("manifest.json"), "{}").unwrap();
+        let archive = tmp.path().join("SpaceCore 1.27.0-1348-1-27-0.7z");
+        sevenz_rust2::compress_to_path(tmp.path().join("src"), &archive).unwrap();
+        assert!(is_archive(&archive));
+        assert_eq!(add_mod_zip(&state, "stardew", &archive, None).unwrap(), "SpaceCore");
+        assert!(state.central_dir("stardew").join("SpaceCore/manifest.json").exists());
+    }
+
+    #[test]
+    fn broken_archive_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = temp_state(tmp.path());
+        let archive = tmp.path().join("Broken.7z");
+        fs::write(&archive, b"not really a 7z").unwrap();
+        assert!(add_mod_zip(&state, "stardew", &archive, None).is_err());
+        assert!(list_mods(&state, "stardew").is_empty());
+        assert!(!state.central_dir("stardew").join(".incoming-Broken").exists());
     }
 
     /// Links a real addon zip (WOW_ZIP) into the real WoW install found through Battle.net,

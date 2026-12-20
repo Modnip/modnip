@@ -156,6 +156,45 @@ async fn nexus_file_link(domain: &str, mod_id: &str, file_id: &str, key: &str) -
     links[0]["URI"].as_str().map(str::to_string).ok_or_else(|| "Nexus didn't give a download link.".into())
 }
 
+/// What a Nexus "Mod Manager Download" link points at, and where to download it.
+pub struct NxmDownload {
+    pub url: String,
+    pub mod_name: String,
+    pub version: String,
+}
+
+/// Turn an nxm:// link into a download. The link's one-time key and expiry are what let
+/// free accounts download through an app; the user's own API key is still needed.
+pub async fn nexus_nxm(link: &crate::nxm::Link, api_key: &str) -> Result<NxmDownload, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if link.expires < now {
+        return Err("This download link has expired. Click Mod Manager Download on Nexus again.".into());
+    }
+    let base = format!("https://api.nexusmods.com/v1/games/{}/mods/{}", link.domain, link.mod_id);
+    let get = |url: String| nexus_request(client().get(url), Some(api_key)).send();
+    let resp = get(format!("{base}/files/{}/download_link.json?key={}&expires={}", link.file_id, link.key, link.expires)).await.map_err(err)?;
+    match resp.status() {
+        reqwest::StatusCode::UNAUTHORIZED => return Err("Nexus didn't accept your API key. Check it in Settings → Mod sites.".into()),
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::GONE => {
+            return Err("Nexus refused this download link. It may have expired or been used already; click Mod Manager Download again.".into())
+        }
+        _ => {}
+    }
+    let links: Value = resp.error_for_status().map_err(err)?.json().await.map_err(err)?;
+    let url = links[0]["URI"].as_str().map(str::to_string).ok_or("Nexus didn't give a download link.")?;
+    // Name and version are only for the mod list; a failure here doesn't stop the download.
+    let file: Value = match get(format!("{base}/files/{}.json", link.file_id)).await {
+        Ok(r) => r.json().await.unwrap_or_default(),
+        Err(_) => Value::Null,
+    };
+    let info: Value = match get(format!("{base}.json")).await {
+        Ok(r) => r.json().await.unwrap_or_default(),
+        Err(_) => Value::Null,
+    };
+    let mod_name = [s(&info["name"]), s(&file["name"])].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| format!("Nexus mod {}", link.mod_id));
+    Ok(NxmDownload { url, mod_name, version: s(&file["version"]) })
+}
+
 // CurseForge
 
 async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {

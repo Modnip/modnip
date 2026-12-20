@@ -6,6 +6,7 @@ import { downloadDir } from "@tauri-apps/api/path";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 
 type Loader = { name: string; url: string; version: string | null; installable: boolean };
 type Game = {
@@ -473,7 +474,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       el("p", { class: "empty-title" }, "No mods yet"),
       el("p", { class: "empty-body" }, game.sources.length
         ? "Find some in Browse mods, drag a zip here, or use Add zip."
-        : "Drag a mod's zip or folder here, or use Add zip."),
+        : "Drag a mod's zip, 7z or folder here, or use Add zip."),
     ));
   } else {
     for (const name of [...selected]) if (!d.mods.some((m) => m.name === name)) selected.delete(name);
@@ -882,7 +883,7 @@ function gamesFor(source: string): string {
 const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }> = {
   nexus: {
     title: "Nexus Mods",
-    about: "Optional. Searching works without a key. With a key from a Premium account, mods install right from the app; Nexus doesn't allow that for free accounts.",
+    about: "Searching works without a key. With any key (free accounts too), Nexus's Mod Manager Download button installs mods into Modnip. With a Premium key, mods also install straight from Browse mods; Nexus doesn't allow that for free accounts.",
     getUrl: "https://next.nexusmods.com/settings/api-keys",
   },
   curseforge: {
@@ -1060,12 +1061,43 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
     el("p", { class: "key-games" }, el("span", { class: "muted" }, "For: "), gamesFor(k.id)),
     el("p", { class: "muted small" }, info.about),
     k.note ? el("p", { class: "key-note" }, k.note) : null,
+    k.id === "nexus" ? nxmSwitch() : null,
     el("div", { class: "key-row" }, input, save,
       k.hint ? iconButton(`Remove ${info.title} key`, ICONS.trash, async () => {
         const r = await call<KeyStatus[]>("delete_api_key", { id: k.id });
         if (r) rerender(r);
       }, "icon-button subtle") : null),
   );
+}
+
+type NxmHandler = { ours: boolean; other: string | null };
+
+/// "Open Nexus download buttons in Modnip": takes over nxm:// links, and gives them back
+/// to the app that had them (such as Vortex) when turned off.
+function nxmSwitch(): HTMLElement {
+  const input = el("input", { type: "checkbox", role: "switch", "aria-label": "Open Nexus Mod Manager Download buttons in Modnip" }) as HTMLInputElement;
+  const note = el("p", { class: "muted small nxm-note" }, "");
+  const show = (h: NxmHandler) => {
+    input.checked = h.ours;
+    note.textContent = h.ours
+      ? "Mod Manager Download on Nexus installs into Modnip. Turning this off gives the button back to the app that had it before."
+      : h.other
+        ? `Mod Manager Download currently opens in ${h.other}. Turn this on to use Modnip instead; turning it off later gives it back.`
+        : "Turn this on so Mod Manager Download on Nexus installs into Modnip.";
+  };
+  call<NxmHandler>("get_nxm_handler").then((h) => h && show(h));
+  input.addEventListener("change", async () => {
+    input.disabled = true;
+    const h = await call<NxmHandler>("set_nxm_handler", { enabled: input.checked });
+    input.disabled = false;
+    if (h) { show(h); toast(h.ours ? "Nexus download buttons now open in Modnip" : "Nexus download buttons handed back"); }
+    else input.checked = !input.checked;
+  });
+  return el("div", { class: "nxm-row" },
+    el("label", { class: "nxm-label" },
+      el("span", { class: "switch" }, input, el("span", { class: "track" }, el("span", { class: "thumb" }))),
+      el("span", {}, "Open Nexus download buttons in Modnip")),
+    note);
 }
 
 function thunderstoreCard(): HTMLElement {
@@ -1318,7 +1350,7 @@ async function addMod(game: Game, folder: boolean) {
   const downloads = folder ? undefined : await downloadDir().catch(() => undefined);
   const picked = await open(folder
     ? { directory: true, multiple: true, title: "Choose mod folders" }
-    : { multiple: true, title: "Choose mod zips", defaultPath: downloads, filters: [{ name: "Zip files", extensions: ["zip"] }] });
+    : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
   if (!picked) return;
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
 }
@@ -1356,6 +1388,24 @@ getCurrentWebview().onDragDropEvent(async (event) => {
     if (game) await addPaths(game, event.payload.paths);
   }
 });
+
+type NxmInstalled = { key: string; game: string; name: string; detail: Detail; warnings: string[] };
+
+/// Install what a Nexus "Mod Manager Download" link points at. Links are handled one at a time.
+let linkQueue: Promise<void> = Promise.resolve();
+function handleNexusLink(url: string) {
+  linkQueue = linkQueue.then(async () => {
+    toast("Downloading from Nexus Mods…");
+    const r = await call<NxmInstalled>("handle_nxm", { url });
+    if (!r) return;
+    tab = "installed";
+    await refresh();
+    await selectGame(r.key);
+    r.warnings.forEach((w) => toast(w, "warn"));
+    toast(`${r.name} is installed for ${r.game} and turned on.`);
+  });
+}
+listen<string>("nxm-link", (e) => handleNexusLink(e.payload)).catch(() => {});
 
 $("rescan").addEventListener("click", async () => { await refresh(); await loadIcons(); toast("Games rescanned"); });
 
@@ -1444,4 +1494,6 @@ setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
   loadIcons();
   if (settings && !settings.setupDone) welcome(settings);
   else checkSync();
+  const link = await call<string | null>("take_pending_link");
+  if (link) handleNexusLink(link);
 })();

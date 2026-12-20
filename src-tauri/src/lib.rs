@@ -6,6 +6,7 @@ mod pixel;
 mod keys;
 mod linker;
 mod loaders;
+mod nxm;
 mod platforms;
 mod service;
 mod state;
@@ -33,6 +34,8 @@ struct AppState {
     nexus_premium: Mutex<bool>,
     /// A backup-folder sync is running.
     syncing: std::sync::atomic::AtomicBool,
+    /// An nxm:// link Modnip was started with, until the window picks it up.
+    pending_link: Mutex<Option<String>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -96,11 +99,11 @@ fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<St
     game_or_err(&key)?;
     let data = app.data.lock().unwrap();
     let path = Path::new(&path);
-    let is_zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    if path.is_file() && !is_zip {
-        return Err("Only .zip files can be added for now. Unpack it first, then add the folder.".into());
+    let is_archive = service::is_archive(path);
+    if path.is_file() && !is_archive {
+        return Err("Only .zip and .7z files can be added for now. Unpack it first, then add the folder.".into());
     }
-    if is_zip { service::add_mod_zip(&data, &key, path, None) } else { service::add_mod_folder(&data, &key, path) }
+    if is_archive { service::add_mod_zip(&data, &key, path, None) } else { service::add_mod_folder(&data, &key, path) }
         .map_err(err)
 }
 
@@ -474,28 +477,107 @@ async fn install_mod(
 ) -> CmdResult<Changed> {
     let src = source_for(&key, &source)?;
     let url = platforms::download_url(src, &id, &key_info(&app)).await?;
-    let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
-    let lower = file_name.to_lowercase();
-    if !lower.ends_with(".zip") && source != "thunderstore" {
-        let ext = lower.rsplit('.').next().unwrap_or("?");
-        return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
-    }
-    let temp = state::app_dir().join("downloads").join(if lower.ends_with(".zip") { file_name } else { "package.zip".into() });
-    platforms::download(&url, &temp).await?;
-    let clean = |n: &str| n.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect::<String>().trim().to_string();
-    let added = {
-        let data = app.data.lock().unwrap();
-        // Thunderstore packages are loose files, so name them after the package.
-        let preferred = (source == "thunderstore").then(|| clean(&name));
-        service::add_mod_zip(&data, &key, &temp, preferred.as_deref())
-    };
-    let _ = std::fs::remove_file(&temp);
-    let _ = std::fs::remove_dir(temp.parent().unwrap());
-    let added = added.map_err(err)?;
+    // Thunderstore packages are loose files, so name them after the package.
+    let preferred = (source == "thunderstore").then(|| clean_name(&name));
+    let added = download_and_add(&app, &key, &url, source == "thunderstore", preferred.as_deref()).await?;
     let mut data = app.data.lock().unwrap();
     service::set_enabled(&mut data, &key, &added, true);
     data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version });
     finish(&app, &mut data, &key, Vec::new())
+}
+
+fn clean_name(n: &str) -> String {
+    n.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect::<String>().trim().to_string()
+}
+
+/// Download a mod archive and unpack it into the game's mods folder. Returns the mod's
+/// folder name. `any_zip` accepts a download whose name isn't .zip (Thunderstore's).
+async fn download_and_add(app: &AppState, key: &str, url: &str, any_zip: bool, preferred: Option<&str>) -> CmdResult<String> {
+    let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
+    let file_name = percent_decode(&file_name);
+    let lower = file_name.to_lowercase();
+    let archive = lower.ends_with(".zip") || lower.ends_with(".7z");
+    if !archive && !any_zip {
+        let ext = lower.rsplit('.').next().unwrap_or("?");
+        return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
+    }
+    let temp = state::app_dir().join("downloads").join(if archive { file_name } else { "package.zip".into() });
+    platforms::download(url, &temp).await?;
+    let added = {
+        let data = app.data.lock().unwrap();
+        service::add_mod_zip(&data, key, &temp, preferred)
+    };
+    let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_dir(temp.parent().unwrap());
+    added.map_err(err)
+}
+
+/// "Lookup%20Anything.7z" → "Lookup Anything.7z", keeping only characters safe in a file name.
+fn percent_decode(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = clean_name(&String::from_utf8_lossy(&out));
+    if decoded.is_empty() || decoded.starts_with('.') { "download.zip".into() } else { decoded }
+}
+
+// Nexus "Mod Manager Download" links
+
+#[derive(Serialize)]
+struct NxmInstalled {
+    key: String,
+    game: String,
+    name: String,
+    detail: GameDetail,
+    warnings: Vec<String>,
+}
+
+/// Download and install the mod file an nxm:// link points at, and turn it on.
+#[tauri::command]
+async fn handle_nxm(url: String, app: TauriState<'_, AppState>) -> CmdResult<NxmInstalled> {
+    let link = nxm::parse(&url)?;
+    let game = nxm::game_for(&link.domain)
+        .ok_or_else(|| format!("Modnip doesn't support this game yet (Nexus calls it \"{}\").", link.domain))?;
+    let api_key = app.keys.lock().unwrap().get("nexus").cloned().ok_or(
+        "Add your Nexus API key in Settings → Mod sites first. Free accounts work with Mod Manager Download.",
+    )?;
+    let download = platforms::nexus_nxm(&link, &api_key).await?;
+    let added = download_and_add(&app, game.key, &download.url, false, None).await?;
+    let mut data = app.data.lock().unwrap();
+    service::set_enabled(&mut data, game.key, &added, true);
+    data.game(game.key)
+        .origins
+        .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version });
+    let changed = finish(&app, &mut data, game.key, Vec::new())?;
+    Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings })
+}
+
+/// The link Modnip was started with, if any (only returned once).
+#[tauri::command]
+fn take_pending_link(app: TauriState<AppState>) -> Option<String> {
+    app.pending_link.lock().unwrap().take()
+}
+
+#[tauri::command]
+fn get_nxm_handler() -> nxm::Handler {
+    nxm::handler()
+}
+
+#[tauri::command]
+fn set_nxm_handler(enabled: bool) -> CmdResult<nxm::Handler> {
+    if enabled { nxm::take_over() } else { nxm::give_back() }.map_err(|e| format!("Couldn't change who opens Nexus links: {e}"))?;
+    Ok(nxm::handler())
 }
 
 // Backup folder
@@ -568,6 +650,8 @@ pub fn remove_links_and_exit() -> ! {
     let mut data = state::load(&path);
     service::remove_all_links(&mut data);
     let _ = state::save(&data, &path);
+    // Give Nexus download links back to the app that had them before.
+    let _ = nxm::give_back();
     std::process::exit(0)
 }
 
@@ -585,12 +669,26 @@ pub fn run() {
     let keys = keys::load(&keys_path);
     let nexus_key = keys.get("nexus").cloned();
 
+    let pending_link = nxm::link_in_args(std::env::args());
+
     tauri::Builder::default()
+        // Must come first: a second copy (started by an nxm:// link) hands its link to
+        // the running window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            use tauri::{Emitter, Manager};
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Some(link) = nxm::link_in_args(args) {
+                let _ = app.emit("nxm-link", link);
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default() })
+        .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default(), pending_link: Mutex::new(pending_link) })
         .setup(move |app| {
             // Check the Nexus account type in the background, so search knows if downloads work.
             if let Some(key) = nexus_key {
@@ -638,7 +736,24 @@ pub fn run() {
             install_mod,
             get_collections,
             get_collection_mods,
+            handle_nxm,
+            take_pending_link,
+            get_nxm_handler,
+            set_nxm_handler,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Modnip");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn decodes_download_file_names() {
+        assert_eq!(percent_decode("Lookup%20Anything%201.40.7z"), "Lookup Anything 1.40.7z");
+        assert_eq!(percent_decode("a%2F..%2Fb.zip"), "a..b.zip");
+        assert_eq!(percent_decode("%2E%2E"), "download.zip");
+        assert_eq!(percent_decode("odd%zz.zip"), "odd%zz.zip");
+    }
 }

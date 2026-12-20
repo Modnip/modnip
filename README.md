@@ -27,7 +27,8 @@ Any game's mods folder can be changed in that game's settings.
 
 - Finds your Steam games automatically, including extra Steam library drives, and shows their Steam artwork and logo. Finds World of Warcraft and WoW Forever through Battle.net and shows Blizzard artwork.
 - **Play** starts the game through Steam or Battle.net.
-- Keeps each game's mods in one folder. Add mods by zip or folder (Add zip opens in your Downloads folder), drag them onto the window, or search and install them from the Browse mods tab.
+- Keeps each game's mods in one folder. Add mods from a .zip or .7z file or a folder (Add zip opens in your Downloads folder), drag them onto the window, or search and install them from the Browse mods tab.
+- Nexus's **Mod Manager Download** button can install straight into Modnip, for free and Premium accounts alike. Turn it on in Settings → Mod sites; it needs your Nexus API key. Only one app can own these links, so Modnip remembers the app that had them (such as Vortex) and gives them back when you turn it off or uninstall.
 - Turning a mod on links it into the game's mods folder with a folder junction, so each mod lives in one place. Turning it off removes only the link. WoW addon downloads with several addon folders get one link per folder.
 - Presets: save the mods that are on under a name, and switch between presets in one click.
 - Top mods: each game's most popular mods on each site, without searching.
@@ -58,7 +59,7 @@ Modnip is free and open source (GPL-3.0), and every feature is free. If it saves
 
 | Site | Games | Key | Installs in the app |
 |---|---|---|---|
-| Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Valheim, Railroader, Farming Simulator 22, Flight Simulator 2020 and 2024 | Optional | Premium accounts only (Nexus's rule) |
+| Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Valheim, Railroader, Farming Simulator 22, Flight Simulator 2020 and 2024 | Optional for searching; needed to install | Any account through the Mod Manager Download button; from Browse mods with Premium only (Nexus's rule) |
 | CurseForge | World of Warcraft | Required (free, from console.curseforge.com) | When the author allows it |
 | Thunderstore | Silksong, Valheim | None | Yes |
 
@@ -86,7 +87,7 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 ## Clean uninstall
 
 - Settings, keys and (by default) mods all live in `%APPDATA%\\app.modnip`. Ticking “Delete the application data” in the uninstaller removes that folder.
-- Before removing files, the uninstaller runs `modnip.exe --remove-links`, which removes every link the app made in game folders. Only recorded links are removed.
+- Before removing files, the uninstaller runs `modnip.exe --remove-links`, which removes every link the app made in game folders (only recorded links are removed) and gives Nexus download links back to the app that had them before.
 - If you keep mods somewhere else (chosen at first launch or in a game's settings), that folder is yours and stays.
 
 ## Install
@@ -94,6 +95,8 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 Download `Modnip_<version>_x64-setup.exe` from [Releases](https://github.com/Modnip/modnip/releases) and run it, or run `src-tauri\target\release\bundle\nsis\Modnip_<version>_x64-setup.exe` after building. Windows SmartScreen may say it doesn't recognise the app, because it isn't code-signed yet: choose **More info → Run anyway**.
 
 Modnip updates itself. When a new version is out, an **Update ready · Restart** button appears in the sidebar; the update also installs the next time you close the app. It installs for your user only, with a Start menu shortcut. No admin rights needed.
+
+**Nightly builds** are marked *Pre-release* on the Releases page. They have the newest features before they're finished. A nightly install updates to newer nightlies and to the next stable version; stable installs never get nightlies.
 
 ## Build it
 
@@ -109,7 +112,7 @@ Run the tests:
     cargo test
     cargo test -- --ignored   # live tests that talk to the mod sites and Thunderstore
 
-Publish a release (maintainers): `node scripts/release.mjs` builds a signed installer and creates the GitHub release with the `latest.json` the updater reads. It needs the update signing key, which is kept outside the repo (`%USERPROFILE%\.tauri\modnip-updater.key`, or set `TAURI_SIGNING_PRIVATE_KEY_PATH`). Installs only accept updates signed with that key.
+Publish a release (maintainers): `node scripts/release.mjs` builds a signed installer and creates the GitHub release with the `latest.json` the updater reads. `node scripts/release.mjs --nightly` publishes a nightly pre-release (`<version>-nightly.<date>`) and points the nightly update channel at it. It needs the update signing key, which is kept outside the repo (`%USERPROFILE%\.tauri\modnip-updater.key`, or set `TAURI_SIGNING_PRIVATE_KEY_PATH`). Installs only accept updates signed with that key.
 
 ## Code layout
 
@@ -128,12 +131,13 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
 | `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
+| `src-tauri/src/nxm.rs` | Nexus `nxm://` download links: reading them, and taking over or giving back the link handler |
 | `src-tauri/src/service.rs` | Ties it together, without the window |
 | `src-tauri/src/lib.rs` | Commands the interface calls, and the updater |
 | `src-tauri/windows/hooks.nsh` | Uninstaller step that removes links |
 | `src/main.ts`, `src/styles.css`, `index.html` | The interface |
 | `public/` | WoW artwork, Parsnip images, the bundled font |
-| `scripts/release.mjs` | Builds a signed release and publishes it on GitHub |
+| `scripts/release.mjs` | Builds a signed stable or nightly release and publishes it on GitHub |
 | `docs/BRAND.md` | How Parsnip and the app icon are drawn |
 
 ## Where things live
@@ -159,7 +163,7 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 
 Soon:
 - Paste a mod's download link to install it.
-- Handle Nexus's "Mod Manager Download" button (nxm:// links), which also works for free Nexus accounts.
+- Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
 - A mock-up of the modnip.app website, hosted locally first.
 - Leave chosen games or mods out of the backup folder.
@@ -183,13 +187,14 @@ Later:
 - See friends' and other people's mod lists (playlists) in the app. Needs a small sharing service; mod-list sharing by file or code comes first.
 - Browser extension to send downloads from sites other than Nexus to Modnip.
 - Sign in to Google Drive, OneDrive and Dropbox directly from the app, so the backup folder works without their desktop apps.
-- Nexus downloads in .7z or .rar format (only .zip can be unpacked so far).
+- .rar archives (.zip and .7z work).
 - Check installed mods for newer versions on their mod site.
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
 
 ## History
 
+- 0.11.0 (nightly): Nexus's Mod Manager Download button installs into Modnip, for free accounts too (turn it on in Settings → Mod sites). Mods can be added from .7z archives. Clicking a link while Modnip is open goes to the open window instead of starting a second copy. Nightly update channel.
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".
