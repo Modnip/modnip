@@ -1,0 +1,51 @@
+name: Discord release announcement
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post the release to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "DISCORD_RELEASE_WEBHOOK secret is not set; skipping."
+            exit 0
+          fi
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            KIND="Nightly build"
+            COLOR=15105570
+          else
+            KIND="New release"
+            COLOR=3066993
+          fi
+          # Build the JSON with jq so release text can't break the payload.
+          payload=$(jq -n \
+            --arg title "$KIND: ${RELEASE_NAME:-$TAG}" \
+            --arg url "$RELEASE_URL" \
+            --arg tag "$TAG" \
+            --arg notes "$NOTES" \
+            --argjson color "$COLOR" \
+            '{
+              username: "Modnip Releases",
+              embeds: [{
+                title: $title,
+                url: $url,
+                color: $color,
+                description: ($notes | .[0:1500]),
+                fields: [{name: "Version", value: $tag, inline: true}]
+              }]
+            }')
+          curl -fsS -H 'Content-Type: application/json' -d "$payload" "$WEBHOOK"
