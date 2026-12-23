@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
-use crate::games::{Game, GAMES};
+use crate::games::Game;
 use crate::state::{self, Preset, State};
 
 const META: &str = ".modnip";
@@ -160,8 +160,8 @@ pub fn check(state: &State, root: &Path) -> Check {
     if let Err(e) = reachable(root) {
         return Check { error: Some(e), ..Default::default() };
     }
-    let games = GAMES
-        .iter()
+    let games = crate::games::all()
+        .into_iter()
         .map(|g| {
             let here = mods_in(&state.central_dir(g.key));
             let there = mods_in(&root.join(game_folder(g)));
@@ -192,7 +192,7 @@ pub struct Report {
 pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, String> {
     reachable(root)?;
     let mut report = Report::default();
-    for game in GAMES {
+    for game in crate::games::all() {
         let local = state.central_dir(game.key);
         let remote = root.join(game_folder(game));
         let here = mods_in(&local);
@@ -350,14 +350,14 @@ mod tests {
 
     #[test]
     fn folder_names_are_valid() {
-        let silksong = GAMES.iter().find(|g| g.key == "silksong").unwrap();
+        let silksong = crate::games::GAMES.iter().find(|g| g.key == "silksong").unwrap();
         assert_eq!(game_folder(silksong), "Hollow Knight - Silksong");
     }
 
     #[test]
     fn copies_both_ways_and_never_deletes() {
         let (_tmp, state, root, art) = setup();
-        let stardew = GAMES.iter().find(|g| g.key == "stardew").unwrap();
+        let stardew = crate::games::GAMES.iter().find(|g| g.key == "stardew").unwrap();
         write(&state.central_dir("stardew").join("Local Mod").join("a.txt"), "here");
         write(&root.join(game_folder(stardew)).join("Remote Mod").join("b.txt"), "there");
 

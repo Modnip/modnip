@@ -48,6 +48,10 @@ pub struct GameState {
     pub active_preset: String,
     /// Mods installed from a mod site, by folder name.
     pub origins: BTreeMap<String, Origin>,
+    /// Version of the loader Modnip installed, for loaders whose files carry no version (HaloCEVR),
+    /// and the size of its version file then, so a loader replaced by hand isn't mislabelled.
+    pub loader_version: String,
+    pub loader_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,11 +68,29 @@ pub struct State {
     /// When the last sync finished (seconds since 1970).
     pub last_sync: u64,
     pub games: BTreeMap<String, GameState>,
+    /// Games added by hand from Add a game.
+    pub custom_games: Vec<CustomGame>,
+}
+
+/// A game added by hand: its folder, where its mods go, and optionally its .exe.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomGame {
+    /// "custom-" followed by a short name made from the game's name.
+    pub key: String,
+    pub name: String,
+    pub install_dir: String,
+    /// Full path of the folder mods are linked into.
+    pub mods_dir: String,
+    /// Full path of the game's .exe, for Play. Empty = no Play button.
+    pub exe: String,
+    /// Link each folder inside a mod instead of the mod itself (like WoW addons).
+    pub link_children: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new() }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new() }
     }
 }
 

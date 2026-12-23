@@ -58,7 +58,7 @@ pub fn parse(url: &str) -> Result<Link, String> {
 
 /// The game a Nexus domain belongs to.
 pub fn game_for(domain: &str) -> Option<&'static Game> {
-    games::GAMES.iter().find(|g| g.sources.iter().any(|s| matches!(s, Source::Nexus(d) if *d == domain)))
+    games::all().into_iter().find(|g| g.sources.iter().any(|s| matches!(s, Source::Nexus(d) if *d == domain)))
 }
 
 /// The first `nxm://` link among a program's arguments.

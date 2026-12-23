@@ -16,6 +16,8 @@ pub struct Loader {
     pub url: &'static str,
     /// Thunderstore package ("Owner/Name") the app can install it from, if any.
     pub pack: Option<&'static str>,
+    /// GitHub repo ("Owner/Name") whose latest release has the loader as a .zip, unpacked next to the game's .exe.
+    pub github: Option<&'static str>,
 }
 
 /// A site the app can search for this game's mods.
@@ -58,6 +60,11 @@ pub struct Game {
     pub sources: &'static [Source],
     /// Battle.net product code ("wow", "wowf"). The game is found and started through Battle.net.
     pub battlenet: Option<&'static str>,
+    /// The game's .exe, relative to its folder (or a full path for custom games). Play starts it
+    /// directly when the game isn't on Steam or Battle.net.
+    pub exe: Option<&'static str>,
+    /// Finds the install folder on its own, for games outside Steam and Battle.net.
+    pub finder: Option<fn() -> Option<PathBuf>>,
 }
 
 pub const GAMES: &[Game] = &[
@@ -73,6 +80,8 @@ pub const GAMES: &[Game] = &[
         link_children: true,
         sources: &[Source::CurseForge { game_id: 1, version_type: 517 }],
         battlenet: Some("wow"),
+        exe: None,
+        finder: None,
     },
     Game {
         key: "wow-forever",
@@ -86,6 +95,8 @@ pub const GAMES: &[Game] = &[
         link_children: true,
         sources: &[],
         battlenet: Some("wowf"),
+        exe: None,
+        finder: None,
     },
     Game {
         key: "stardew",
@@ -101,10 +112,13 @@ pub const GAMES: &[Game] = &[
             version_file: "StardewModdingAPI.dll",
             url: "https://smapi.io",
             pack: None,
+            github: None,
         }),
         link_children: false,
         sources: &[Source::Nexus("stardewvalley")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "hollow-knight",
@@ -118,6 +132,8 @@ pub const GAMES: &[Game] = &[
         link_children: false,
         sources: &[Source::Nexus("hollowknight")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "silksong",
@@ -133,10 +149,13 @@ pub const GAMES: &[Game] = &[
             version_file: r"BepInEx\core\BepInEx.dll",
             url: "https://thunderstore.io/c/hollow-knight-silksong/p/BepInEx/BepInExPack_Silksong/",
             pack: Some("BepInEx/BepInExPack_Silksong"),
+            github: None,
         }),
         link_children: false,
         sources: &[Source::Thunderstore("hollow-knight-silksong"), Source::Nexus("hollowknightsilksong")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "valheim",
@@ -152,10 +171,13 @@ pub const GAMES: &[Game] = &[
             version_file: r"BepInEx\core\BepInEx.dll",
             url: "https://thunderstore.io/c/valheim/p/denikson/BepInExPack_Valheim/",
             pack: Some("denikson/BepInExPack_Valheim"),
+            github: None,
         }),
         link_children: false,
         sources: &[Source::Thunderstore("valheim"), Source::Nexus("valheim")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "railroader",
@@ -171,10 +193,13 @@ pub const GAMES: &[Game] = &[
             version_file: r"Railroader_Data\Managed\UnityModManager\UnityModManager.dll",
             url: "https://www.nexusmods.com/site/mods/21",
             pack: None,
+            github: None,
         }),
         link_children: false,
         sources: &[Source::Nexus("railroader")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "fs22",
@@ -188,6 +213,8 @@ pub const GAMES: &[Game] = &[
         link_children: false,
         sources: &[Source::Nexus("farmingsimulator22")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "msfs2020",
@@ -201,6 +228,8 @@ pub const GAMES: &[Game] = &[
         link_children: false,
         sources: &[Source::Nexus("microsoftflightsimulator")],
         battlenet: None,
+        exe: None,
+        finder: None,
     },
     Game {
         key: "msfs2024",
@@ -214,11 +243,59 @@ pub const GAMES: &[Game] = &[
         link_children: false,
         sources: &[Source::Nexus("microsoftflightsimulator2024")],
         battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
+        key: "halo-ce",
+        name: "Halo: Combat Evolved",
+        steam_appid: None,
+        // HaloCEVR and other Halo PC mods are files next to halo.exe, so the game's own folder.
+        mods_subdir: "",
+        documents_subdir: None,
+        mod_site: "https://github.com/LivingFray/HaloCEVR",
+        needs_manual_install: true,
+        loader: Some(Loader {
+            name: "HaloCEVR",
+            file: r"VR\OpenVR\haloce.vrmanifest",
+            version_file: "d3d9.dll",
+            url: "https://github.com/LivingFray/HaloCEVR/releases",
+            pack: None,
+            github: Some("LivingFray/HaloCEVR"),
+        }),
+        link_children: false,
+        sources: &[],
+        battlenet: None,
+        exe: Some("halo.exe"),
+        finder: Some(find_halo),
     },
 ];
 
+/// The 2003 PC edition of Halo records its folder in the registry ("EXE Path").
+/// Also looks in the usual install folders.
+pub fn find_halo() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for path in [r"SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Halo\1", r"SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Halo",
+            r"SOFTWARE\Microsoft\Microsoft Games\Halo\1", r"SOFTWARE\Microsoft\Microsoft Games\Halo"] {
+            if let Ok(key) = hklm.open_subkey(path) {
+                if let Ok(dir) = key.get_value::<String, _>("EXE Path") {
+                    candidates.push(PathBuf::from(dir.trim().trim_matches('"')));
+                }
+            }
+        }
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files (x86)\Microsoft Games\Halo"));
+    candidates.push(PathBuf::from(r"C:\Program Files\Microsoft Games\Halo"));
+    candidates.into_iter().find(|dir| dir.join("halo.exe").is_file())
+}
+
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &[];
+pub const BETA: &[&str] = &["halo-ce"];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {
@@ -226,6 +303,9 @@ pub fn store(game: &Game) -> &'static str {
         "Steam"
     } else if game.battlenet.is_some() {
         "Battle.net"
+    } else if game.finder.is_some() {
+        // Halo's 2003 PC edition came on disc.
+        "Disc"
     } else {
         "Other"
     }
@@ -266,7 +346,63 @@ fn site_name(url: &str) -> String {
 }
 
 pub fn by_key(key: &str) -> Option<&'static Game> {
-    GAMES.iter().find(|g| g.key == key)
+    all().into_iter().find(|g| g.key == key)
+}
+
+/// Games added by hand. Kept for the life of the app; replaced when the list changes.
+static CUSTOM: std::sync::RwLock<Vec<&'static Game>> = std::sync::RwLock::new(Vec::new());
+
+/// Built-in games followed by the ones added by hand.
+pub fn all() -> Vec<&'static Game> {
+    GAMES.iter().chain(CUSTOM.read().unwrap().iter().copied()).collect()
+}
+
+/// Turn the saved custom games into game definitions. The few bytes each takes are
+/// kept for the rest of the session, which is fine for a handful of games.
+pub fn set_custom(list: &[crate::state::CustomGame]) {
+    fn keep(s: &str) -> &'static str {
+        Box::leak(s.to_string().into_boxed_str())
+    }
+    let games = list
+        .iter()
+        .map(|c| -> &'static Game {
+            Box::leak(Box::new(Game {
+                key: keep(&c.key),
+                name: keep(&c.name),
+                steam_appid: None,
+                // A full path: joining it to the install folder gives the path itself.
+                mods_subdir: keep(&c.mods_dir),
+                documents_subdir: None,
+                mod_site: "",
+                needs_manual_install: true,
+                loader: None,
+                link_children: c.link_children,
+                sources: &[],
+                battlenet: None,
+                exe: (!c.exe.is_empty()).then(|| keep(&c.exe)),
+                finder: None,
+            }))
+        })
+        .collect();
+    *CUSTOM.write().unwrap() = games;
+}
+
+pub fn is_custom(key: &str) -> bool {
+    key.starts_with("custom-")
+}
+
+/// A key for a new custom game, unique among the ones given.
+pub fn custom_key(name: &str, taken: &[String]) -> String {
+    let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let base = format!("custom-{}", if slug.is_empty() { "game" } else { &slug });
+    let mut key = base.clone();
+    let mut n = 2;
+    while taken.contains(&key) || GAMES.iter().any(|g| g.key == key) {
+        key = format!("{base}-{n}");
+        n += 1;
+    }
+    key
 }
 
 /// Folder the enabled mods are linked into.
@@ -285,6 +421,26 @@ pub fn mods_target(game: &Game, install_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makes_custom_games() {
+        assert_eq!(custom_key("Halo: Custom Edition!", &[]), "custom-halo-custom-edition");
+        assert_eq!(custom_key("Halo", &["custom-halo".into()]), "custom-halo-2");
+        assert_eq!(custom_key("???", &[]), "custom-game");
+        set_custom(&[crate::state::CustomGame {
+            key: "custom-test-game".into(),
+            name: "Test Game".into(),
+            install_dir: r"C:\Games\Test".into(),
+            mods_dir: r"D:\TestMods".into(),
+            exe: String::new(),
+            link_children: false,
+        }]);
+        let game = by_key("custom-test-game").unwrap();
+        assert_eq!(game.name, "Test Game");
+        assert_eq!(mods_target(game, Path::new(r"C:\Games\Test")), PathBuf::from(r"D:\TestMods"), "a full mods path wins");
+        assert_eq!(store(game), "Other");
+        assert!(by_key("halo-ce").is_some(), "built-in games are still there");
+    }
 
     #[test]
     fn lists_each_mod_site_once() {

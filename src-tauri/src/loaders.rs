@@ -22,6 +22,9 @@ pub async fn latest_version(loader: &crate::games::Loader) -> Result<String, Str
     if let Some(pack) = loader.pack {
         return pack_core_version(pack).await;
     }
+    if let Some(repo) = loader.github {
+        return github_latest_zip(repo).await.map(|(tag, _)| tag);
+    }
     match loader.name {
         "SMAPI" => {
             let v: serde_json::Value = crate::platforms::client()
@@ -38,6 +41,55 @@ pub async fn latest_version(loader: &crate::games::Loader) -> Result<String, Str
         }
         _ => Err("Modnip can't check this loader for updates.".into()),
     }
+}
+
+/// The newest release of a GitHub repo ("Owner/Name"): its version (without a leading "v")
+/// and the address of its first .zip.
+pub async fn github_latest_zip(repo: &str) -> Result<(String, String), String> {
+    let v: serde_json::Value = crate::platforms::client()
+        .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
+        .header("Accept", "application/vnd.github+json")
+        .send().await.map_err(crate::platforms::err)?
+        .json().await.map_err(crate::platforms::err)?;
+    let tag = v["tag_name"].as_str().ok_or("GitHub didn't list a release.")?.trim_start_matches('v').to_string();
+    let url = v["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".zip"))))
+        .and_then(|x| x["browser_download_url"].as_str())
+        .ok_or("The release has no .zip to download.")?;
+    Ok((tag, url.to_string()))
+}
+
+/// Unpack a loader's .zip (like HaloCEVR) into the game folder, next to its .exe.
+/// Settings files that already exist are kept. Returns how many files were written.
+pub fn install_zip(zip_bytes: &[u8], game_dir: &Path) -> io::Result<usize> {
+    if !game_dir.is_dir() {
+        return Err(io::Error::other("The game's folder wasn't found."));
+    }
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(zip_bytes)).map_err(io::Error::other)?;
+    let mut written = 0;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(io::Error::other)?;
+        // enclosed_name refuses paths that would escape the folder (like "../x").
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let dest = game_dir.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&dest)?;
+            continue;
+        }
+        let name = rel.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let is_settings = name.ends_with(".ini") || name.ends_with(".cfg") || name == "config.txt";
+        if is_settings && dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out = fs::File::create(&dest)?;
+        io::copy(&mut entry, &mut out)?;
+        written += 1;
+    }
+    Ok(written)
 }
 
 /// Thunderstore numbers its BepInEx packs its own way ("5.4.2360"), so read the version
@@ -130,6 +182,31 @@ pub fn install_pack(zip_bytes: &[u8], game_dir: &Path) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpacks_a_loader_zip_next_to_the_exe() {
+        let dir = std::env::temp_dir().join(format!("modnip-loaderzip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("VR")).unwrap();
+        fs::write(dir.join("VR").join("config.txt"), "mine").unwrap();
+        let mut buf = io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in [("d3d9.dll", "dll"), ("VR/OpenVR/haloce.vrmanifest", "{}"), ("VR/config.txt", "theirs"), ("../escape.txt", "no")] {
+                zip.start_file(name, opts).unwrap();
+                zip.write_all(body.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let written = install_zip(buf.get_ref(), &dir).unwrap();
+        assert_eq!(written, 2);
+        assert!(dir.join("VR").join("OpenVR").join("haloce.vrmanifest").is_file());
+        assert_eq!(fs::read_to_string(dir.join("VR").join("config.txt")).unwrap(), "mine", "existing settings are kept");
+        assert!(!dir.parent().unwrap().join("escape.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
     use std::io::Write;
 
     fn pack(files: &[(&str, &str)]) -> Vec<u8> {

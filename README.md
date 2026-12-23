@@ -20,6 +20,9 @@ Modnip is in **beta**: it works, but expect rough edges. Please use **Report a p
 | Flight Simulator 2024 | Steam | | `Community` |
 | World of Warcraft | Battle.net | | `_retail_\Interface\AddOns` |
 | World of Warcraft Forever | Battle.net | | `_forever_\Interface\AddOns` |
+| Halo: Combat Evolved (2003 PC, beta) | PC disc | HaloCEVR (can be installed for you, from GitHub) | the game folder |
+
+Games that aren't listed can be added with **Add a game**.
 
 Any game's mods folder can be changed in that game's settings.
 
@@ -39,6 +42,10 @@ Any game's mods folder can be changed in that game's settings.
 - Mod updates: mods installed from Nexus, Thunderstore or CurseForge are checked for newer versions when the app starts, every 6 hours and when you open a game. Mods with one show an **Update** button that swaps in the new version and keeps it on or off as it was; the sidebar shows a count per game. Nexus free accounts get a link to the mod's Files page instead, as Nexus only allows Premium accounts to download from apps. Mods added from your own zips or folders can't be checked.
 - Select several mods (or all) and remove them at once. **Turn all off** (or **Turn all on**) switches every mod of a game in one click.
 - Never deletes a mod unless you remove it, and never touches a real folder that's in the way.
+- **Import** brings in mods you already have:
+  - **From Vortex:** copies the mods in Vortex's staging folder (found automatically, or choose it), reading the Nexus mod id and version from each folder's name. Vortex isn't changed. If Vortex has mods deployed in the game, Modnip says to Purge them in Vortex first.
+  - **From the game's folder:** mods the CurseForge app (or you) put straight into the game's mods folder. Modnip moves them into its own folder, links them back and turns them on, so the game sees the same files. The originals go to a backup folder in Modnip's data, not the bin. Where each came from is read from its files: a WoW addon's .toc (its CurseForge project, with all of a project's folders kept together), a Stardew mod's manifest.json (its Nexus update key), or a Thunderstore-style folder.
+- **Add a game** (bottom of the sidebar) for games Modnip doesn't know: its folder, the folder it loads mods from, and optionally its .exe for Play. Games added this way can be removed in their settings; their mods are turned off and kept.
 - Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong and Valheim, Unity Mod Manager for Railroader, with its version when found and a link to get it when it's missing. When a newer loader is out, the pill shows **Update** (BepInEx updates in place; SMAPI and Unity Mod Manager open their download page).
 - BepInEx can be installed for you: Modnip downloads the right pack from Thunderstore and puts it next to the game's .exe, keeping any BepInEx settings you already have. It warns first that these files stay in the game's folder after Modnip is uninstalled. Or follow the step-by-step instructions to install it yourself.
 - Notices changes made outside the app (a loader installed, mods copied in) within a few seconds.
@@ -47,7 +54,7 @@ Any game's mods folder can be changed in that game's settings.
 - Backup folder: copies mods, presets and custom artwork to a folder you choose (a network share or a OneDrive, Dropbox or Google Drive folder), and brings in what other PCs added. See below.
 - Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons.
 - Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group. Click a group's heading (Favorites, Installed, Not installed) to fold it; the app remembers which are folded.
-- Settings, top to bottom: **Games** (Appearance: System, Light or Dark, and which games show in the sidebar), **Mod sites** (API keys, each listing the games it's for; a key a site refuses shows the site's reason under it), **Folders** (the global mods folder and the backup folder) and **About** (version and update channel, Check for updates, Report a problem, Ko-fi, the welcome screen again).
+- Settings, top to bottom: **Games** (Appearance: System, Light or Dark; Theme: Modnip or Lilac; and which games show in the sidebar), **Mod sites** (API keys, each listing the games it's for; a key a site refuses shows the site's reason under it), **Folders** (the global mods folder and the backup folder) and **About** (version and update channel, Check for updates, Report a problem, Ko-fi, the welcome screen again).
 - Updates itself: new versions download in the background, a small **Update ready · Restart** button appears in the sidebar, and the update installs when you click it or close the app. Updates are signed, and the app only installs ones signed with Modnip's key.
 - **Report a problem** (bottom of the sidebar, and in About) opens a GitHub issue with the app version, Windows version and current game filled in.
 - Welcome screen: Parsnip, the app's mascot, greets you in a JRPG-style text box over a pixel-art field at night (waving grass, drifting clouds), with his head popping out over the top of the box. Click to go through his lines. Turning off animations in Windows shows a still version. Click Parsnip in About for a bounce and a chiptune "mrrp". See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
@@ -125,7 +132,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/battlenet.rs` | Finds World of Warcraft through Battle.net and starts it |
 | `src-tauri/src/games.rs` | Game definitions: mod folders, mod sites, loaders |
 | `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed |
-| `src-tauri/src/loaders.rs` | Downloads and installs BepInEx packs from Thunderstore |
+| `src-tauri/src/loaders.rs` | Installs loaders: BepInEx packs from Thunderstore, HaloCEVR from GitHub, and checks for newer versions |
 | `src-tauri/src/state.rs` | Saved state in `%APPDATA%\app.modnip\state.json` |
 | `src-tauri/src/fileinfo.rs` | Reads a file's version number (for loader versions) |
 | `src-tauri/src/keys.rs` | Encrypted API key storage |
@@ -133,6 +140,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
 | `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
+| `src-tauri/src/import.rs` | Import: reads Vortex's staging folder and mods already in a game's folder |
 | `src-tauri/src/nxm.rs` | Nexus `nxm://` download links: reading them, and taking over or giving back the link handler |
 | `src-tauri/src/service.rs` | Ties it together, without the window |
 | `src-tauri/src/lib.rs` | Commands the interface calls, and the updater |
@@ -164,11 +172,8 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 ## Roadmap
 
 Soon:
-- Themes, starting with Lilac in light and dark.
 - Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
 - Game definitions in the same catalogue, so new games arrive without an app update.
-- Import mods installed by Vortex and the CurseForge app into the global mods folder.
-- Halo: Combat Evolved (2003 PC) for the HaloCEVR mod, through custom games.
 - Paste a mod's download link to install it.
 - Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
@@ -176,7 +181,7 @@ Soon:
 - Leave chosen games or mods out of the backup folder.
 - Browse the backup folder (a NAS or home server share) from another PC, with Upload and Download buttons and a block list of mods that never get uploaded; automatic two-way sync becomes a setting you can turn off.
 - SteamGridDB artwork (banners, logos, sidebar icons) picked in the app, and adding non-Steam games to Steam.
-- Custom games: add a game that isn't on the list (its folder, mods folder and artwork), with a Play button.
+- Artwork for games added by hand.
 - New custom 16-bit game icons, hand-made where the generated ones don't read well (Farming Simulator, Flight Simulator).
 - Merge mods when moving a game's own folder back into the global mods folder, asking before replacing a mod that's in both.
 - Share a mod list with a friend: export a preset with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
@@ -202,6 +207,7 @@ Later:
 - 0.11.0 (nightly): Nexus's Mod Manager Download button installs into Modnip, for free accounts too (turn it on in Settings → Mod sites). Mods can be added from .7z archives. Clicking a link while Modnip is open goes to the open window instead of starting a second copy. Nightly update channel.
   Later nightly: API key errors now show inside Settings; CurseForge key checks use CurseForge's simplest call and say why a key is refused; Installed and Not installed fold up in the sidebar; Turn all off / Turn all on for a game's mods; Appearance setting (System, Light or Dark, title bar included).
   Later nightly: mod details, dependencies with one-click installs, mod update checks with an Update button and sidebar counts, loader update checks (SMAPI, BepInEx, Unity Mod Manager), Check for updates and the update channel in About, Report a problem and Support moved to the bottom of the sidebar so they no longer cover the mod list, and help finding the right CurseForge API key.
+  Later nightly: Lilac theme (light and dark) in Settings → Games; Import from Vortex and from mods already in a game's folder (the CurseForge app's WoW addons, for example); Add a game for games not on the list, with Play and Remove; Halo: Combat Evolved (2003 PC) with HaloCEVR installed from GitHub (beta).
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".

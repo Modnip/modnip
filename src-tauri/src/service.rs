@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::fileinfo;
-use crate::games::{self, GAMES, Game};
+use crate::games::{self, Game};
 use crate::linker;
 use crate::state::{Origin, Preset, State};
 use crate::steam::Installed;
@@ -45,6 +45,10 @@ pub struct GameStatus {
     pub store: String,
     /// Websites with mods for this game, as (name, address).
     pub mod_sites: Vec<(String, String)>,
+    /// Play can start it: through Steam, Battle.net or its own .exe.
+    pub can_play: bool,
+    /// Added by hand, so it can be removed.
+    pub custom: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,6 +94,9 @@ fn install_dir_for(game: &Game, state: &State, installed: &HashMap<u32, Installe
     if let Some(product) = game.battlenet {
         return crate::battlenet::find_wow(product);
     }
+    if let Some(find) = game.finder {
+        return find();
+    }
     None
 }
 
@@ -100,11 +107,19 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
     let target_dir = install_dir.as_deref().map(|dir| games::mods_target(game, dir));
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
-            let version = dir
-                .join(loader.file)
-                .exists()
-                .then(|| fileinfo::file_version(&dir.join(loader.version_file)).unwrap_or_else(|| "installed".into()));
-            Some(LoaderStatus { name: loader.name.into(), url: loader.url.into(), version, installable: loader.pack.is_some() })
+            let version = dir.join(loader.file).exists().then(|| {
+                let version_file = dir.join(loader.version_file);
+                fileinfo::file_version(&version_file)
+                    .or_else(|| {
+                        // Loaders whose files carry no version: the one Modnip installed, if it's still there.
+                        let saved = state.game_ref(game.key)?;
+                        let size = fs::metadata(&version_file).ok()?.len();
+                        (!saved.loader_version.is_empty() && saved.loader_size == size).then(|| saved.loader_version.clone())
+                    })
+                    .unwrap_or_else(|| "installed".into())
+            });
+            let installable = loader.pack.is_some() || loader.github.is_some();
+            Some(LoaderStatus { name: loader.name.into(), url: loader.url.into(), version, installable })
         }
         _ => None,
     };
@@ -122,15 +137,17 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         beta: games::BETA.contains(&game.key),
         store: games::store(game).into(),
         mod_sites: games::mod_sites(game),
+        can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some(),
+        custom: games::is_custom(game.key),
     }
 }
 
 pub fn detect_games(state: &State, installed: &HashMap<u32, Installed>) -> Vec<GameStatus> {
-    GAMES.iter().map(|g| status_for(g, state, installed)).collect()
+    games::all().into_iter().map(|g| status_for(g, state, installed)).collect()
 }
 
 /// Names of the mod folders kept for this game.
-fn mod_names(state: &State, key: &str) -> Vec<String> {
+pub(crate) fn mod_names(state: &State, key: &str) -> Vec<String> {
     let Ok(entries) = fs::read_dir(state.central_dir(key)) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .flatten()
@@ -171,7 +188,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
     }
 }
 
-fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -195,7 +212,7 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Put `incoming` in place as the mod folder `name`, replacing an older copy.
-fn install_folder(state: &State, key: &str, incoming: &Path, name: &str) -> io::Result<String> {
+pub(crate) fn install_folder(state: &State, key: &str, incoming: &Path, name: &str) -> io::Result<String> {
     let dest = state.central_dir(key).join(name);
     if !dest.exists() {
         move_dir(incoming, &dest)?;
@@ -401,7 +418,7 @@ pub fn remove_all_links(state: &mut State) -> Vec<String> {
 
 /// Recreate links for enabled mods in installed games (after an update or reinstall).
 pub fn resync_all(state: &mut State, installed: &HashMap<u32, Installed>) {
-    for game in GAMES {
+    for game in games::all() {
         let has_enabled = state.game_ref(game.key).is_some_and(|g| !g.enabled.is_empty());
         if !has_enabled {
             continue;
@@ -453,8 +470,8 @@ pub fn move_mods_dir(state: &mut State, status: &GameStatus, new_dir: &Path) -> 
 
 /// How many mods sit in the default folder (games without their own folder).
 pub fn mods_in_root(state: &State) -> usize {
-    GAMES
-        .iter()
+    games::all()
+        .into_iter()
         .filter(|g| state.game_ref(g.key).is_none_or(|s| s.mods_dir.is_empty()))
         .map(|g| mod_names(state, g.key).len())
         .sum()

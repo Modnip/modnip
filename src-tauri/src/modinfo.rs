@@ -327,7 +327,14 @@ async fn curseforge(
         let installed_file = origin.id.split(':').nth(1).and_then(|f| f.parse::<u64>().ok()).unwrap_or_default();
         let (latest_id, latest_name) = latest_file(m).unwrap_or_default();
         let allowed = m["allowModDistribution"].as_bool() != Some(false);
-        let update = latest_id > 0 && installed_file > 0 && latest_id != installed_file;
+        let update = latest_id > 0
+            && if installed_file > 0 {
+                latest_id != installed_file
+            } else {
+                // Imported addons know their version but not their file: compare with the file's name.
+                let version = squash(origin.version.trim_start_matches(['v', 'V']));
+                !version.is_empty() && !squash(&latest_name).contains(&version)
+            };
         let file = files.iter().find(|f| f["id"].as_u64() == Some(latest_id));
         let deps = file
             .and_then(|f| f["dependencies"].as_array().cloned())
@@ -428,7 +435,7 @@ mod live {
     #[tokio::test]
     #[ignore]
     async fn reads_newest_loader_versions() {
-        for key in ["stardew", "valheim", "silksong", "railroader"] {
+        for key in ["stardew", "valheim", "silksong", "railroader", "halo-ce"] {
             let loader = crate::games::by_key(key).unwrap().loader.as_ref().unwrap();
             let v = crate::loaders::latest_version(loader).await.unwrap_or_else(|e| panic!("{key}: {e}"));
             assert!(v.split('.').count() >= 2 && v.chars().next().unwrap().is_ascii_digit(), "{key}: {v}");

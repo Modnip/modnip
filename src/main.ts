@@ -23,7 +23,11 @@ type Game = {
   beta: boolean;
   store: string;
   modSites: [string, string][];
+  canPlay: boolean;
+  custom: boolean;
 };
+type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
+type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
 type Origin = { source: string; id: string; version: string };
 type Mod = { name: string; enabled: boolean; origin: Origin | null };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
@@ -333,6 +337,27 @@ function applyAppearance() {
   getCurrentWindow().setTheme(appearance === "system" ? null : appearance).catch(() => {});
 }
 applyAppearance();
+
+// Theme: the colours used in light and dark. Modnip (warm clay) or Lilac.
+type Palette = "modnip" | "lilac";
+let palette: Palette = localStorage.getItem("palette") === "lilac" ? "lilac" : "modnip";
+function applyPalette() {
+  if (palette === "modnip") document.documentElement.removeAttribute("data-palette");
+  else document.documentElement.dataset.palette = palette;
+}
+applyPalette();
+
+function palettePicker(): HTMLElement {
+  const box = el("div", { class: "palette-picks", role: "radiogroup", "aria-label": "Theme" });
+  const draw = () => box.replaceChildren(...([["modnip", "Modnip"], ["lilac", "Lilac"]] as const).map(([id, label]) =>
+    el("button", {
+      type: "button", role: "radio", "aria-checked": palette === id ? "true" : "false",
+      class: palette === id ? "palette-pick active" : "palette-pick",
+      onClick: () => { palette = id; localStorage.setItem("palette", id); applyPalette(); draw(); },
+    }, el("span", { class: `palette-swatch swatch-${id}`, "aria-hidden": "true" }, el("span", {}), el("span", {}), el("span", {})), label)));
+  draw();
+  return box;
+}
 function appearancePicker(): HTMLElement {
   const box = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Appearance" });
   const draw = () => box.replaceChildren(...([["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const).map(([id, label]) =>
@@ -350,6 +375,7 @@ function appearancePicker(): HTMLElement {
 /** Where the game comes from, linking to its store page. */
 function storeTag(game: Game): HTMLElement {
   if (game.store === "Other") return el("span", { class: "store-tag" }, "Added by hand");
+  if (game.store === "Disc") return el("span", { class: "store-tag" }, "PC disc");
   return el("button", {
     class: "store-tag", type: "button", title: `Open ${game.name} on ${game.store}`,
     onClick: () => call("open_link", { key: game.key, kind: "store" }),
@@ -394,15 +420,20 @@ async function refreshLoaderUpdate(key: string, force = false) {
 async function updateLoader(game: Game, loader: Loader, newer: string) {
   if (!loader.installable || !game.found) { call("open_link", { key: game.key, kind: "loader" }); return; }
   const ok = await confirmDialog(`Update ${loader.name}?`,
-    `Modnip downloads the newest ${loader.name} pack (${newer}) from Thunderstore and replaces its files in ${game.name}'s folder. Your ${loader.name} settings are kept. Close the game first.`, "Update");
+    `Modnip downloads ${loader.name} ${newer} from ${loaderHost(loader)} and replaces its files in ${game.name}'s folder. Your ${loader.name} settings are kept. Close the game first.`, "Update");
   if (!ok) return;
   toast(`Updating ${loader.name}…`);
   const r = await call<string>("install_loader", { key: game.key });
   if (r) { toast(`${loader.name} updated. Start the game once to finish.`); await refresh(true); refreshLoaderUpdate(game.key, true); }
 }
 
+function loaderHost(loader: Loader) {
+  return loader.url.includes("github.com") ? "GitHub" : "Thunderstore";
+}
+
 /** Install a loader (BepInEx) for the user, or show how to do it by hand. */
 function loaderDialog(game: Game, loader: Loader) {
+  if (loaderHost(loader) === "GitHub") return githubLoaderDialog(game, loader);
   const steps = el("ol", { class: "steps" },
     el("li", {}, "Download ", el("strong", {}, loader.name), " from its Thunderstore page with ", el("strong", {}, "Manual Download"), "."),
     el("li", {}, "Open the zip, then the ", el("code", {}, "BepInExPack"), " folder inside it."),
@@ -427,6 +458,157 @@ function loaderDialog(game: Game, loader: Loader) {
       button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small"),
     ),
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** HaloCEVR: a zip from GitHub unpacked next to halo.exe. */
+function githubLoaderDialog(game: Game, loader: Loader) {
+  const inProgramFiles = /\\program files/i.test(game.installDir ?? "");
+  const steps = el("ol", { class: "steps" },
+    el("li", {}, "Make sure ", game.name, " is the 2003 PC edition (not Custom Edition or The Master Chief Collection), updated with the 1.0.10 patch."),
+    el("li", {}, "Download ", el("code", {}, "HaloCEVR.zip"), " from the newest release on GitHub."),
+    el("li", {}, "Unzip it into the game's folder, next to ", el("code", {}, "halo.exe"), ". You should see a ", el("code", {}, "VR"), " folder, ", el("code", {}, "openvr_api.dll"), " and ", el("code", {}, "d3d9.dll"), " beside it."),
+    el("li", {}, "Start the game once with SteamVR running. It creates ", el("code", {}, "VR\\config.txt"), " for your settings."),
+  );
+  let close = () => {};
+  const auto = button("Install for me", null, async () => {
+    auto.setAttribute("disabled", "");
+    auto.lastChild!.textContent = "Installing…";
+    const r = await call<string>("install_loader", { key: game.key });
+    close();
+    if (r) { toast(`${loader.name} installed. Start the game with SteamVR running.`); await refresh(true); refreshLoaderUpdate(game.key, true); }
+  }, "button primary");
+  close = modal(`Install ${loader.name}`, [
+    el("p", {}, `${loader.name} turns ${game.name} into a VR game. It's files that sit next to halo.exe, so Modnip puts them straight into the game's folder.`),
+    inProgramFiles ? el("p", { class: "note warn-note" }, "The game is in Program Files. HaloCEVR's own instructions say to install Halo somewhere else (like C:\\Games\\Halo), because Windows stops it saving its settings there unless the game runs as administrator.") : null,
+    el("p", { class: "note warn-note" }, `The files stay in the game's folder when Modnip is uninstalled. To remove ${loader.name}, delete d3d9.dll, openvr_api.dll and the VR folder from the game's folder (or rename d3d9.dll).`),
+    el("h3", { class: "section-title" }, "Or install it yourself"),
+    steps,
+    el("div", { class: "row-buttons" },
+      button(`${loader.name} on GitHub`, ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
+      game.found ? button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small") : null,
+    ),
+  ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** Add a game Modnip doesn't know: its folder, where its mods go, and its .exe. */
+function addGameDialog() {
+  const name = el("input", { class: "text-input", type: "text", placeholder: "Game name", maxlength: "60" }) as HTMLInputElement;
+  const picked = { install: "", mods: "", exe: "" };
+  const shown = { install: el("code", { class: "path" }, "Not chosen"), mods: el("code", { class: "path" }, "Not chosen"), exe: el("code", { class: "path" }, "None (no Play button)") };
+  const pick = (which: "install" | "mods" | "exe") => async () => {
+    const r = which === "exe"
+      ? await open({ title: "Choose the game's .exe", filters: [{ name: "Programs", extensions: ["exe"] }], defaultPath: picked.install || undefined })
+      : await open({ directory: true, title: which === "install" ? "Choose the game's folder" : "Choose the folder the game loads mods from", defaultPath: picked.install || undefined });
+    if (typeof r !== "string") return;
+    picked[which] = r;
+    shown[which].textContent = r;
+    if (which === "install" && !name.value.trim()) name.value = r.split(/[\\/]/).pop() ?? "";
+  };
+  const children = el("input", { type: "checkbox" }) as HTMLInputElement;
+  let close = () => {};
+  close = modal("Add a game", [
+    el("p", {}, "For games Modnip doesn't know. Mods are kept in Modnip's folder and linked into the folder the game loads them from, like every other game."),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), name),
+    el("h3", { class: "section-title" }, "Game folder"), shown.install,
+    el("div", { class: "row-buttons" }, button("Choose…", ICONS.folder, pick("install"), "button small")),
+    el("h3", { class: "section-title" }, "Mods folder"),
+    el("p", { class: "muted small" }, "Where the game looks for mods, like a Mods or plugins folder. It's created if it doesn't exist."), shown.mods,
+    el("div", { class: "row-buttons" }, button("Choose…", ICONS.folder, pick("mods"), "button small")),
+    el("h3", { class: "section-title" }, "Game's .exe (optional)"), shown.exe,
+    el("div", { class: "row-buttons" }, button("Choose…", ICONS.folder, pick("exe"), "button small")),
+    el("label", { class: "check-row" }, children, el("span", {}, "Link each folder inside a mod separately (for games like WoW, where one download holds several addon folders)")),
+  ], [
+    button("Cancel", null, () => close(), "button subtle"),
+    button("Add game", ICONS.plus, async () => {
+      if (!name.value.trim() || !picked.install || !picked.mods) { toast("Give the game a name and choose its folder and mods folder."); return; }
+      const key = await call<string>("add_custom_game", { name: name.value, installDir: picked.install, modsDir: picked.mods, exe: picked.exe, linkChildren: children.checked });
+      if (!key) return;
+      close();
+      await refresh(true);
+      await loadIcons();
+      await selectGame(key);
+      toast(`${name.value.trim()} added`);
+    }, "button primary"),
+  ], { wide: true });
+}
+
+/** Games with a mod site or their own mods folder have something to import from. */
+function canImport(game: Game) {
+  return game.sources.length > 0 || game.custom;
+}
+
+/** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
+async function importDialog(game: Game) {
+  const scan = await call<ImportScan>("scan_imports", { key: game.key });
+  if (!scan) return;
+  let close = () => {};
+  const describe = (o: Origin | null) => o ? `${({ nexus: "Nexus", curseforge: "CurseForge", thunderstore: "Thunderstore" } as Record<string, string>)[o.source] ?? o.source}${o.version ? " · " + o.version : ""}` : "Not from a known site";
+  const list = (items: ImportItem[]) => {
+    const boxes: [HTMLInputElement, ImportItem][] = [];
+    const rows = el("div", { class: "import-list" }, ...items.map((item) => {
+      const box = el("input", { type: "checkbox" }) as HTMLInputElement;
+      box.checked = !item.exists;
+      box.disabled = item.exists;
+      boxes.push([box, item]);
+      return el("label", { class: "import-row" }, box,
+        el("span", { class: "import-name" }, item.name, item.folders.length > 1 ? el("span", { class: "muted small" }, ` · ${item.folders.length} folders`) : null),
+        el("span", { class: "muted small" }, item.exists ? "Already in Modnip" : describe(item.origin)));
+    }));
+    return { rows, chosen: () => boxes.filter(([b]) => b.checked && !b.disabled).map(([, i]) => i) };
+  };
+  const run = async (from: "vortex" | "game", dir: string, items: ImportItem[]) => {
+    if (!items.length) { toast("Tick the mods to import."); return; }
+    const r = await call<Changed & { count: number; backup: string | null }>("import_mods", { key: game.key, from, dir, items });
+    if (!r) return;
+    close();
+    applyChange(r);
+    toast(`Imported ${r.count} mod${r.count === 1 ? "" : "s"}`);
+    if (r.backup) toast(`The originals are kept in ${r.backup}`);
+    refreshModCheck(game.key, true);
+  };
+
+  const vortexBox = el("div", { class: "import-section" });
+  const drawVortex = (dir: string | null, items: ImportItem[]) => {
+    vortexBox.replaceChildren(el("h3", { class: "section-title" }, "From Vortex"));
+    if (!dir) {
+      vortexBox.append(
+        el("p", { class: "muted" }, game.sources.includes("nexus")
+          ? `Vortex's staging folder for ${game.name} wasn't found in the usual place. If you moved it, choose it here.`
+          : `If you managed ${game.name} with Vortex, choose its staging folder for this game.`),
+        el("div", { class: "row-buttons" }, button("Choose Vortex's staging folder…", ICONS.folder, async () => {
+          const picked = await open({ directory: true, title: "Choose Vortex's staging folder for this game" });
+          if (typeof picked !== "string") return;
+          const found = await call<ImportItem[]>("scan_vortex_folder", { key: game.key, path: picked });
+          if (found) drawVortex(picked, found);
+        }, "button small")),
+      );
+      return;
+    }
+    if (!items.length) { vortexBox.append(el("p", { class: "muted" }, `No mods in ${dir}.`)); return; }
+    const l = list(items);
+    vortexBox.append(
+      el("p", { class: "muted small" }, "Modnip copies these mods. Vortex and its files aren't changed."),
+      scan.vortexDeployed ? el("p", { class: "note warn-note" }, `Vortex has mods deployed in ${game.name}. In Vortex, open the Mods page and click Purge before turning these on here, or the two will get in each other's way.`) : "",
+      l.rows,
+      el("div", { class: "row-buttons" }, button("Import from Vortex", ICONS.download, () => run("vortex", dir, l.chosen()), "button small primary")),
+    );
+  };
+  drawVortex(scan.vortexDir, scan.vortex);
+
+  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, "Already in the game's folder"));
+  if (!game.found || !scan.gameDir) {
+    gameBox.append(el("p", { class: "muted" }, game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
+  } else if (!scan.gameFolder.length) {
+    gameBox.append(el("p", { class: "muted" }, `No other mods in ${scan.gameDir}.`));
+  } else {
+    const l = list(scan.gameFolder);
+    gameBox.append(
+      el("p", { class: "muted small" }, "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
+      l.rows,
+      el("div", { class: "row-buttons" }, button("Import from the game's folder", ICONS.download, () => run("game", scan.gameDir!, l.chosen()), "button small primary")),
+    );
+  }
+  close = modal(`Import mods into ${game.name}`, [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
 }
 
 /** Report a problem: opens a new issue on GitHub with the app's details filled in. */
@@ -475,7 +657,7 @@ function renderMain() {
   );
 
   const toolbar = el("div", { class: "toolbar" });
-  if (game.steamAppid || (game.store === "Battle.net" && game.found)) {
+  if (game.steamAppid || (game.canPlay && game.found)) {
     toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary", !game.found));
   } else if (!game.found) {
     toolbar.append(button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button primary"));
@@ -539,7 +721,7 @@ function tabButton(id: typeof tab, label: string) {
 
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
-  if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with real addons yet, so check that addons show up in the game before relying on it.`));
+  if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
   const banner = syncBanner(game);
   if (banner) parts.push(banner);
   parts.push(presetBar(game, d));
@@ -549,6 +731,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       el("p", { class: "empty-body" }, game.sources.length
         ? "Find some in Browse mods, drag a zip here, or use Add zip."
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
+      canImport(game) ? el("div", { class: "row-buttons center" }, button("Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
     ));
   } else {
     for (const name of [...selected]) if (!d.mods.some((m) => m.name === name)) selected.delete(name);
@@ -559,6 +742,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     const head = el("li", { class: "mod-row mod-head" },
       el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
       el("div", { class: "toolbar-spacer" }),
+      !selected.size && canImport(game) ? button("Import", ICONS.download, () => importDialog(game), "button small subtle") : null,
       !selected.size && game.found ? (() => {
         const anyOn = d.mods.some((m) => m.enabled);
         return button(anyOn ? "Turn all off" : "Turn all on", null, async () => {
@@ -1126,6 +1310,9 @@ async function openSettings() {
     el("h3", { class: "section-title" }, "Appearance"),
     el("p", { class: "muted small" }, "System follows your Windows light or dark setting."),
     appearancePicker(),
+    el("h3", { class: "section-title" }, "Theme"),
+    el("p", { class: "muted small" }, "Each theme has a light and a dark version, picked by Appearance."),
+    palettePicker(),
     el("h3", { class: "section-title" }, "Games in the sidebar"),
     el("p", { class: "muted small" }, "Untick games you don't play to hide them. Their mods and settings are kept."),
     gameToggles,
@@ -1359,6 +1546,21 @@ function gameSettings(game: Game) {
       el("h3", { class: "section-title" }, "Game folder"),
       el("code", { class: "path" }, game.installDir ?? "Not set"),
       el("div", { class: "row-buttons" }, button(game.found ? "Change…" : "Choose…", ICONS.folder, async () => { close(); await chooseInstallFolder(game); }, "button small")),
+    );
+  }
+  if (game.custom) {
+    body.push(
+      el("h3", { class: "section-title" }, "Remove game"),
+      el("p", { class: "muted" }, "Takes the game out of Modnip and turns its mods off. The mods themselves stay in Modnip's folder."),
+      el("div", { class: "row-buttons" }, button("Remove this game", ICONS.trash, async () => {
+        if (!await confirmDialog(`Remove ${game.name}?`, "Its mods are turned off and the game leaves the sidebar. The mod files stay in Modnip's mods folder.", "Remove")) return;
+        const kept = await call<string>("remove_custom_game", { key: game.key });
+        if (kept === undefined || kept === null) return;
+        close();
+        currentKey = null;
+        await refresh(true);
+        toast(`Removed. Its mods are still in ${kept}`);
+      }, "button small danger")),
     );
   }
   const close = modal(`${game.name} settings`, body, [], { wide: true });
@@ -1634,6 +1836,7 @@ function handleNexusLink(url: string) {
 }
 listen<string>("nxm-link", (e) => handleNexusLink(e.payload)).catch(() => {});
 
+$("add-game").addEventListener("click", () => addGameDialog());
 $("rescan").addEventListener("click", async () => { await refresh(); await loadIcons(); toast("Games rescanned"); });
 
 function setCollapsed(collapsed: boolean) {

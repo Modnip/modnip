@@ -2,6 +2,7 @@ mod battlenet;
 mod fileinfo;
 mod games;
 mod icons;
+mod import;
 mod pixel;
 mod keys;
 mod linker;
@@ -233,8 +234,20 @@ fn open_game_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<A
 
 /// Open the game's mod site, the loader's site or its store page, or launch it through Steam.
 #[tauri::command]
-fn open_link(key: String, kind: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
+fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
     let game = game_or_err(&key)?;
+    if kind == "play" && game.steam_appid.is_none() && game.battlenet.is_none() {
+        let exe = game.exe.ok_or("Modnip doesn't know this game's .exe. Set it in the game's settings.")?;
+        let status = current_status(&key, &app.data.lock().unwrap())?;
+        let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+        let exe = dir.join(exe);
+        if !exe.is_file() || !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return Err(format!("{} wasn't found.", exe.display()));
+        }
+        let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
+        std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't start the game: {e}"))?;
+        return Ok(());
+    }
     let url = match kind.as_str() {
         "mods" => game.mod_site.to_string(),
         site if site.starts_with("site:") => {
@@ -265,9 +278,29 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle) -> CmdResu
 #[tauri::command]
 async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
     let game = game_or_err(&key)?;
-    let pack = game.loader.as_ref().and_then(|l| l.pack).ok_or("Modnip can't install this game's loader.")?;
+    let loader = game.loader.as_ref().ok_or("This game has no mod loader.")?;
     let status = current_status(&key, &app.data.lock().unwrap())?;
     let dir = status.install_dir.ok_or("The game isn't installed.")?;
+    if let Some(repo) = loader.github {
+        let (tag, url) = loaders::github_latest_zip(repo).await?;
+        let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+        let target = std::path::PathBuf::from(&dir);
+        let count = tauri::async_runtime::spawn_blocking({
+            let target = target.clone();
+            move || loaders::install_zip(&bytes, &target)
+        })
+        .await
+        .map_err(err)?
+        .map_err(err)?;
+        let mut data = app.data.lock().unwrap();
+        let size = std::fs::metadata(target.join(loader.version_file)).map(|m| m.len()).unwrap_or_default();
+        let saved = data.game(&key);
+        saved.loader_version = tag;
+        saved.loader_size = size;
+        finish(&app, &mut data, &key, Vec::new())?;
+        return Ok(format!("{count} files"));
+    }
+    let pack = loader.pack.ok_or("Modnip can't install this game's loader.")?;
     let url = loaders::latest_download_url(pack).await?;
     let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
     let count = tauri::async_runtime::spawn_blocking(move || loaders::install_pack(&bytes, std::path::Path::new(&dir)))
@@ -294,6 +327,198 @@ async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdR
     let Some(installed) = status.loader.and_then(|l| l.version).filter(|v| v != "installed") else { return Ok(None) };
     let latest = loaders::latest_version(loader).await?;
     Ok(modinfo::is_newer(&latest, &installed).then_some(LoaderUpdate { latest }))
+}
+
+// Custom games
+
+#[tauri::command]
+fn add_custom_game(name: String, install_dir: String, mods_dir: String, exe: String, link_children: bool, app: TauriState<AppState>) -> CmdResult<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("Give the game a name (up to 60 characters).".into());
+    }
+    let install = std::path::Path::new(install_dir.trim());
+    if !install.is_dir() {
+        return Err("The game's folder wasn't found.".into());
+    }
+    let mods = std::path::Path::new(mods_dir.trim());
+    if mods.parent().is_none() || !mods.is_absolute() {
+        return Err("Choose a folder for the mods (not a whole drive).".into());
+    }
+    if !mods.is_dir() {
+        std::fs::create_dir_all(mods).map_err(|e| format!("Couldn't create the mods folder: {e}"))?;
+    }
+    let exe = exe.trim().to_string();
+    if !exe.is_empty() {
+        let path = std::path::Path::new(&exe);
+        if !path.is_file() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            return Err("That .exe wasn't found.".into());
+        }
+    }
+    let mut data = app.data.lock().unwrap();
+    if data.central_dir("x").parent().is_some_and(|root| mods.starts_with(root)) {
+        return Err("The mods folder can't be inside Modnip's own mods folder.".into());
+    }
+    let taken: Vec<String> = data.custom_games.iter().map(|g| g.key.clone()).collect();
+    let key = games::custom_key(&name, &taken);
+    data.custom_games.push(state::CustomGame {
+        key: key.clone(),
+        name,
+        install_dir: install.to_string_lossy().into(),
+        mods_dir: mods.to_string_lossy().into(),
+        exe,
+        link_children,
+    });
+    data.game(&key).install_dir = install.to_string_lossy().into();
+    games::set_custom(&data.custom_games);
+    save(&app, &data)?;
+    Ok(key)
+}
+
+/// Remove a game added by hand. Its mods are turned off (their links removed) but
+/// their files stay in Modnip's mods folder.
+#[tauri::command]
+fn remove_custom_game(key: String, app: TauriState<AppState>) -> CmdResult<String> {
+    if !games::is_custom(&key) {
+        return Err("Only games you added can be removed.".into());
+    }
+    let mut data = app.data.lock().unwrap();
+    service::set_all_enabled(&mut data, &key, false);
+    let changed = finish(&app, &mut data, &key, Vec::new())?;
+    if !changed.warnings.is_empty() {
+        return Err(changed.warnings.join(" "));
+    }
+    let kept = data.central_dir(&key);
+    data.custom_games.retain(|g| g.key != key);
+    data.games.remove(&key);
+    games::set_custom(&data.custom_games);
+    save(&app, &data)?;
+    Ok(kept.to_string_lossy().into())
+}
+
+// Importing from other mod managers
+
+#[tauri::command]
+fn scan_imports(key: String, app: TauriState<AppState>) -> CmdResult<import::ImportScan> {
+    let game = game_or_err(&key)?;
+    let data = app.data.lock().unwrap();
+    let status = current_status(&key, &data)?;
+    let existing = service::mod_names(&data, &key);
+    let mut scan = import::ImportScan::default();
+    if let Some(dir) = import::vortex_staging(game) {
+        scan.vortex = import::scan_vortex(&dir, &existing);
+        scan.vortex_dir = Some(dir.to_string_lossy().into());
+    }
+    if let (Some(install), Some(target)) = (&status.install_dir, &status.target_dir) {
+        let (install, target) = (std::path::Path::new(install), std::path::Path::new(target));
+        scan.vortex_deployed = import::vortex_deployed(&[install, target]);
+        // Games whose mods sit next to the .exe have no separate mods folder to look in.
+        if target != install {
+            let links = data.game_ref(&key).map(|g| g.links.clone()).unwrap_or_default();
+            scan.game_folder = import::scan_game_folder(game, target, &links, &existing);
+            scan.game_dir = Some(target.to_string_lossy().into());
+        }
+    }
+    Ok(scan)
+}
+
+/// List the mods in a Vortex staging folder chosen by hand.
+#[tauri::command]
+fn scan_vortex_folder(key: String, path: String, app: TauriState<AppState>) -> CmdResult<Vec<import::ImportItem>> {
+    let dir = std::path::Path::new(&path);
+    if !dir.is_dir() {
+        return Err("That folder wasn't found.".into());
+    }
+    let existing = service::mod_names(&app.data.lock().unwrap(), &key);
+    Ok(import::scan_vortex(dir, &existing))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Imported {
+    detail: GameDetail,
+    warnings: Vec<String>,
+    count: usize,
+    /// Where the game folder's originals were moved, if any were.
+    backup: Option<String>,
+}
+
+/// Bring mods in from Vortex's staging folder (copied, Vortex isn't changed) or from the
+/// game's own mods folder (moved into Modnip, kept in a backup folder, then linked back).
+#[tauri::command]
+fn import_mods(key: String, from: String, dir: String, items: Vec<import::ImportItem>, app: TauriState<AppState>) -> CmdResult<Imported> {
+    let game = game_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    let source = std::path::PathBuf::from(&dir);
+    let from_game = match from.as_str() {
+        "game" => {
+            let status = current_status(&key, &data)?;
+            if status.target_dir.as_deref() != Some(dir.as_str()) {
+                return Err("That isn't this game's mods folder.".into());
+            }
+            true
+        }
+        "vortex" => false,
+        _ => return Err("Unknown place to import from.".into()),
+    };
+    let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':']) && s != "..";
+    let existing = service::mod_names(&data, &key);
+    let backup = import::backup_dir(&key);
+    let (mut warnings, mut count, mut moved_any) = (Vec::new(), 0, false);
+    for item in items {
+        let name = item.name.trim().to_string();
+        if !plain(&name) || item.folders.is_empty() || !item.folders.iter().all(|f| plain(f)) {
+            warnings.push(format!("Skipped {name}: its name can't be used as a folder."));
+            continue;
+        }
+        if existing.iter().any(|e| e.eq_ignore_ascii_case(&name)) {
+            warnings.push(format!("Skipped {name}: a mod with that name is already in Modnip."));
+            continue;
+        }
+        let staging = data.central_dir(&key).join(format!(".incoming-{name}"));
+        let _ = std::fs::remove_dir_all(&staging);
+        let copied = if game.link_children {
+            item.folders.iter().try_for_each(|f| service::copy_dir(&source.join(f), &staging.join(f)))
+        } else {
+            service::copy_dir(&source.join(&item.folders[0]), &staging)
+        };
+        if let Err(e) = copied.and_then(|_| service::install_folder(&data, &key, &staging, &name).map(|_| ())) {
+            let _ = std::fs::remove_dir_all(&staging);
+            warnings.push(format!("Couldn't import {name}: {e}"));
+            continue;
+        }
+        if let Some(origin) = item.origin.clone() {
+            data.game(&key).origins.insert(name.clone(), origin);
+        }
+        count += 1;
+        if !from_game {
+            continue;
+        }
+        // Take the originals out of the game folder so Modnip's link can go in their place.
+        let mut all_moved = true;
+        let mut moved: Vec<&String> = Vec::new();
+        for folder in &item.folders {
+            if let Err(e) = import::move_folder(&source.join(folder), &backup.join(folder)) {
+                warnings.push(format!("Couldn't move {folder} out of the game folder ({e}). It's still there, so {name} was left off in Modnip."));
+                all_moved = false;
+                // Put back the ones already moved, so the game keeps the whole addon.
+                for done in moved.drain(..) {
+                    let _ = import::move_folder(&backup.join(done), &source.join(done));
+                }
+                break;
+            }
+            moved.push(folder);
+        }
+        moved_any |= !moved.is_empty();
+        if all_moved {
+            let saved = data.game(&key);
+            if !saved.enabled.contains(&name) {
+                saved.enabled.push(name.clone());
+            }
+        }
+    }
+    let changed = finish(&app, &mut data, &key, warnings)?;
+    Ok(Imported { detail: changed.detail, warnings: changed.warnings, count, backup: moved_any.then(|| backup.to_string_lossy().into()) })
 }
 
 /// Open a web page from a search result. Only https pages on the mod sites are allowed.
@@ -554,7 +779,7 @@ async fn check_mods(key: String, app: TauriState<'_, AppState>) -> CmdResult<Mod
 async fn count_mod_updates(app: TauriState<'_, AppState>) -> CmdResult<std::collections::HashMap<String, usize>> {
     let mut counts = std::collections::HashMap::new();
     let keys = key_info(&app);
-    for game in games::GAMES {
+    for game in games::all() {
         let (origins, names) = origins_and_names(&app, game.key);
         if origins.is_empty() {
             continue;
@@ -794,6 +1019,7 @@ pub fn run() {
     }
     let path = state::default_path();
     let mut data = state::load_or_migrate(&path, &state::legacy_path());
+    games::set_custom(&data.custom_games);
     // Put links back for enabled mods (for example after an update or reinstall).
     service::resync_all(&mut data, &steam::find_installed());
     let _ = state::save(&data, &path);
@@ -836,6 +1062,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_games,
+            add_custom_game,
+            remove_custom_game,
+            scan_imports,
+            scan_vortex_folder,
+            import_mods,
             get_detail,
             set_mod_enabled,
             set_all_mods_enabled,
