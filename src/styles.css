@@ -829,16 +829,12 @@ body:has(.overlay) .kofi-link { display: none; }
   font-family: "DM Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 
-/* The sky: two pools of light and a scatter of stars, behind everything */
-[data-palette="orbit"] body::before, [data-palette="orbit"] body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+/* The sky: two pools of light behind everything */
 [data-palette="orbit"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
     radial-gradient(ellipse 560px 420px at 12% 100%, var(--orbit-glow), transparent),
     radial-gradient(ellipse 640px 480px at 96% 4%, var(--orbit-glow), transparent);
-}
-[data-palette="orbit"] body::after {
-  background: var(--orbit-focus); opacity: 0.22;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='520' height='440'%3E%3Ccircle cx='61' cy='48' r='1.5'/%3E%3Ccircle cx='233' cy='112' r='1'/%3E%3Ccircle cx='402' cy='37' r='2'/%3E%3Ccircle cx='487' cy='205' r='1'/%3E%3Ccircle cx='318' cy='268' r='1.5'/%3E%3Ccircle cx='109' cy='307' r='1'/%3E%3Ccircle cx='196' cy='402' r='2'/%3E%3Ccircle cx='441' cy='378' r='1.5'/%3E%3Cpath d='M148 190q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8zM374 150q.8 5 6 6-5.2 1-6 6-.8-5-6-6 5.2-1 6-6zM28 226q.8 5 6 6-5.2 1-6 6-.8-5-6-6 5.2-1 6-6z'/%3E%3C/svg%3E");
 }
 
 /* Headings */
