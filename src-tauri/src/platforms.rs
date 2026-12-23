@@ -229,7 +229,16 @@ fn curseforge_refusal(code: u16, body: &str) -> String {
 /// Checks a key with CurseForge's simplest call: the list of games the key can use.
 pub async fn curseforge_validate(key: &str) -> Result<(), String> {
     if key.is_empty() { return Err("Paste a CurseForge API key first.".into()); }
-    curseforge_get("/v1/games?index=0&pageSize=1", key).await.map(|_| ())
+    curseforge_get("/v1/games?index=0&pageSize=1", key).await.map(|_| ()).map_err(|e| {
+        if e.starts_with("CurseForge refused") && !looks_like_curseforge_key(key) {
+            format!("{e} That doesn't look like a CurseForge API key: keys start with $2a$10$ and are about 60 characters. Copy it from API keys in the CurseForge console, not an account or organization ID.")
+        } else { e }
+    })
+}
+
+/// CurseForge API keys are bcrypt-style strings: "$2a$10$" and about 60 characters.
+fn looks_like_curseforge_key(key: &str) -> bool {
+    key.starts_with("$2") && key.len() >= 50
 }
 
 async fn curseforge_search(game_id: u32, version_type: u32, query: &str, key: &str) -> Result<Vec<SearchResult>, String> {
@@ -546,6 +555,12 @@ pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spots_ids_pasted_as_curseforge_keys() {
+        assert!(!looks_like_curseforge_key("1a2b3c4d-1111-2222-3333-444455556666"));
+        assert!(looks_like_curseforge_key(&format!("$2a$10${}", "a".repeat(53))));
+    }
 
     #[test]
     fn explains_curseforge_refusals() {

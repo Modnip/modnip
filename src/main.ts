@@ -931,8 +931,8 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
   curseforge: {
     title: "CurseForge",
-    about: "Needed to search and install addons from CurseForge. Create a free key in the CurseForge developer console.",
-    getUrl: "https://console.curseforge.com/",
+    about: "Needed to search and install addons from CurseForge. Sign in to the CurseForge developer console, open API keys, and copy the key there. It starts with $2a$10$ and is about 60 characters; your account and organization IDs on the console won't work.",
+    getUrl: "https://console.curseforge.com/#/api-keys",
   },
 };
 
