@@ -31,6 +31,7 @@ Parsnip is Modnip's mascot (the name is a play on his). Keep him the same everyw
 - `public/brand/parsnip-cutout.png`: the same portrait with the navy removed, for animation (256×256).
 - `docs/brand/app-icon-1024.png`: the app icon master, his face on a rounded navy square. Every app icon size is made from it with `npx tauri icon docs/brand/app-icon-1024.png -o src-tauri/icons`.
 - `public/brand/icon.png`: the app icon at 128 px, used in the sidebar.
+- `docs/brand/discord/server-icon-1024.png` and `server-icon-512.png`: Discord server icon. The app icon master on a full navy square, shrunk a little so his ear tips survive Discord's circle crop. Upload the 1024 one (Server Settings → Overview).
 -
 - Don't blow up the small files; scale down from the originals instead.
 
