@@ -179,6 +179,8 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 Soon:
 - Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
 - Game definitions in the same catalogue, so new games arrive without an app update.
+- Catalogue lists for sites without an API, starting with Freelancer (The Starport and ModDB): each mod's name, author, description, version and page link. A catalogue tab lists and searches them; **Get** opens the mod's page so it's downloaded the normal way, and the sites and authors keep their visits and credit. Mod files aren't copied to GitHub. Mods whose authors host them on GitHub, or allow it, get direct downloads.
+- Downloads folder pickup: when a file matching a mod you clicked Get on arrives in Downloads, Modnip offers to add it to the right game with its catalogue details, so update checks and sharing work. Useful for any game whose mods are only on sites without an API.
 - Paste a mod's download link to install it.
 - Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
