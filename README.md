@@ -161,6 +161,9 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 
 ## Roadmap
 
+Fixes:
+- The Report a problem and Support links in the bottom-right corner float over the mod list while it scrolls (the extra space only helps at the very bottom). Move them out of the scrolling area, for example to the bottom of the sidebar next to Settings.
+
 Soon:
 - Mod details: click an installed mod to see its description, version, author, site link, install date and files.
 - Dependencies: show what a mod needs, whether it's installed, and install what's missing.
