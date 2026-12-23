@@ -161,7 +161,22 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 
 ## Roadmap
 
+Next (in progress):
+- Show a rejected API key's error inside Settings, under the key, instead of behind the window.
+- Fix CurseForge key checks: use CurseForge's simplest endpoint and show its actual reason when a key is refused.
+- Collapsible Installed and Not installed groups in the sidebar, remembered between launches.
+- Turn all of a game's mods off, or back on, with one button.
+- Appearance setting: System, Light or Dark.
+
 Soon:
+- Mod details: click an installed mod to see its description, version, author, site link, install date and files.
+- Dependencies: show what a mod needs, whether it's installed, and install what's missing.
+- Mod updates: mark mods that have a newer version on their site, with one-click updates where the site allows it (Nexus free accounts get a link to the mod's Files page).
+- Themes, starting with Lilac in light and dark.
+- Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
+- Game definitions in the same catalogue, so new games arrive without an app update.
+- Import mods installed by Vortex and the CurseForge app into the global mods folder.
+- Halo: Combat Evolved (2003 PC) for the HaloCEVR mod, through custom games.
 - Paste a mod's download link to install it.
 - Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
@@ -180,7 +195,6 @@ Later:
 - Minecraft Java and Bedrock with Modrinth, CurseForge modpacks, and other launchers (Epic, GOG, Xbox app, Prism).
 - List games in your Steam library that support mods, not just installed ones (needs a Steam Web API key).
 - Match existing mod or backup folders to games when their names don't follow Modnip's scheme.
-- Creator presets: turn a mod list from a YouTube video's description into a preset; later, let creators publish lists through Modnip.
 - Discord: sign in, update posts in a channel, and commands to look up friends' mod lists with open-in-Modnip links.
 - Sync mods between friends' PCs without a network share, by signing in (for example with Discord): each PC downloads the shared mod list's mods from the original sites, so nothing is re-hosted.
 - A phone app (iOS and Android) to browse and control Modnip on the PC; a web page served by Modnip could come first.
@@ -188,7 +202,6 @@ Later:
 - Browser extension to send downloads from sites other than Nexus to Modnip.
 - Sign in to Google Drive, OneDrive and Dropbox directly from the app, so the backup folder works without their desktop apps.
 - .rar archives (.zip and .7z work).
-- Check installed mods for newer versions on their mod site.
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
 
