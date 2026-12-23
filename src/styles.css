@@ -752,6 +752,9 @@ body:has(.overlay) .kofi-link { display: none; }
 .swatch-orbit span:nth-child(1) { background: #eef0ff; }
 .swatch-orbit span:nth-child(2) { background: #1a2081; }
 .swatch-orbit span:nth-child(3) { background: #5865f2; }
+.swatch-kettle span:nth-child(1) { background: #171d25; }
+.swatch-kettle span:nth-child(2) { background: #1a9fff; }
+.swatch-kettle span:nth-child(3) { background: #4dc731; }
 
 /* Add a game and Import */
 .form-field { display: block; margin-bottom: 6px; }
@@ -894,3 +897,109 @@ body:has(.overlay) .kofi-link { display: none; }
 [data-palette="orbit"] .palette-pick.active { border-color: var(--orbit-link); box-shadow: 0 0 0 1px var(--orbit-link); }
 [data-palette="orbit"] .mod-row.selected { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 [data-palette="orbit"] :is(.mod-state.warn, .sync-banner.warn svg) { color: var(--warn); }
+
+/* Kettle theme: dark slate, one bright blue, a green Play button, square corners and tight rows.
+   The game's artwork runs to the edges and tints the page below it. Like Orbit, it changes shape
+   as well as color, so it sits after the rules above. */
+:root[data-palette="kettle"] {
+  --bg: light-dark(#e3eaef, #1d2024);
+  --sidebar: light-dark(#d3dee6, #24282f);
+  --surface: light-dark(#f5f8fa, #2d323d);
+  --border: light-dark(rgba(34, 45, 61, 0.12), rgba(255, 255, 255, 0.08));
+  --border-strong: light-dark(rgba(34, 45, 61, 0.22), rgba(255, 255, 255, 0.14));
+  --text: light-dark(#222d3d, #dcdedf);
+  --muted: light-dark(#3e4e60, #a3aab9);
+  --hover: light-dark(rgba(34, 45, 61, 0.07), rgba(103, 193, 245, 0.1));
+  --selected: light-dark(#b4c9d9, #3e4e69);
+  --accent: light-dark(#0a5a9c, #1a9fff);
+  --accent-hover: light-dark(#084a82, #45acff);
+  --accent-text: light-dark(#ffffff, #0e141b);
+  --ok: light-dark(#286a2c, #7cc53f);
+  --ok-bg: light-dark(rgba(40, 106, 44, 0.12), rgba(124, 197, 63, 0.14));
+  --warn: light-dark(#704200, #e8b04a);
+  --warn-bg: light-dark(rgba(190, 125, 20, 0.18), rgba(232, 176, 74, 0.14));
+  --danger: light-dark(#a82a2a, #ff9288);
+  --track-off: light-dark(rgba(34, 45, 61, 0.3), #67707b);
+  --shadow: none;
+  --radius: 4px;
+
+  --kettle-chrome: light-dark(#c7d5e0, #171d25);
+  --kettle-label: light-dark(#30455a, #cae4fb);
+  --kettle-button: light-dark(rgba(11, 101, 173, 0.12), rgba(103, 193, 245, 0.2));
+  --kettle-button-hover: light-dark(rgba(11, 101, 173, 0.22), rgba(103, 193, 245, 0.34));
+  --kettle-button-text: light-dark(#0a4f88, #8fd3fa);
+  --kettle-panel: light-dark(rgba(245, 248, 250, 0.82), rgba(45, 50, 61, 0.72));
+  --kettle-tint: light-dark(rgba(227, 234, 239, 0.88), rgba(29, 32, 36, 0.62));
+  --kettle-dim: light-dark(#ffffff, #585858); /* multiplied into the blurred artwork, so text stays readable over bright games */
+}
+
+/* Square corners everywhere: 2px on controls, 4px on panels */
+[data-palette="kettle"] :is(.button, .select, .sort-select, .text-input, .search-field, .icon-button, .segmented, .segmented button,
+  .path, .report-text, .menu-item, .pill, .pill-link, .store-tag, .installed-badge, .changed-badge, .beta-tag, .app-beta, .needs-tag,
+  .update-tag, .update-count, .update-button, .ghost-button, .collapse-button, .star-button, .footer-link, .kofi-link, .settings-tab,
+  .game-pick, .palette-pick, .palette-swatch, .dep-row, .toast, .sync-banner, .warn-note, .import-list, .game-thumb, .result-img, .details-image) { border-radius: 2px; }
+[data-palette="kettle"] :is(.modal, .menu, .drop-hint, .about-card) { border-radius: 4px; }
+
+/* Artwork: full width, fading into a blurred copy of itself behind the page */
+[data-palette="kettle"] .main { position: relative; isolation: isolate; overflow-x: hidden; }
+[data-palette="kettle"] .main:has(.hero.has-art)::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 760px; z-index: -1; pointer-events: none;
+  background: linear-gradient(var(--kettle-tint), var(--kettle-tint)), linear-gradient(var(--kettle-dim), var(--kettle-dim)), var(--hero) center 30% / cover no-repeat;
+  background-blend-mode: normal, multiply, normal;
+  filter: blur(48px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent); mask-image: linear-gradient(to bottom, #000 30%, transparent);
+}
+[data-palette="kettle"] .hero { margin: -20px -28px 16px; padding: 20px 28px; border: 0; border-radius: 0; }
+[data-palette="kettle"] .hero:not(.has-art) { background: linear-gradient(to right, #1b2838, #2a475e); color: #ffffff; }
+[data-palette="kettle"] .hero.has-art { min-height: 224px; }
+[data-palette="kettle"] .hero.has-art .hero-text { padding: 0; }
+[data-palette="kettle"] .hero.has-art::before, [data-palette="kettle"] .hero.has-art::after {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), light-dark(#000, transparent)); -webkit-mask-composite: source-over;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), light-dark(#000, transparent)); mask-composite: add;
+}
+[data-palette="kettle"] .hero.has-art::after { background: linear-gradient(to top, rgba(14, 20, 27, 0.85), rgba(14, 20, 27, 0.2) 60%, transparent); }
+[data-palette="kettle"] .hero h1 { font-weight: 500; letter-spacing: 0; }
+
+/* Buttons: quiet blue by default, solid blue for the main action, green only for Play */
+[data-palette="kettle"] .button { border-color: transparent; background: var(--kettle-button); color: var(--kettle-button-text); box-shadow: none; }
+[data-palette="kettle"] .button:hover:not(:disabled) { background: var(--kettle-button-hover); color: light-dark(#0a4f88, #ffffff); }
+[data-palette="kettle"] .button.subtle { background: none; color: var(--muted); }
+[data-palette="kettle"] .button.subtle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+[data-palette="kettle"] .button.primary { background: var(--accent); color: var(--accent-text); }
+[data-palette="kettle"] .button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-text); }
+[data-palette="kettle"] .button.play { height: 40px; padding: 0 34px 0 28px; background: linear-gradient(to right, #4dc731, #19b14d) border-box; color: #0e141b; font-size: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+[data-palette="kettle"] .button.play:hover:not(:disabled) { background: linear-gradient(to right, #66d94b, #2cc661) border-box; color: #0e141b; }
+[data-palette="kettle"] .button.danger, [data-palette="kettle"] .button.danger:hover:not(:disabled) { background: #b83232; color: #ffffff; }
+[data-palette="kettle"] :is(.select, .sort-select) option { background: light-dark(#f5f8fa, #2d323d); color: var(--text); }
+[data-palette="kettle"] .segmented { background: var(--kettle-chrome); }
+[data-palette="kettle"] .segmented button.active { background: var(--selected); color: light-dark(#222d3d, #ffffff); box-shadow: none; }
+[data-palette="kettle"] .switch input:checked + .track { background: var(--accent); }
+[data-palette="kettle"] ::placeholder { color: var(--muted); opacity: 1; font-style: italic; }
+
+/* Sidebar: small icons, tight rows, brighter names for installed games */
+[data-palette="kettle"] .game-list { gap: 0; }
+[data-palette="kettle"] .game-item { padding-top: 3px; padding-bottom: 3px; border-radius: 0; gap: 8px; }
+[data-palette="kettle"] .app:not(.collapsed) .game-item .game-thumb { width: 22px; height: 22px; }
+[data-palette="kettle"] .game-item:hover { background: light-dark(rgba(34, 45, 61, 0.08), #323a4b); }
+[data-palette="kettle"] :is(.game-item, .settings-tab).selected { background: var(--selected); color: light-dark(#222d3d, #ffffff); font-weight: 500; }
+[data-palette="kettle"] :is(.nav-label, .sort-label) { color: var(--kettle-label); font-size: 11.5px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+[data-palette="kettle"] .app.collapsed .nav-label { font-size: 0; }
+
+/* Tabs and headings: short uppercase labels, a blue bar for where you are */
+[data-palette="kettle"] .tab { text-transform: uppercase; letter-spacing: 0.03em; font-size: 13.5px; border-bottom-width: 3px; }
+[data-palette="kettle"] .tab.active { color: var(--accent); }
+[data-palette="kettle"] :is(.list-header h2, .section-title) { color: var(--kettle-label); font-size: 12.5px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+
+/* Panels: see-through slate with a light line along the top, so the artwork's color shows */
+[data-palette="kettle"] :is(.card:not(.empty-list), .result, .key-card) { background: var(--kettle-panel); border-color: transparent; border-top-color: var(--border-strong); }
+[data-palette="kettle"] .mod-row { min-height: 42px; }
+[data-palette="kettle"] .mod-row:not(.mod-head, .selected):hover { background: var(--hover); }
+[data-palette="kettle"] .mod-row.selected { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+[data-palette="kettle"] :is(.mod-state.warn, .sync-banner.warn svg) { color: var(--warn); }
+[data-palette="kettle"] .tabs .store-tag, [data-palette="kettle"] .tabs button.store-tag:hover { background: var(--kettle-chrome); border-color: var(--border); color: var(--text); }
+[data-palette="kettle"] .modal-head { background: var(--kettle-chrome); padding-bottom: 14px; margin-bottom: 14px; }
+[data-palette="kettle"] .overlay { background: rgba(6, 10, 14, 0.6); }
+[data-palette="kettle"] .toast { background: #171d25; color: #dcdedf; box-shadow: 0 0 12px rgba(0, 0, 0, 0.6); }
+[data-palette="kettle"] .toast-warn { background: #5c3d17; }
+[data-palette="kettle"] .toast-error { background: #7a2424; }
+[data-palette="kettle"] :focus-visible, [data-palette="kettle"] .switch input:focus-visible + .track { outline-color: light-dark(#0a5a9c, #ffffff); }

@@ -342,8 +342,8 @@ function applyAppearance() {
 }
 applyAppearance();
 
-// Theme: the look used in light and dark. Modnip (warm clay), Lilac, or Orbit (indigo, with its own type and corners).
-const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"]] as const;
+// Theme: the look used in light and dark. Modnip (warm clay), Lilac, Orbit (indigo, with its own type and corners), or Kettle (slate and blue, square and compact).
+const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"], ["kettle", "Kettle"]] as const;
 type Palette = (typeof PALETTES)[number][0];
 let palette: Palette = PALETTES.find(([id]) => id === localStorage.getItem("palette"))?.[0] ?? "modnip";
 function applyPalette() {
@@ -714,10 +714,9 @@ function renderMain() {
 
   const hero = el("header", { class: "hero" });
   const heroArt = LOCAL_ART[game.key]?.hero ?? (game.steamAppid ? `${STEAM_ART}/${game.steamAppid}/library_hero.jpg` : null);
-  if (heroArt) {
-    hero.style.setProperty("--hero", `url("${heroArt}")`);
-    hero.classList.add("has-art");
-  }
+  // Set on main, not the hero, so a theme can also use the artwork behind the page.
+  main.style.setProperty("--hero", heroArt ? `url("${heroArt}")` : "none");
+  if (heroArt) hero.classList.add("has-art");
   const subtitle = game.found
     ? game.targetDir ? `Mods link into ${game.targetDir}` : game.key === "freelancer"
       ? "Freelancer Mod Manager wasn't found. Install it, or choose its mods folder in this game's settings."
@@ -732,7 +731,7 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary", !game.found));
+    toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
   } else if (!game.found) {
     toolbar.append(button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button primary"));
   }
