@@ -776,3 +776,5 @@ body:has(.overlay) .kofi-link { display: none; }
 .setup-step.done .setup-title { color: var(--muted); }
 .dep-dot.optional { background: var(--track-off, #8888); }
 .setup-foot { font-size: 12px; padding: 0 16px 12px; margin: 0; }
+.flmm-note { margin-bottom: 14px; }
+.flmm-note p { margin: 0 0 8px; }

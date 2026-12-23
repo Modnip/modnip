@@ -478,7 +478,7 @@ function haloSetupCard(game: Game): HTMLElement {
         case "game": return button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button small");
         case "patch": return page("Get the 1.0.10 patch", "https://archive.org/details/halopc-patch-1.0.10");
         case "steamvr": return page("SteamVR on Steam", "https://store.steampowered.com/app/250820/");
-        case "cevr": return game.loader ? button("Install HaloCEVR", ICONS.download, () => loaderDialog(game, game.loader!), "button small primary") : "";
+        case "cevr": return game.loader ? button("Install HaloCEVR", null, () => loaderDialog(game, game.loader!), "button small primary") : "";
         case "chimera": {
           if (s.ok) return "";
           const fixOnly = s.detail.startsWith("Installed");
@@ -775,7 +775,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
-  if (game.key === "freelancer") parts.push(el("div", { class: "note" },
+  if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
     el("div", { class: "row-buttons" }, button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
   const banner = syncBanner(game);
