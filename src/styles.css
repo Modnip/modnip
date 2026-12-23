@@ -749,6 +749,9 @@ body:has(.overlay) .kofi-link { display: none; }
 .swatch-lilac span:nth-child(1) { background: #f4f0fc; }
 .swatch-lilac span:nth-child(2) { background: #14111c; }
 .swatch-lilac span:nth-child(3) { background: #ab9ff2; }
+.swatch-orbit span:nth-child(1) { background: #eef0ff; }
+.swatch-orbit span:nth-child(2) { background: #1a2081; }
+.swatch-orbit span:nth-child(3) { background: #5865f2; }
 
 /* Add a game and Import */
 .form-field { display: block; margin-bottom: 6px; }
@@ -788,3 +791,110 @@ body:has(.overlay) .kofi-link { display: none; }
 .sidebar-resize:hover, .app.resizing .sidebar-resize { background: var(--accent); opacity: 0.35; }
 .app.resizing { transition: none; user-select: none; }
 .app.collapsed .sidebar-resize { display: none; }
+
+/* Orbit theme: an indigo night sky with blurple light, broad capital headings and rounder corners.
+   Unlike Lilac it changes type and shape too, so it sits last to win over the rules above.
+   light-dark() follows color-scheme, which Appearance sets. */
+@font-face { font-family: "Archivo Black"; src: url("/fonts/ArchivoBlack-Regular.ttf") format("truetype"); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("/fonts/DMSans-Variable.ttf") format("truetype"); font-weight: 100 1000; font-display: swap; }
+:root[data-palette="orbit"] {
+  --bg: light-dark(#eef0ff, #1a2081);
+  --sidebar: light-dark(#f8f9ff, #141867);
+  --surface: light-dark(#ffffff, #2b3089);
+  --border: light-dark(rgba(31, 29, 93, 0.1), rgba(255, 255, 255, 0.1));
+  --border-strong: light-dark(rgba(31, 29, 93, 0.18), rgba(255, 255, 255, 0.18));
+  --text: light-dark(#1f1d5d, #ffffff);
+  --muted: light-dark(#565580, #babcd9);
+  --hover: light-dark(rgba(88, 101, 242, 0.1), rgba(255, 255, 255, 0.09));
+  --selected: light-dark(rgba(88, 101, 242, 0.14), rgba(255, 255, 255, 0.12));
+  --accent: #5865f2;
+  --accent-hover: light-dark(#4752d9, #4450d6);
+  --accent-text: #ffffff;
+  --ok: light-dark(#1f7a4a, #6fe3a1);
+  --ok-bg: light-dark(rgba(31, 122, 74, 0.12), rgba(111, 227, 161, 0.16));
+  --warn: light-dark(#8f5200, #ffcf70);
+  --warn-bg: light-dark(rgba(206, 135, 46, 0.16), rgba(255, 207, 112, 0.16));
+  --danger: light-dark(#c02648, #ffa3b1);
+  --track-off: light-dark(rgba(31, 29, 93, 0.24), rgba(255, 255, 255, 0.24));
+  --shadow: none; /* light and translucency separate the surfaces */
+  --radius: 20px;
+
+  --orbit-link: light-dark(#4450d6, #c9cdff); /* accent as text: blurple is too dark to read on indigo */
+  --orbit-focus: light-dark(#5865f2, #ffffff);
+  --orbit-glow: light-dark(rgba(88, 101, 242, 0.16), rgba(88, 101, 242, 0.42));
+  --orbit-action: light-dark(#5865f2, #ffffff);
+  --orbit-action-hover: light-dark(#4752d9, #ffffff);
+  --orbit-action-text: light-dark(#ffffff, #23272a);
+  --orbit-display: "Archivo Black", "Segoe UI Black", Arial, sans-serif;
+  font-family: "DM Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+/* The sky: two pools of light and a scatter of stars, behind everything */
+[data-palette="orbit"] body::before, [data-palette="orbit"] body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+[data-palette="orbit"] body::before {
+  background:
+    radial-gradient(ellipse 560px 420px at 12% 100%, var(--orbit-glow), transparent),
+    radial-gradient(ellipse 640px 480px at 96% 4%, var(--orbit-glow), transparent);
+}
+[data-palette="orbit"] body::after {
+  background: var(--orbit-focus); opacity: 0.22;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='520' height='440'%3E%3Ccircle cx='61' cy='48' r='1.5'/%3E%3Ccircle cx='233' cy='112' r='1'/%3E%3Ccircle cx='402' cy='37' r='2'/%3E%3Ccircle cx='487' cy='205' r='1'/%3E%3Ccircle cx='318' cy='268' r='1.5'/%3E%3Ccircle cx='109' cy='307' r='1'/%3E%3Ccircle cx='196' cy='402' r='2'/%3E%3Ccircle cx='441' cy='378' r='1.5'/%3E%3Cpath d='M148 190q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8zM374 150q.8 5 6 6-5.2 1-6 6-.8-5-6-6 5.2-1 6-6zM28 226q.8 5 6 6-5.2 1-6 6-.8-5-6-6 5.2-1 6-6z'/%3E%3C/svg%3E");
+}
+
+/* Headings */
+[data-palette="orbit"] :is(.hero h1, .modal-head h2, .list-header h2, .empty-title) {
+  font-family: var(--orbit-display); font-weight: 400; text-transform: uppercase; letter-spacing: -0.01em; line-height: 1;
+}
+[data-palette="orbit"] .hero h1 { font-size: 30px; line-height: 0.95; }
+[data-palette="orbit"] .empty-title { margin-bottom: 8px; }
+
+/* Game artwork: a rounded stage instead of faded edges */
+[data-palette="orbit"] .hero { border-radius: 32px; padding: 24px 28px; }
+[data-palette="orbit"] .hero:not(.has-art) { background: radial-gradient(ellipse at 50% 120%, #5865f2, #1f1d5d) border-box; border-color: transparent; color: #ffffff; }
+[data-palette="orbit"] .hero.has-art::before, [data-palette="orbit"] .hero.has-art::after { mask-image: none; -webkit-mask-image: none; }
+[data-palette="orbit"] .hero.has-art::after { background: linear-gradient(to top, rgba(31, 29, 93, 0.95), rgba(31, 29, 93, 0.3) 60%, transparent); }
+[data-palette="orbit"] .hero.has-art .hero-text { padding: 0; }
+
+/* Buttons: compact rounded rectangles; the main action is white on the dark sky */
+[data-palette="orbit"] .button { border-radius: 12px; box-shadow: none; }
+[data-palette="orbit"] .button.small { border-radius: 10px; }
+[data-palette="orbit"] .button.primary { background: var(--orbit-action); color: var(--orbit-action-text); }
+[data-palette="orbit"] .button.primary:hover:not(:disabled) { background: var(--orbit-action-hover); box-shadow: 0 8px 15px rgba(0, 0, 0, 0.2); }
+[data-palette="orbit"] .button.danger, [data-palette="orbit"] .button.danger:hover:not(:disabled) { background: #c9304f; }
+[data-palette="orbit"] :is(.select, .text-input, .search-field, .segmented, .icon-button, .path, .report-text, .menu) { border-radius: 12px; }
+[data-palette="orbit"] :is(.select, .sort-select) option { background: light-dark(#ffffff, #1f1d5d); }
+[data-palette="orbit"] .segmented button { border-radius: 9px; }
+[data-palette="orbit"] .segmented button.active { background: var(--accent); color: #ffffff; box-shadow: none; }
+[data-palette="orbit"] ::placeholder { color: var(--muted); opacity: 1; }
+[data-palette="orbit"] :is(.search-field:focus-within, .text-input:focus, .report-text:focus) { border-color: var(--orbit-link); }
+[data-palette="orbit"] input[type="checkbox"]:not(:checked, :indeterminate, [role="switch"]) { appearance: none; border: 1.5px solid var(--muted); border-radius: 4px; }
+[data-palette="orbit"] .store-tag { background: rgba(31, 29, 93, 0.8); }
+[data-palette="orbit"] button.store-tag:hover { background: #1f1d5d; }
+
+/* Sidebar */
+[data-palette="orbit"] :is(.game-item, .ghost-button, .settings-tab, .palette-pick) { border-radius: 12px; }
+[data-palette="orbit"] .game-item.selected, [data-palette="orbit"] .settings-tab.selected { background: var(--accent); color: #ffffff; }
+[data-palette="orbit"] .game-row:has(.game-item.selected) .star-button:not(.on) { color: #ffffff; }
+[data-palette="orbit"] .game-item.selected .initials { color: #ffffff; }
+[data-palette="orbit"] .game-item.selected .update-count { background: #ffffff; color: #4450d6; }
+
+/* Cards and dialogs */
+[data-palette="orbit"] :is(.card:not(.empty-list), .result, .key-card) {
+  background: linear-gradient(135deg, light-dark(#ffffff, #3a3f9a), var(--surface) 30%);
+}
+[data-palette="orbit"] .modal { border-radius: 28px; box-shadow: none; }
+[data-palette="orbit"] .overlay { background: rgba(8, 9, 40, 0.6); }
+[data-palette="orbit"] .toast { background: #14133f; color: #ffffff; border-radius: 12px; }
+[data-palette="orbit"] .toast-warn { background: #5c3d17; }
+[data-palette="orbit"] .toast-error { background: #7a1f38; }
+
+/* Blurple as text, borders and focus needs a lighter shade on indigo */
+[data-palette="orbit"] :focus-visible, [data-palette="orbit"] .switch input:focus-visible + .track { outline-color: var(--orbit-focus); }
+[data-palette="orbit"] .tab.active { border-bottom-color: var(--orbit-link); }
+[data-palette="orbit"] :is(.app-beta, .update-button, .drop-hint, .sync-banner:not(.warn) svg) { color: var(--orbit-link); }
+[data-palette="orbit"] .drop-hint { border-color: var(--orbit-link); }
+[data-palette="orbit"] .update-button { border-color: color-mix(in srgb, var(--orbit-link) 45%, transparent); }
+[data-palette="orbit"] .app-beta { background: var(--selected); }
+[data-palette="orbit"] .palette-pick.active { border-color: var(--orbit-link); box-shadow: 0 0 0 1px var(--orbit-link); }
+[data-palette="orbit"] .mod-row.selected { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+[data-palette="orbit"] :is(.mod-state.warn, .sync-banner.warn svg) { color: var(--warn); }
