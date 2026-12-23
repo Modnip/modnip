@@ -768,6 +768,11 @@ function formatBytes(n: number) {
 
 /** A mod's details: what the site says about it, its files, and what it needs. */
 async function modDetails(game: Game, mod: Mod) {
+  if (mod.origin && !siteInfo(game.key, mod.name)) {
+    // Not looked up yet (or still being looked up): wait for it, briefly.
+    if (!checking.has(game.key)) await refreshModCheck(game.key, true);
+    for (let i = 0; i < 60 && checking.has(game.key); i++) await new Promise((r) => setTimeout(r, 250));
+  }
   const info = siteInfo(game.key, mod.name);
   const local = await call<LocalMod>("mod_local_info", { key: game.key, name: mod.name });
   const fact = (label: string, value: Node | string | null) => value ? el("div", { class: "fact" }, el("span", { class: "muted small" }, label), el("span", {}, value)) : null;
@@ -1541,6 +1546,8 @@ async function refresh(quiet = false) {
     const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.type !== "checkbox";
     if (!document.querySelector(".overlay") && !typing) renderMain();
   }
+  // Both are cached, so calling them on every refresh only asks the sites now and then.
+  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); }
 }
 
 async function selectGame(key: string) {
