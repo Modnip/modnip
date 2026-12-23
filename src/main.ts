@@ -342,9 +342,10 @@ function applyAppearance() {
 }
 applyAppearance();
 
-// Theme: the colours used in light and dark. Modnip (warm clay) or Lilac.
-type Palette = "modnip" | "lilac";
-let palette: Palette = localStorage.getItem("palette") === "lilac" ? "lilac" : "modnip";
+// Theme: the look used in light and dark. Modnip (warm clay), Lilac, or Orbit (indigo, with its own type and corners).
+const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"]] as const;
+type Palette = (typeof PALETTES)[number][0];
+let palette: Palette = PALETTES.find(([id]) => id === localStorage.getItem("palette"))?.[0] ?? "modnip";
 function applyPalette() {
   if (palette === "modnip") document.documentElement.removeAttribute("data-palette");
   else document.documentElement.dataset.palette = palette;
@@ -353,7 +354,7 @@ applyPalette();
 
 function palettePicker(): HTMLElement {
   const box = el("div", { class: "palette-picks", role: "radiogroup", "aria-label": "Theme" });
-  const draw = () => box.replaceChildren(...([["modnip", "Modnip"], ["lilac", "Lilac"]] as const).map(([id, label]) =>
+  const draw = () => box.replaceChildren(...PALETTES.map(([id, label]) =>
     el("button", {
       type: "button", role: "radio", "aria-checked": palette === id ? "true" : "false",
       class: palette === id ? "palette-pick active" : "palette-pick",
