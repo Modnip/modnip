@@ -30,15 +30,15 @@ pub struct SearchResult {
     pub install_note: Option<String>,
 }
 
-fn client() -> reqwest::Client {
+pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(30)).build().unwrap()
 }
 
-fn s(v: &Value) -> String {
+pub(crate) fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     format!("The mod site didn't answer as expected: {e}")
 }
 
@@ -65,7 +65,7 @@ pub async fn nexus_validate(key: &str) -> Result<(String, bool), String> {
     Ok((s(&v["name"]), v["is_premium"].as_bool().unwrap_or(false)))
 }
 
-async fn nexus_graphql(query: &str, variables: Value) -> Result<Value, String> {
+pub(crate) async fn nexus_graphql(query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables });
     let resp = nexus_request(client().post("https://api.nexusmods.com/v2/graphql"), None)
         .json(&body)
@@ -197,7 +197,7 @@ pub async fn nexus_nxm(link: &crate::nxm::Link, api_key: &str) -> Result<NxmDown
 
 // CurseForge
 
-async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
+pub(crate) async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
     let resp = client()
         .get(format!("https://api.curseforge.com{path}"))
         .header("x-api-key", key)
@@ -214,7 +214,7 @@ async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
 }
 
 /// Turns a failed CurseForge reply into a message that says why.
-fn curseforge_refusal(code: u16, body: &str) -> String {
+pub(crate) fn curseforge_refusal(code: u16, body: &str) -> String {
     let detail: String = body.trim().chars().filter(|c| !c.is_control()).take(160).collect();
     let why = match code {
         401 | 403 => "CurseForge refused the API key",
@@ -287,7 +287,7 @@ async fn curseforge_download_url(id: &str, key: &str) -> Result<String, String> 
 
 static THUNDERSTORE_CACHE: Mutex<Option<HashMap<String, (Instant, Vec<Value>)>>> = Mutex::new(None);
 
-async fn thunderstore_packages(community: &str) -> Result<Vec<Value>, String> {
+pub(crate) async fn thunderstore_packages(community: &str) -> Result<Vec<Value>, String> {
     if let Some((at, list)) = THUNDERSTORE_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(community)) {
         if at.elapsed() < Duration::from_secs(600) {
             return Ok(list.clone());
@@ -362,7 +362,7 @@ fn is_modpack(p: &Value) -> bool {
 }
 
 /// Split "Owner-Name-1.2.3" into its parts. Thunderstore owners and names use `_`, never `-`.
-fn split_thunderstore(id: &str) -> Option<(&str, &str, &str)> {
+pub(crate) fn split_thunderstore(id: &str) -> Option<(&str, &str, &str)> {
     let mut parts = id.splitn(3, '-');
     let (owner, name, version) = (parts.next()?, parts.next()?, parts.next()?);
     version.split('.').all(|n| n.parse::<u32>().is_ok()).then_some((owner, name, version))

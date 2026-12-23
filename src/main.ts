@@ -38,6 +38,14 @@ type Detail = {
   modsDirIsDefault: boolean;
 };
 type Changed = { detail: Detail; warnings: string[] };
+type Dependency = { name: string; source: string; installId: string | null; version: string; pageUrl: string; required: boolean; loader: boolean; installed: boolean };
+type ModSiteInfo = {
+  modName: string; source: string; title: string; author: string; summary: string; pageUrl: string; image: string | null;
+  installedVersion: string; latestVersion: string; update: boolean; updateId: string | null; updateNote: string | null;
+  filesUrl: string; dependencies: Dependency[];
+};
+type ModCheck = { mods: ModSiteInfo[]; problems: string[] };
+type LocalMod = { path: string; added: number | null; files: number; bytes: number };
 type KeyStatus = { id: string; hint: string | null; note: string | null };
 type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; lastSync: number };
 type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number };
@@ -285,7 +293,8 @@ function renderSidebar() {
             "aria-current": game.key === currentKey ? "page" : undefined,
             title: game.beta ? `${game.name} (Beta)` : game.name,
             onClick: () => selectGame(game.key),
-          }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null),
+          }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null,
+            updateCounts[game.key] ? el("span", { class: "update-count", title: `${plural(updateCounts[game.key], "mod update")} available` }, String(updateCounts[game.key])) : null),
           el("button", {
             class: `star-button${fav ? " on" : ""}`,
             type: "button",
@@ -351,6 +360,13 @@ function loaderPill(game: Game): HTMLElement | null {
   const loader = game.loader;
   if (!loader) return null;
   if (loader.version) {
+    const newer = loaderUpdates[game.key]?.latest;
+    if (newer) {
+      return el("div", { class: "pill pill-ok pill-update", title: `${loader.name} ${newer} is available` },
+        el("span", { class: "dot" }), `${loader.name} ${loader.version}`,
+        el("button", { class: "pill-link", type: "button", onClick: () => updateLoader(game, loader, newer) },
+          icon(ICONS.download), `Update ${newer}`));
+    }
     return el("div", { class: "pill pill-ok", title: `${loader.name} is installed` },
       el("span", { class: "dot" }), `${loader.name} ${loader.version}`);
   }
@@ -360,6 +376,29 @@ function loaderPill(game: Game): HTMLElement | null {
     el("button", { class: "pill-link", type: "button", onClick: () => loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
       `Get ${loader.name}`, icon(ICONS.arrow)),
   );
+}
+
+// Newer versions of each game's loader, checked when the game is opened (at most every 6 hours).
+const loaderUpdates: Record<string, { at: number; latest: string | null }> = {};
+async function refreshLoaderUpdate(key: string, force = false) {
+  const have = loaderUpdates[key];
+  if (!force && have && Date.now() - have.at < 6 * 3600_000) return;
+  const r = await invoke<{ latest: string } | null>("check_loader_update", { key }).catch(() => undefined);
+  if (r === undefined) return;
+  const latest = r?.latest ?? null;
+  const changed = have?.latest !== latest;
+  loaderUpdates[key] = { at: Date.now(), latest };
+  if (changed && key === currentKey) renderMain();
+}
+
+async function updateLoader(game: Game, loader: Loader, newer: string) {
+  if (!loader.installable || !game.found) { call("open_link", { key: game.key, kind: "loader" }); return; }
+  const ok = await confirmDialog(`Update ${loader.name}?`,
+    `Modnip downloads the newest ${loader.name} pack (${newer}) from Thunderstore and replaces its files in ${game.name}'s folder. Your ${loader.name} settings are kept. Close the game first.`, "Update");
+  if (!ok) return;
+  toast(`Updating ${loader.name}…`);
+  const r = await call<string>("install_loader", { key: game.key });
+  if (r) { toast(`${loader.name} updated. Start the game once to finish.`); await refresh(true); refreshLoaderUpdate(game.key, true); }
 }
 
 /** Install a loader (BepInEx) for the user, or show how to do it by hand. */
@@ -376,7 +415,7 @@ function loaderDialog(game: Game, loader: Loader) {
     auto.lastChild!.textContent = "Installing…";
     const r = await call<string>("install_loader", { key: game.key });
     close();
-    if (r) { toast(`${loader.name} installed. Start the game once to finish setting it up.`); await refresh(true); }
+    if (r) { toast(`${loader.name} installed. Start the game once to finish setting it up.`); await refresh(true); refreshLoaderUpdate(game.key, true); }
   }, "button primary");
   close = modal(`Install ${loader.name}`, [
     el("p", {}, `${game.name} needs ${loader.name} to load mods. Unlike mods, it has to be real files in the game's own folder, next to the .exe.`),
@@ -535,9 +574,21 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
         box.checked = selected.has(mod.name);
         box.addEventListener("change", () => { if (box.checked) selected.add(mod.name); else selected.delete(mod.name); renderMain(); });
         const ver = mod.origin?.version ? el("span", { class: "mod-version" }, mod.origin.version) : null;
+        const info = siteInfo(game.key, mod.name);
+        const upd = info?.update
+          ? el("button", {
+            class: "update-tag", type: "button",
+            title: info.updateId ? `Update ${mod.name} to ${info.latestVersion}` : (info.updateNote ?? "Open the mod's files page"),
+            onClick: () => info.updateId ? updateMod(game, mod.name) : call("open_page", { url: info.filesUrl }),
+          }, icon(ICONS.download), `Update ${info.latestVersion}`)
+          : null;
+        const missing = info?.dependencies.filter((x) => x.required && !x.installed && !x.loader).length ?? 0;
         return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}` },
           box,
-          el("span", { class: "mod-name", title: mod.name }, mod.name),
+          el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
+            mod.name,
+            missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null),
+          upd,
           ver,
           iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
           toggle(game, mod),
@@ -671,6 +722,106 @@ function applyChange(r: Changed) {
   detail = r.detail;
   r.warnings.forEach((w) => toast(w, "warn"));
   renderMain();
+  if (currentKey) refreshModCheck(currentKey, true);
+}
+
+// What the mod sites say about installed mods: details, dependencies and updates.
+const modChecks: Record<string, { at: number; check: ModCheck }> = {};
+let updateCounts: Record<string, number> = {};
+const checking = new Set<string>();
+function siteInfo(key: string, name: string): ModSiteInfo | undefined {
+  return modChecks[key]?.check.mods.find((m) => m.modName === name);
+}
+async function refreshModCheck(key: string, force = false) {
+  const have = modChecks[key];
+  if (checking.has(key) || (!force && have && Date.now() - have.at < 30 * 60_000)) return;
+  if (!detail?.mods.some((m) => m.origin) && key === currentKey) { delete modChecks[key]; return; }
+  checking.add(key);
+  const r = await invoke<ModCheck>("check_mods", { key }).catch(() => null);
+  checking.delete(key);
+  if (!r) return;
+  const changed = JSON.stringify(r) !== JSON.stringify(have?.check);
+  modChecks[key] = { at: Date.now(), check: r };
+  const n = r.mods.filter((m) => m.update).length;
+  if ((updateCounts[key] ?? 0) !== n) { updateCounts = { ...updateCounts, [key]: n }; renderSidebar(); }
+  if (changed && key === currentKey) renderMain();
+}
+async function refreshAllUpdateCounts() {
+  const r = await invoke<Record<string, number>>("count_mod_updates").catch(() => null);
+  if (!r) return;
+  updateCounts = r;
+  renderSidebar();
+}
+
+async function updateMod(game: Game, name: string) {
+  toast(`Updating ${name}…`);
+  const r = await call<Changed>("update_mod", { key: game.key, name });
+  if (r) { applyChange(r); toast(`${name} updated`); }
+}
+
+function formatBytes(n: number) {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB"]; let v = n / 1024; let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+/** A mod's details: what the site says about it, its files, and what it needs. */
+async function modDetails(game: Game, mod: Mod) {
+  const info = siteInfo(game.key, mod.name);
+  const local = await call<LocalMod>("mod_local_info", { key: game.key, name: mod.name });
+  const fact = (label: string, value: Node | string | null) => value ? el("div", { class: "fact" }, el("span", { class: "muted small" }, label), el("span", {}, value)) : null;
+  const site = mod.origin ? SOURCE_NAMES[mod.origin.source] ?? mod.origin.source : null;
+  const deps = info?.dependencies ?? [];
+  let close = () => {};
+  const depRow = (d: Dependency) => {
+    const status = d.installed ? el("span", { class: "dep-status ok" }, "Installed")
+      : d.loader ? el("span", { class: "dep-status" }, `Mod loader${game.loader ? `: ${game.loader.version ? `${game.loader.name} ${game.loader.version} found` : `get ${game.loader.name} from the top right`}` : ""}`)
+      : d.installId ? button("Install", ICONS.download, async () => {
+        close();
+        toast(`Installing ${d.name}…`);
+        const r = await call<Changed>("install_mod", { key: game.key, source: d.source, id: d.installId, name: d.name, version: d.version });
+        if (r) { applyChange(r); toast(`${d.name} installed`); }
+      }, "button small primary")
+      : d.pageUrl ? button("Open page", ICONS.arrow, () => call("open_page", { url: d.pageUrl }), "button small") : el("span", { class: "dep-status warn" }, "Missing");
+    return el("li", { class: "dep-row" },
+      el("span", { class: `dep-dot${d.installed || (d.loader && game.loader?.version) ? " ok" : ""}` }),
+      el("span", { class: "dep-name" }, d.name, d.required ? null : el("span", { class: "muted small" }, " · optional")),
+      status);
+  };
+  const body: (Node | string | null)[] = [
+    el("div", { class: "details-head" },
+      info?.image ? el("img", { class: "details-image", src: info.image, alt: "" }) : null,
+      el("div", {},
+        el("strong", { class: "details-title" }, info?.title || mod.name),
+        info?.author ? el("p", { class: "muted small" }, `by ${info.author}`) : null,
+        el("p", { class: "muted small" }, mod.enabled ? "On" : "Off"),
+      )),
+    info?.summary ? el("p", { class: "details-summary" }, info.summary) : null,
+    !mod.origin ? el("p", { class: "note" }, "Added by hand, so Modnip doesn't know which site it's from and can't check it for updates or dependencies.") : null,
+    mod.origin && !info ? el("p", { class: "note" }, modChecks[game.key]?.check.problems[0] ?? (checking.has(game.key) ? "Asking the mod site…" : "The mod site didn't return details for this mod.")) : null,
+    el("div", { class: "facts" },
+      fact("Installed version", mod.origin?.version || null),
+      fact("Newest version", info ? (info.update ? info.latestVersion : `${info.latestVersion || "Same"} (up to date)`) : null),
+      fact("From", site),
+      fact("Added", local?.added ? new Date(local.added * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : null),
+      fact("Files", local ? `${local.files} · ${formatBytes(local.bytes)}` : null),
+      fact("Folder", local ? el("span", { class: "mono small" }, local.path) : null),
+    ),
+    info?.update && info.updateNote ? el("p", { class: "note" }, info.updateNote) : null,
+    deps.length ? el("h3", { class: "section-title" }, "Needs") : null,
+    deps.length ? el("ul", { class: "dep-list" }, ...deps.map(depRow)) : null,
+    info && !deps.length ? el("p", { class: "muted small" }, "The site lists nothing this mod needs.") : null,
+  ];
+  const actions = [
+    button("Open folder", ICONS.folder, () => call("open_mod_folder", { key: game.key, name: mod.name }), "button"),
+    info?.pageUrl ? button(`Open on ${SOURCE_NAMES[info.source] ?? "site"}`, ICONS.arrow, () => call("open_page", { url: info.pageUrl }), "button") : null,
+    info?.update ? button(info.updateId ? `Update to ${info.latestVersion}` : "Open Files page", ICONS.download, () => {
+      close();
+      if (info.updateId) updateMod(game, mod.name); else call("open_page", { url: info.filesUrl });
+    }, "button primary") : null,
+  ].filter(Boolean) as HTMLElement[];
+  close = modal(mod.name, body, actions, { wide: true });
 }
 
 // Browse
@@ -996,10 +1147,23 @@ async function openSettings() {
         aboutParsnip(),
         el("div", {},
           el("strong", {}, "Modnip"),
-          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta`),
+          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${appVersion.includes("nightly") ? "Nightly" : "Stable"} channel`),
           el("p", { class: "muted small" }, "Free and open source under the GPL-3.0 license. Every feature is free."),
         ),
       ),
+      el("h3", { class: "section-title" }, "Updates"),
+      el("p", { class: "muted small" }, appVersion.includes("nightly")
+        ? "You're on the nightly channel: early builds with the newest changes. They move to the next stable version when it's out."
+        : "You're on the stable channel. Modnip checks for new versions when it starts and every 6 hours."),
+      (() => {
+        const result = el("p", { class: "muted small update-result", role: "status" }, "");
+        const b = button("Check for updates", ICONS.sync, async () => {
+          b.disabled = true; result.textContent = "Checking…";
+          result.textContent = await checkForUpdate();
+          b.disabled = false;
+        }, "button small");
+        return el("div", {}, el("div", { class: "row-buttons" }, b), result);
+      })(),
       el("h3", { class: "section-title" }, "Found a problem?"),
       el("p", { class: "muted small" }, "Modnip is in beta. Reports help fix things fast."),
       el("div", { class: "row-buttons" }, button("Report a problem", ICONS.flag, () => reportDialog(), "button small")),
@@ -1388,6 +1552,8 @@ async function selectGame(key: string) {
   detail = (await call<Detail>("get_detail", { key })) ?? null;
   renderSidebar();
   renderMain();
+  refreshModCheck(key);
+  refreshLoaderUpdate(key);
 }
 
 async function addPaths(game: Game, paths: string[]) {
@@ -1472,11 +1638,14 @@ function setCollapsed(collapsed: boolean) {
   localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "");
 }
 setCollapsed(localStorage.getItem("sidebarCollapsed") === "1");
-// Quiet links in the bottom-right corner: report a problem, and Ko-fi.
-document.body.append(el("div", { class: "corner-links" },
-  el("button", { class: "kofi-link", type: "button", title: "Report a problem", onClick: () => reportDialog() }, icon(ICONS.flag), "Report a problem"),
-  el("button", { class: "kofi-link", type: "button", title: "Support Modnip on Ko-fi", onClick: () => call("open_page", { url: "https://ko-fi.com/modnip" }) }, icon(ICONS.heart), "Support"),
+// Quiet links at the bottom of the sidebar: report a problem, and Ko-fi.
+document.querySelector(".sidebar-footer")!.append(el("div", { class: "footer-links" },
+  el("button", { class: "footer-link", type: "button", title: "Report a problem", onClick: () => reportDialog() }, icon(ICONS.flag), el("span", { class: "label" }, "Report a problem")),
+  el("button", { class: "footer-link kofi", type: "button", title: "Support Modnip on Ko-fi", onClick: () => call("open_page", { url: "https://ko-fi.com/modnip" }) }, icon(ICONS.heart), el("span", { class: "label" }, "Support")),
 ));
+// Mod updates across all games: shortly after starting, then every 6 hours.
+setTimeout(() => refreshAllUpdateCounts(), 10_000);
+setInterval(() => refreshAllUpdateCounts(), 6 * 3600_000);
 
 const sortSelect = $("sort") as HTMLSelectElement;
 sortSelect.value = sortBy;
@@ -1503,18 +1672,21 @@ setInterval(() => { if (document.visibilityState === "visible") refresh(true); }
 // background; then a small "Update ready" button appears, and it's installed when the
 // app closes if it hasn't been already.
 let pendingUpdate: Update | null = null;
-async function checkForUpdate() {
-  if (pendingUpdate) return;
+/** Looks for a new version and downloads it. Returns what happened, for Settings → About. */
+async function checkForUpdate(): Promise<string> {
+  if (pendingUpdate) return `Modnip ${pendingUpdate.version} is ready. Click Update ready · Restart in the sidebar.`;
   try {
     const update = await check();
-    if (!update) return;
+    if (!update) return "You're up to date.";
     await update.download();
     pendingUpdate = update;
     const b = $("update");
     b.hidden = false;
     b.title = `Modnip ${update.version} is ready. Restart to finish updating.`;
-  } catch {
-    // Offline, or no release yet: try again later.
+    return `Modnip ${update.version} downloaded. Click Update ready · Restart in the sidebar.`;
+  } catch (e) {
+    // Offline, or no release yet: the timer tries again later.
+    return `Couldn't check for updates: ${e}`;
   }
 }
 async function installUpdate() {

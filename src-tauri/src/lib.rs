@@ -6,6 +6,7 @@ mod pixel;
 mod keys;
 mod linker;
 mod loaders;
+mod modinfo;
 mod nxm;
 mod platforms;
 mod service;
@@ -209,6 +210,19 @@ fn open_mods_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<A
     app_handle.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(err)
 }
 
+/// Open one mod's own folder.
+#[tauri::command]
+fn open_mod_folder(key: String, name: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err("Unknown mod.".into());
+    }
+    let folder = app.data.lock().unwrap().central_dir(&key).join(&name);
+    if !folder.is_dir() {
+        return Err("That mod's folder is gone.".into());
+    }
+    app_handle.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(err)
+}
+
 /// Open the game's own install folder (to put a loader in by hand).
 #[tauri::command]
 fn open_game_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
@@ -263,6 +277,23 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
     let mut data = app.data.lock().unwrap();
     finish(&app, &mut data, &key, Vec::new())?;
     Ok(format!("{count} files"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoaderUpdate {
+    latest: String,
+}
+
+/// A newer version of the game's loader (SMAPI, BepInEx, Unity Mod Manager), if there is one.
+#[tauri::command]
+async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdResult<Option<LoaderUpdate>> {
+    let game = game_or_err(&key)?;
+    let Some(loader) = game.loader.as_ref() else { return Ok(None) };
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let Some(installed) = status.loader.and_then(|l| l.version).filter(|v| v != "installed") else { return Ok(None) };
+    let latest = loaders::latest_version(loader).await?;
+    Ok(modinfo::is_newer(&latest, &installed).then_some(LoaderUpdate { latest }))
 }
 
 /// Open a web page from a search result. Only https pages on the mod sites are allowed.
@@ -494,6 +525,99 @@ async fn install_mod(
     finish(&app, &mut data, &key, Vec::new())
 }
 
+/// What the mod sites say about one game's installed mods: details, dependencies, updates.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModCheck {
+    mods: Vec<modinfo::ModSiteInfo>,
+    problems: Vec<String>,
+}
+
+fn origins_and_names(app: &AppState, key: &str) -> (std::collections::BTreeMap<String, state::Origin>, Vec<String>) {
+    let data = app.data.lock().unwrap();
+    let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).collect();
+    let origins = data.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
+    // Only mods that are still installed.
+    (origins.into_iter().filter(|(n, _)| names.contains(n)).collect(), names)
+}
+
+#[tauri::command]
+async fn check_mods(key: String, app: TauriState<'_, AppState>) -> CmdResult<ModCheck> {
+    let game = game_or_err(&key)?;
+    let (origins, names) = origins_and_names(&app, &key);
+    let (mods, problems) = modinfo::check_game(game, &origins, &names, &key_info(&app)).await;
+    Ok(ModCheck { mods, problems })
+}
+
+/// Number of mods with a newer version, for every game that has mods from a site.
+#[tauri::command]
+async fn count_mod_updates(app: TauriState<'_, AppState>) -> CmdResult<std::collections::HashMap<String, usize>> {
+    let mut counts = std::collections::HashMap::new();
+    let keys = key_info(&app);
+    for game in games::GAMES {
+        let (origins, names) = origins_and_names(&app, game.key);
+        if origins.is_empty() {
+            continue;
+        }
+        let (mods, _) = modinfo::check_game(game, &origins, &names, &keys).await;
+        counts.insert(game.key.to_string(), mods.iter().filter(|m| m.update).count());
+    }
+    Ok(counts)
+}
+
+/// Where a mod is on disk, when it was added, and how big it is.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalMod {
+    path: String,
+    added: Option<u64>,
+    files: u64,
+    bytes: u64,
+}
+
+#[tauri::command]
+fn mod_local_info(key: String, name: String, app: TauriState<AppState>) -> CmdResult<LocalMod> {
+    let dir = app.data.lock().unwrap().central_dir(&key).join(&name);
+    let meta = std::fs::metadata(&dir).map_err(|e| format!("Can't read that mod's folder: {e}"))?;
+    let added = meta.created().or_else(|_| meta.modified()).ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut stack = vec![dir.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() { stack.push(e.path()); } else if t.is_file() {
+                files += 1;
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    Ok(LocalMod { path: dir.to_string_lossy().to_string(), added, files, bytes })
+}
+
+/// Replace a mod with the newest version from its site, keeping its name and on/off state.
+#[tauri::command]
+async fn update_mod(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    let game = game_or_err(&key)?;
+    let (origins, names) = origins_and_names(&app, &key);
+    let origin = origins.get(&name).cloned().ok_or("Modnip doesn't know where this mod came from, so it can't update it.")?;
+    let one = std::collections::BTreeMap::from([(name.clone(), origin.clone())]);
+    let keys = key_info(&app);
+    let (mods, problems) = modinfo::check_game(game, &one, &names, &keys).await;
+    let info = mods.into_iter().next().ok_or_else(|| problems.first().cloned().unwrap_or_else(|| "The mod site didn't list this mod.".into()))?;
+    if !info.update {
+        return Err(format!("{name} is already the newest version."));
+    }
+    let id = info.update_id.clone().ok_or_else(|| info.update_note.clone().unwrap_or_else(|| "This update can't be downloaded from the app.".into()))?;
+    let url = platforms::download_url(source_for(&key, &origin.source)?, &id, &keys).await?;
+    let added = download_and_add(&app, &key, &url, origin.source == "thunderstore", Some(&name)).await?;
+    let mut data = app.data.lock().unwrap();
+    let new_id = if origin.source == "curseforge" { id } else { origin.id.split(':').next().unwrap_or(&origin.id).to_string() };
+    let new_id = if origin.source == "thunderstore" { info.update_id.clone().unwrap_or(new_id) } else { new_id };
+    data.game(&key).origins.insert(added, state::Origin { source: origin.source.clone(), id: new_id, version: info.latest_version.clone() });
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 fn clean_name(n: &str) -> String {
     n.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect::<String>().trim().to_string()
 }
@@ -715,6 +839,12 @@ pub fn run() {
             get_detail,
             set_mod_enabled,
             set_all_mods_enabled,
+            check_mods,
+            count_mod_updates,
+            mod_local_info,
+            update_mod,
+            open_mod_folder,
+            check_loader_update,
             add_mod,
             remove_mod,
             remove_mods,

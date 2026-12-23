@@ -197,11 +197,21 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
 /// Put `incoming` in place as the mod folder `name`, replacing an older copy.
 fn install_folder(state: &State, key: &str, incoming: &Path, name: &str) -> io::Result<String> {
     let dest = state.central_dir(key).join(name);
-    if dest.exists() {
-        // An update: the link (if any) points at this path, so it keeps working.
-        fs::remove_dir_all(&dest)?;
+    if !dest.exists() {
+        move_dir(incoming, &dest)?;
+        return Ok(name.to_string());
     }
-    move_dir(incoming, &dest)?;
+    // An update: set the old version aside until the new one is in place, so a failed
+    // move leaves the mod as it was. Links point at this path, so they keep working.
+    let old = state.central_dir(key).join(format!(".previous-{name}"));
+    let _ = fs::remove_dir_all(&old);
+    fs::rename(&dest, &old)?;
+    if let Err(e) = move_dir(incoming, &dest) {
+        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::rename(&old, &dest);
+        return Err(e);
+    }
+    let _ = fs::remove_dir_all(&old);
     Ok(name.to_string())
 }
 
@@ -549,6 +559,23 @@ pub fn delete_preset(state: &mut State, key: &str, name: &str) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn updating_a_mod_replaces_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = temp_state(tmp.path());
+        let first = tmp.path().join("v1/Mod");
+        fs::create_dir_all(&first).unwrap();
+        fs::write(first.join("old.txt"), "1").unwrap();
+        let name = add_mod_folder(&state, "stardew", &first).unwrap();
+        let second = state.central_dir("stardew").join(".incoming-test");
+        fs::create_dir_all(&second).unwrap();
+        fs::write(second.join("new.txt"), "2").unwrap();
+        install_folder(&state, "stardew", &second, &name).unwrap();
+        let dir = state.central_dir("stardew").join(&name);
+        assert!(dir.join("new.txt").exists() && !dir.join("old.txt").exists());
+        assert!(!state.central_dir("stardew").join(format!(".previous-{name}")).exists(), "old copy cleaned up");
+    }
 
     fn installed_at(appid: u32, dir: &Path) -> HashMap<u32, Installed> {
         HashMap::from([(appid, Installed { name: String::new(), install_dir: dir.to_path_buf() })])

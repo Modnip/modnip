@@ -16,6 +16,73 @@ pub async fn latest_download_url(package: &str) -> Result<String, String> {
     json["latest"]["download_url"].as_str().map(str::to_string).ok_or_else(|| "Thunderstore didn't list a download.".into())
 }
 
+/// The newest version of a game's loader, as its own number (BepInEx "5.4.23.4",
+/// SMAPI "4.5.2"), so it can be compared with the installed file's version.
+pub async fn latest_version(loader: &crate::games::Loader) -> Result<String, String> {
+    if let Some(pack) = loader.pack {
+        return pack_core_version(pack).await;
+    }
+    match loader.name {
+        "SMAPI" => {
+            let v: serde_json::Value = crate::platforms::client()
+                .get("https://api.github.com/repos/Pathoschild/SMAPI/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .send().await.map_err(crate::platforms::err)?
+                .json().await.map_err(crate::platforms::err)?;
+            v["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| "GitHub didn't list a SMAPI release.".into())
+        }
+        "Unity Mod Manager" => {
+            let q = "query { legacyModsByDomain(ids: [{ gameDomain: \"site\", modId: 21 }]) { nodes { version } } }";
+            let v = crate::platforms::nexus_graphql(q, serde_json::json!({})).await?;
+            v["data"]["legacyModsByDomain"]["nodes"][0]["version"].as_str().map(str::to_string).ok_or_else(|| "Nexus didn't list Unity Mod Manager.".into())
+        }
+        _ => Err("Modnip can't check this loader for updates.".into()),
+    }
+}
+
+/// Thunderstore numbers its BepInEx packs its own way ("5.4.2360"), so read the version
+/// of BepInEx.dll inside the newest pack instead. Remembered per pack version, so the
+/// pack is only downloaded again when a new one comes out.
+static PACK_CORE: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
+
+async fn pack_core_version(package: &str) -> Result<String, String> {
+    let url = format!("https://thunderstore.io/api/experimental/package/{package}/");
+    let bytes = crate::icons::download(&url).await.ok_or("Couldn't reach Thunderstore.")?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let pack_version = json["latest"]["version_number"].as_str().unwrap_or_default().to_string();
+    if let Some((v, core)) = PACK_CORE.lock().unwrap().as_ref().and_then(|m| m.get(package)) {
+        if *v == pack_version { return Ok(core.clone()); }
+    }
+    let download = json["latest"]["download_url"].as_str().ok_or("Thunderstore didn't list a download.")?;
+    let zip_bytes = crate::icons::download_large(download).await.ok_or("Couldn't download the BepInEx pack.")?;
+    let core = tauri::async_runtime::spawn_blocking(move || core_version_in(&zip_bytes)).await.map_err(|e| e.to_string())??;
+    PACK_CORE.lock().unwrap().get_or_insert_with(Default::default).insert(package.into(), (pack_version, core.clone()));
+    Ok(core)
+}
+
+/// The file version of BepInEx\core\BepInEx.dll inside a pack's zip.
+fn core_version_in(zip_bytes: &[u8]) -> Result<String, String> {
+    let mut zip = zip::ZipArchive::new(io::Cursor::new(zip_bytes)).map_err(|e| e.to_string())?;
+    let mut index = None;
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index(i) else { continue };
+        let Ok(name) = entry.name() else { continue };
+        if name.replace('\\', "/").to_lowercase().ends_with("bepinex/core/bepinex.dll") {
+            index = Some(i);
+            break;
+        }
+    }
+    let index = index.ok_or("The pack has no BepInEx.dll.")?;
+    let temp = crate::state::app_dir().join("downloads").join("bepinex-version-check.dll");
+    fs::create_dir_all(temp.parent().unwrap()).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create(&temp).map_err(|e| e.to_string())?;
+    io::copy(&mut zip.by_index(index).map_err(|e| e.to_string())?, &mut out).map_err(|e| e.to_string())?;
+    drop(out);
+    let version = crate::fileinfo::file_version(&temp);
+    let _ = fs::remove_file(&temp);
+    version.ok_or_else(|| "Couldn't read the pack's BepInEx version.".into())
+}
+
 /// Unpack a BepInEx pack into the game folder. Thunderstore packs keep the files in one
 /// folder named like "BepInExPack" or "BepInExPack_Valheim"; its contents go next to the
 /// game's .exe. Existing settings in BepInEx\config are kept. Returns how many files were written.
