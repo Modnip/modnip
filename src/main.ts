@@ -16,6 +16,7 @@ type Game = {
   found: boolean;
   installDir: string | null;
   targetDir: string | null;
+  targetChosen: boolean;
   modSite: string;
   needsManualInstall: boolean;
   loader: Loader | null;
@@ -460,6 +461,55 @@ function loaderDialog(game: Game, loader: Loader) {
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
 
+type HaloStep = { id: string; title: string; ok: boolean; optional: boolean; detail: string };
+
+/** "Get Halo ready for VR": each thing HaloCEVR needs, with a way to fix it. */
+function haloSetupCard(game: Game): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const load = async () => {
+    const steps = await call<HaloStep[]>("halo_setup", { key: game.key });
+    if (!steps) return;
+    const ready = steps.every((s) => s.ok || s.optional);
+    if (!ready) card.setAttribute("open", "");
+    const action = (s: HaloStep): HTMLElement | string => {
+      if (s.ok && s.id !== "chimera") return "";
+      const page = (label: string, url: string) => button(label, ICONS.globe, () => call("open_page", { url }), "button small");
+      switch (s.id) {
+        case "game": return button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button small");
+        case "patch": return page("Get the 1.0.10 patch", "https://archive.org/details/halopc-patch-1.0.10");
+        case "steamvr": return page("SteamVR on Steam", "https://store.steampowered.com/app/250820/");
+        case "cevr": return game.loader ? button("Install HaloCEVR", ICONS.download, () => loaderDialog(game, game.loader!), "button small primary") : "";
+        case "chimera": {
+          if (s.ok) return "";
+          const fixOnly = s.detail.startsWith("Installed");
+          const b = button(fixOnly ? "Fix its settings" : "Install Chimera", ICONS.download, async () => {
+            b.setAttribute("disabled", "");
+            const r = await call<string>("install_chimera", { key: game.key });
+            b.removeAttribute("disabled");
+            if (r) { toast(r); await load(); }
+          }, "button small");
+          return b;
+        }
+        default: return "";
+      }
+    };
+    card.replaceChildren(
+      el("summary", { class: "setup-summary" },
+        el("span", { class: `dep-dot${ready ? " ok" : ""}` }),
+        el("strong", {}, ready ? "Ready for VR" : "Get Halo ready for VR"),
+        el("span", { class: "muted" }, `${steps.filter((s) => s.ok).length} of ${steps.length} done`)),
+      el("ol", { class: "setup-steps" }, ...steps.map((s) => el("li", { class: `setup-step${s.ok ? " done" : ""}` },
+        el("span", { class: `dep-dot${s.ok ? " ok" : s.optional ? " optional" : ""}` }),
+        el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, s.title), el("div", { class: "muted" }, s.detail)),
+        action(s)))),
+      el("p", { class: "muted setup-foot" }, "Halo has to be the original 2003 PC edition from its disc. Second-hand copies work: the product keys can be reused."),
+    );
+  };
+  card.append(el("summary", { class: "setup-summary" }, el("strong", {}, "Get Halo ready for VR"), el("span", { class: "muted" }, "Checking…")));
+  load();
+  return card;
+}
+
 /** HaloCEVR: a zip from GitHub unpacked next to halo.exe. */
 function githubLoaderDialog(game: Game, loader: Loader) {
   const inProgramFiles = /\\program files/i.test(game.installDir ?? "");
@@ -647,7 +697,9 @@ function renderMain() {
     hero.classList.add("has-art");
   }
   const subtitle = game.found
-    ? `Mods link into ${game.targetDir}`
+    ? game.targetDir ? `Mods link into ${game.targetDir}` : game.key === "freelancer"
+      ? "Freelancer Mod Manager wasn't found. Install it, or choose its mods folder in this game's settings."
+      : "The folder this game loads mods from wasn't found. Choose it in this game's settings."
     : game.needsManualInstall
       ? "This game isn't on Steam, so choose its folder in the game's settings."
       : "Not installed on this PC.";
@@ -722,6 +774,10 @@ function tabButton(id: typeof tab, label: string) {
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
+  if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === "freelancer") parts.push(el("div", { class: "note" },
+    el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
+    el("div", { class: "row-buttons" }, button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
   const banner = syncBanner(game);
   if (banner) parts.push(banner);
   parts.push(presetBar(game, d));
@@ -1539,7 +1595,25 @@ function gameSettings(game: Game) {
     ),
   ];
   if (game.found) {
-    body.push(el("h3", { class: "section-title" }, "Game's mods folder"), el("code", { class: "path" }, game.targetDir ?? ""));
+    body.push(
+      el("h3", { class: "section-title" }, "Game's mods folder"),
+      el("p", { class: "muted" }, game.key === "freelancer"
+        ? "Freelancer Mod Manager's mods folder. Mods you turn on are linked here, then activated in FLMM."
+        : "The folder the game loads mods from. Mods you turn on are linked here."),
+      el("code", { class: "path" }, game.targetDir ?? "Not found"),
+      el("div", { class: "row-buttons" },
+        button("Change…", ICONS.folder, async () => {
+          const picked = await open({ directory: true, title: `Choose the folder ${game.name} loads mods from`, defaultPath: game.targetDir ?? game.installDir ?? undefined });
+          if (typeof picked !== "string") return;
+          const r = await call<Changed>("set_mods_target", { key: game.key, path: picked });
+          if (r) { close(); applyChange(r); await refresh(true); toast("Mods folder changed"); }
+        }, "button small"),
+        game.targetChosen ? button("Use the one Modnip finds", null, async () => {
+          const r = await call<Changed>("set_mods_target", { key: game.key, path: null });
+          if (r) { close(); applyChange(r); await refresh(true); toast("Mods folder changed back"); }
+        }, "button small subtle") : "",
+      ),
+    );
   }
   if (game.needsManualInstall) {
     body.push(

@@ -34,6 +34,8 @@ pub struct GameStatus {
     pub found: bool,
     pub install_dir: Option<String>,
     pub target_dir: Option<String>,
+    /// The mods folder above was chosen by hand.
+    pub target_chosen: bool,
     pub mod_site: String,
     pub needs_manual_install: bool,
     pub loader: Option<LoaderStatus>,
@@ -104,7 +106,9 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
     let install_dir = install_dir_for(game, state, installed);
     // A game only counts as found when its install folder is known, even if its
     // mods live under Documents (like FS22).
-    let target_dir = install_dir.as_deref().map(|dir| games::mods_target(game, dir));
+    let chosen = state.game_ref(game.key).map(|g| g.mods_target.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let target_chosen = chosen.is_some();
+    let target_dir = install_dir.as_deref().and_then(|dir| chosen.or_else(|| games::target_for(game, dir)));
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
             let version = dir.join(loader.file).exists().then(|| {
@@ -130,6 +134,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         found: install_dir.is_some(),
         install_dir: install_dir.map(|p| p.to_string_lossy().to_string()),
         target_dir: target_dir.map(|p| p.to_string_lossy().to_string()),
+        target_chosen,
         mod_site: game.mod_site.into(),
         needs_manual_install: game.needs_manual_install,
         loader,
@@ -366,7 +371,7 @@ fn link_names_for(key: &str, name: &str, dir: &Path) -> Vec<String> {
 /// Link enabled mods into the game. Returns warnings.
 pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> {
     let Some(target) = &status.target_dir else {
-        return Ok(vec!["The game's folder wasn't found, so nothing was linked.".into()]);
+        return Ok(vec!["The folder the game loads mods from wasn't found, so nothing was linked.".into()]);
     };
     let key = status.key.as_str();
     let central = state.central_dir(key);

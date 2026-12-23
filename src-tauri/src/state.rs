@@ -52,6 +52,8 @@ pub struct GameState {
     /// and the size of its version file then, so a loader replaced by hand isn't mislabelled.
     pub loader_version: String,
     pub loader_size: u64,
+    /// The folder the game loads mods from, when chosen by hand instead of found.
+    pub mods_target: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

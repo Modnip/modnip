@@ -46,6 +46,12 @@ pub async fn latest_version(loader: &crate::games::Loader) -> Result<String, Str
 /// The newest release of a GitHub repo ("Owner/Name"): its version (without a leading "v")
 /// and the address of its first .zip.
 pub async fn github_latest_zip(repo: &str) -> Result<(String, String), String> {
+    github_latest_asset(repo, |name| name.ends_with(".zip")).await
+}
+
+/// The newest release of a GitHub repo, as (tag without "v", download URL of the first
+/// asset whose lowercase name `pick` accepts).
+pub async fn github_latest_asset(repo: &str, pick: fn(&str) -> bool) -> Result<(String, String), String> {
     let v: serde_json::Value = crate::platforms::client()
         .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
         .header("Accept", "application/vnd.github+json")
@@ -54,9 +60,9 @@ pub async fn github_latest_zip(repo: &str) -> Result<(String, String), String> {
     let tag = v["tag_name"].as_str().ok_or("GitHub didn't list a release.")?.trim_start_matches('v').to_string();
     let url = v["assets"]
         .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.to_lowercase().ends_with(".zip"))))
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| pick(&n.to_lowercase()))))
         .and_then(|x| x["browser_download_url"].as_str())
-        .ok_or("The release has no .zip to download.")?;
+        .ok_or("The release has no file Modnip can install.")?;
     Ok((tag, url.to_string()))
 }
 

@@ -269,6 +269,23 @@ pub const GAMES: &[Game] = &[
         exe: Some("halo.exe"),
         finder: Some(find_halo),
     },
+    Game {
+        key: "freelancer",
+        name: "Freelancer",
+        steam_appid: None,
+        // Freelancer's mods are activated by Freelancer Mod Manager (FLMM), which merges them
+        // into the game's files. Modnip links mods into FLMM's own mods folder; see target_for.
+        mods_subdir: "",
+        documents_subdir: None,
+        mod_site: "https://the-starport.com/",
+        needs_manual_install: true,
+        loader: None,
+        link_children: false,
+        sources: &[Source::Nexus("freelancer")],
+        battlenet: None,
+        exe: Some(r"EXE\Freelancer.exe"),
+        finder: Some(find_freelancer),
+    },
 ];
 
 /// The 2003 PC edition of Halo records its folder in the registry ("EXE Path").
@@ -294,8 +311,57 @@ pub fn find_halo() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| dir.join("halo.exe").is_file())
 }
 
+/// Freelancer (2003), from the folder its installer recorded, or the usual one.
+pub fn find_freelancer() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for path in [r"SOFTWARE\WOW6432Node\Microsoft\Microsoft Games\Freelancer\1.0", r"SOFTWARE\Microsoft\Microsoft Games\Freelancer\1.0"] {
+            if let Ok(key) = hklm.open_subkey(path) {
+                if let Ok(dir) = key.get_value::<String, _>("AppPath") {
+                    candidates.push(PathBuf::from(dir.trim().trim_matches('"')));
+                }
+            }
+        }
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files (x86)\Microsoft Games\Freelancer"));
+    candidates.push(PathBuf::from(r"C:\Program Files\Microsoft Games\Freelancer"));
+    candidates.into_iter().find(|dir| dir.join("EXE").join("Freelancer.exe").is_file())
+}
+
+/// Freelancer Mod Manager's mods folder, where it looks for mods to activate.
+pub fn find_flmm_mods(freelancer: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![freelancer.join("FLMM"), freelancer.join("Freelancer Mod Manager")];
+    if let Some(parent) = freelancer.parent() {
+        candidates.push(parent.join("Freelancer Mod Manager"));
+    }
+    for base in [r"C:\Program Files (x86)", r"C:\Program Files"] {
+        candidates.push(Path::new(base).join("Freelancer Mod Manager"));
+    }
+    candidates.into_iter().find(|dir| dir.is_dir()).map(|dir| dir.join("mods"))
+}
+
+/// The folder a game loads mods from, or None when it can't be found (Freelancer without FLMM).
+pub fn target_for(game: &Game, install_dir: &Path) -> Option<PathBuf> {
+    if game.key == "freelancer" {
+        return find_flmm_mods(install_dir);
+    }
+    Some(mods_target(game, install_dir))
+}
+
+/// Mod sites to offer for a game besides its main one and the ones Modnip searches.
+fn extra_sites(key: &str) -> &'static [&'static str] {
+    match key {
+        "freelancer" => &["https://www.moddb.com/games/freelancer/mods"],
+        _ => &[],
+    }
+}
+
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce"];
+pub const BETA: &[&str] = &["halo-ce", "freelancer"];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {
@@ -329,6 +395,9 @@ pub fn mod_sites(game: &Game) -> Vec<(String, String)> {
             Source::CurseForge { .. } => "https://www.curseforge.com/".into(),
         });
     }
+    for url in extra_sites(game.key) {
+        push(url.to_string());
+    }
     sites
 }
 
@@ -340,6 +409,8 @@ fn site_name(url: &str) -> String {
         "thunderstore.io" => "Thunderstore",
         "farming-simulator.com" => "Farming Simulator ModHub",
         "flightsim.to" => "Flightsim.to",
+        "the-starport.com" => "The Starport",
+        "moddb.com" => "ModDB",
         other => return other.to_string(),
     }
     .to_string()
@@ -450,5 +521,16 @@ mod tests {
         let stardew = mod_sites(by_key("stardew").unwrap());
         assert_eq!(stardew.len(), 1, "main site and Nexus are the same page");
         assert!(mod_sites(by_key("wow-forever").unwrap()).is_empty());
+        let freelancer: Vec<_> = mod_sites(by_key("freelancer").unwrap()).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(freelancer, ["The Starport", "Nexus Mods", "ModDB"]);
+        // Without Freelancer Mod Manager there's nowhere to link mods to.
+        let tmp = tempfile::tempdir().unwrap();
+        let fl = tmp.path().join("Freelancer");
+        std::fs::create_dir_all(&fl).unwrap();
+        if find_flmm_mods(&fl).is_none() {
+            assert!(target_for(by_key("freelancer").unwrap(), &fl).is_none());
+        }
+        std::fs::create_dir_all(tmp.path().join("Freelancer Mod Manager")).unwrap();
+        assert_eq!(target_for(by_key("freelancer").unwrap(), &fl), Some(tmp.path().join("Freelancer Mod Manager").join("mods")));
     }
 }

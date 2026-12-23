@@ -1,6 +1,7 @@
 mod battlenet;
 mod fileinfo;
 mod games;
+mod halo;
 mod icons;
 mod import;
 mod pixel;
@@ -275,6 +276,70 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
 
 /// Install the game's mod loader (BepInEx) into its folder from Thunderstore.
 /// These files stay when Modnip is uninstalled; the window says so first.
+/// What HaloCEVR still needs: the checklist on Halo's page.
+#[tauri::command]
+fn halo_setup(key: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<halo::Step>> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let Some(dir) = status.install_dir else { return Ok(Vec::new()) };
+    let cevr = status.loader.as_ref().and_then(|l| l.version.clone());
+    let steamvr = steam::find_installed().contains_key(&halo::STEAMVR_APPID);
+    Ok(halo::checklist(std::path::Path::new(&dir), cevr.as_deref(), steamvr))
+}
+
+/// Download Chimera's newest release and install it next to halo.exe, set up for HaloCEVR.
+/// When Chimera is already there, only its settings are fixed.
+#[tauri::command]
+async fn install_chimera(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+    if halo::chimera_ready(&dir).0 {
+        halo::set_up_chimera(&dir).map_err(err)?;
+        return Ok("Chimera's settings are fixed for VR".into());
+    }
+    let (tag, url) = loaders::github_latest_asset(halo::CHIMERA_REPO, |n| n.ends_with(".7z") && !n.contains("windowsxp")).await?;
+    let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+    let work = state::app_dir().join("downloads").join(format!("chimera-{}", std::process::id()));
+    let count = tauri::async_runtime::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(work.join("files"))?;
+        let archive = work.join("chimera.7z");
+        std::fs::write(&archive, &bytes)?;
+        let result = service::unpack(&archive, &work.join("files")).and_then(|_| halo::install_chimera(&work.join("files"), &dir));
+        let _ = std::fs::remove_dir_all(&work);
+        result
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    Ok(format!("Chimera {tag} installed ({count} files)"))
+}
+
+/// Choose the folder a game loads mods from (None goes back to the one Modnip finds).
+/// Existing links move to the new folder.
+#[tauri::command]
+fn set_mods_target(key: String, path: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    game_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    let chosen = match path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let dir = std::path::PathBuf::from(p);
+            if !dir.is_absolute() || dir.parent().is_none() {
+                return Err("Choose a folder, not a whole drive.".into());
+            }
+            if !dir.is_dir() {
+                return Err("That folder doesn't exist.".into());
+            }
+            if data.central_dir("x").parent().is_some_and(|root| dir.starts_with(root)) {
+                return Err("That's inside Modnip's own mods folder. Choose the folder the game (or its mod manager) reads mods from.".into());
+            }
+            dir.to_string_lossy().to_string()
+        }
+        None => String::new(),
+    };
+    data.game(&key).mods_target = chosen;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 #[tauri::command]
 async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
     let game = game_or_err(&key)?;
@@ -525,7 +590,10 @@ fn import_mods(key: String, from: String, dir: String, items: Vec<import::Import
 #[tauri::command]
 fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
     let allowed = ["https://www.nexusmods.com/", "https://www.curseforge.com/", "https://thunderstore.io/",
-        "https://next.nexusmods.com/", "https://www.steamgriddb.com/", "https://console.curseforge.com/", "https://ko-fi.com/", "https://modnip.app/", "https://github.com/Modnip/"];
+        "https://next.nexusmods.com/", "https://www.steamgriddb.com/", "https://console.curseforge.com/", "https://ko-fi.com/", "https://modnip.app/", "https://github.com/Modnip/",
+        // Halo: Combat Evolved's VR setup, and Freelancer's mod sites.
+        "https://archive.org/details/halopc-patch-1.0.10", "https://store.steampowered.com/app/250820/", "https://github.com/SnowyMouse/chimera",
+        "https://github.com/LivingFray/HaloCEVR", "https://the-starport.com/", "https://www.moddb.com/games/freelancer/"];
     if !allowed.iter().any(|p| url.starts_with(p)) {
         return Err("That link isn't on a known mod site.".into());
     }
@@ -1062,6 +1130,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_games,
+            halo_setup,
+            install_chimera,
+            set_mods_target,
             add_custom_game,
             remove_custom_game,
             scan_imports,
