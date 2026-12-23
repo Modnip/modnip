@@ -37,7 +37,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #262624;
     --sidebar: #1f1e1d;
     --surface: #30302e;
@@ -59,6 +59,32 @@
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.2);
   }
 }
+
+/* Settings → Appearance can force a mode; System follows Windows (above). */
+:root[data-theme="dark"] {
+    --bg: #262624;
+    --sidebar: #1f1e1d;
+    --surface: #30302e;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f5f4ef;
+    --muted: #a3a199;
+    --hover: rgba(255, 255, 255, 0.05);
+    --selected: rgba(255, 255, 255, 0.08);
+    --accent: #d97757;
+    --accent-hover: #e08a6d;
+    --accent-text: #1f1e1d;
+    --ok: #6cc08a;
+    --ok-bg: rgba(108, 192, 138, 0.14);
+    --warn: #e6a65a;
+    --warn-bg: rgba(230, 166, 90, 0.14);
+    --danger: #f08a6c;
+    --track-off: rgba(255, 255, 255, 0.2);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.2);
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] .beta-tag { color: #f0c36d; background: rgba(232, 168, 56, 0.16); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
@@ -85,6 +111,11 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 
 .game-nav { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; }
 .nav-label { padding: 14px 10px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+button.nav-label { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: none; text-align: left; font-family: inherit; cursor: default; border-radius: 6px; }
+button.nav-label:hover { color: var(--text); }
+button.nav-label::before { content: ""; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; transition: transform 0.15s; }
+button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { button.nav-label::before { transition: none; } }
 .nav-label:first-child { padding-top: 0; }
 .game-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 
@@ -112,7 +143,7 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 
 /* Main */
 
-.main { overflow-y: auto; scrollbar-gutter: stable; padding: 20px 28px 32px; }
+.main { overflow-y: auto; scrollbar-gutter: stable; padding: 20px 28px 56px; }
 .empty-main { height: 100%; display: grid; place-items: center; color: var(--muted); }
 
 .hero {
@@ -203,7 +234,7 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 
 /* Toasts and drop hint */
 
-.toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; justify-items: center; z-index: 10; pointer-events: none; }
+.toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; justify-items: center; z-index: 40; pointer-events: none; }
 .toast {
   max-width: 520px; padding: 9px 16px; border-radius: 10px; font-size: 13px; font-weight: 500;
   background: #2b2a28; color: #f5f4ef; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
@@ -331,6 +362,8 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
 .key-card .small { margin: 0 0 10px; }
 .key-note { margin: 0 0 10px; font-size: 12.5px; color: var(--ok); }
 .key-row { display: flex; gap: 8px; align-items: center; }
+.key-error { margin: 8px 0 0; font-size: 12.5px; color: var(--danger, #c4452f); overflow-wrap: anywhere; }
+.key-error:empty { display: none; }
 
 /* Sidebar game picker in Settings */
 .game-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
@@ -376,7 +409,7 @@ svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; s
   color: #8a5a00; background: rgba(232, 168, 56, 0.2); padding: 1px 6px; border-radius: 999px;
 }
 .hero .beta-tag { display: inline-block; margin-top: 6px; color: #fff; background: rgba(232, 168, 56, 0.85); }
-@media (prefers-color-scheme: dark) { .beta-tag { color: #f0c36d; background: rgba(232, 168, 56, 0.16); } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .beta-tag { color: #f0c36d; background: rgba(232, 168, 56, 0.16); } }
 .beta-note { margin: 0 0 12px; }
 
 /* Collapsible sidebar */

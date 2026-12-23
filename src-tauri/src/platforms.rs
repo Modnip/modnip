@@ -205,14 +205,31 @@ async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
         .send()
         .await
         .map_err(err)?;
-    if resp.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err("CurseForge didn't accept the API key. Check it in Settings.".into());
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(curseforge_refusal(status.as_u16(), &body));
     }
-    resp.error_for_status().map_err(err)?.json().await.map_err(err)
+    resp.json().await.map_err(err)
 }
 
+/// Turns a failed CurseForge reply into a message that says why.
+fn curseforge_refusal(code: u16, body: &str) -> String {
+    let detail: String = body.trim().chars().filter(|c| !c.is_control()).take(160).collect();
+    let why = match code {
+        401 | 403 => "CurseForge refused the API key",
+        404 => "CurseForge couldn't find what Modnip asked for",
+        429 => "CurseForge is limiting requests right now; try again in a minute",
+        500..=599 => "CurseForge's server had a problem; try again later",
+        _ => "CurseForge returned an error",
+    };
+    if detail.is_empty() || detail.starts_with('<') { format!("{why} (HTTP {code}).") } else { format!("{why} (HTTP {code}): {detail}") }
+}
+
+/// Checks a key with CurseForge's simplest call: the list of games the key can use.
 pub async fn curseforge_validate(key: &str) -> Result<(), String> {
-    curseforge_get("/v1/games/1", key).await.map(|_| ())
+    if key.is_empty() { return Err("Paste a CurseForge API key first.".into()); }
+    curseforge_get("/v1/games?index=0&pageSize=1", key).await.map(|_| ())
 }
 
 async fn curseforge_search(game_id: u32, version_type: u32, query: &str, key: &str) -> Result<Vec<SearchResult>, String> {
@@ -529,6 +546,14 @@ pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explains_curseforge_refusals() {
+        assert_eq!(curseforge_refusal(403, ""), "CurseForge refused the API key (HTTP 403).");
+        assert_eq!(curseforge_refusal(403, "<html>nope</html>"), "CurseForge refused the API key (HTTP 403).");
+        assert_eq!(curseforge_refusal(429, "Too many"), "CurseForge is limiting requests right now; try again in a minute (HTTP 429): Too many");
+        assert!(curseforge_refusal(500, &"x".repeat(500)).len() < 260, "long replies are cut");
+    }
 
     #[test]
     fn encodes_search_text() {

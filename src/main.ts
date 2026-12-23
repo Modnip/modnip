@@ -298,7 +298,42 @@ function renderSidebar() {
       }),
     );
     ul.previousElementSibling?.toggleAttribute("hidden", list.length === 0);
+    ul.toggleAttribute("hidden", list.length === 0 || folded.has(id));
   }
+}
+
+// Sidebar groups (Favorites, Installed, Not installed) can be folded; remembered on this PC.
+const folded = new Set<string>(JSON.parse(localStorage.getItem("foldedGroups") ?? "[]"));
+for (const head of document.querySelectorAll<HTMLButtonElement>("button.nav-label[data-group]")) {
+  const id = head.dataset.group!;
+  head.setAttribute("aria-expanded", folded.has(id) ? "false" : "true");
+  head.addEventListener("click", () => {
+    if (folded.has(id)) folded.delete(id); else folded.add(id);
+    localStorage.setItem("foldedGroups", JSON.stringify([...folded]));
+    head.setAttribute("aria-expanded", folded.has(id) ? "false" : "true");
+    renderSidebar();
+  });
+}
+
+// Appearance: System follows Windows; Light or Dark overrides it, title bar included.
+type Appearance = "system" | "light" | "dark";
+let appearance: Appearance = (["light", "dark"].includes(localStorage.getItem("appearance") ?? "") ? localStorage.getItem("appearance") : "system") as Appearance;
+function applyAppearance() {
+  if (appearance === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.dataset.theme = appearance;
+  getCurrentWindow().setTheme(appearance === "system" ? null : appearance).catch(() => {});
+}
+applyAppearance();
+function appearancePicker(): HTMLElement {
+  const box = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Appearance" });
+  const draw = () => box.replaceChildren(...([["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const).map(([id, label]) =>
+    el("button", {
+      type: "button", role: "radio", "aria-checked": appearance === id ? "true" : "false",
+      class: appearance === id ? "active" : "",
+      onClick: () => { appearance = id; localStorage.setItem("appearance", id); applyAppearance(); draw(); },
+    }, label)));
+  draw();
+  return box;
 }
 
 // Main pane
@@ -484,6 +519,14 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     all.addEventListener("change", () => { selected = all.checked ? new Set(d.mods.map((m) => m.name)) : new Set(); renderMain(); });
     const head = el("li", { class: "mod-row mod-head" },
       el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
+      el("div", { class: "toolbar-spacer" }),
+      !selected.size && game.found ? (() => {
+        const anyOn = d.mods.some((m) => m.enabled);
+        return button(anyOn ? "Turn all off" : "Turn all on", null, async () => {
+          const r = await call<Changed>("set_all_mods_enabled", { key: game.key, enabled: !anyOn });
+          if (r) { applyChange(r); toast(anyOn ? `All ${game.name} mods off` : `All ${game.name} mods on`); }
+        }, "button small");
+      })() : null,
       selected.size ? button(`Delete ${selected.size === 1 ? "mod" : `${selected.size} mods`}`, ICONS.trash, () => removeSelected(game), "button small danger") : null,
     );
     parts.push(el("ul", { class: "card mod-list" }, head,
@@ -924,6 +967,9 @@ async function openSettings() {
   }));
   const panes: Record<string, [string, HTMLElement]> = {
     games: ["Games", el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Appearance"),
+    el("p", { class: "muted small" }, "System follows your Windows light or dark setting."),
+    appearancePicker(),
     el("h3", { class: "section-title" }, "Games in the sidebar"),
     el("p", { class: "muted small" }, "Untick games you don't play to hide them. Their mods and settings are kept."),
     gameToggles,
@@ -1043,13 +1089,20 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
   const info = KEY_INFO[k.id];
   const input = el("input", { class: "text-input", type: "password", placeholder: "Paste your API key", "aria-label": `${info.title} API key`, autocomplete: "off" });
   const status = el("span", { class: "key-status" }, k.hint ? `Saved ${k.hint}` : "Not set");
+  const problem = el("p", { class: "key-error", role: "alert" }, "");
   const save = button("Save", null, async () => {
     if (!input.value.trim()) return;
-    save.disabled = true; status.textContent = "Checking…";
-    const r = await call<KeyStatus[]>("set_api_key", { id: k.id, value: input.value });
-    save.disabled = false;
-    if (r) { rerender(r); toast(`${info.title} key saved`); } else status.textContent = k.hint ? `Saved ${k.hint}` : "Not set";
+    save.disabled = true; status.textContent = "Checking…"; problem.textContent = "";
+    try {
+      const r = await invoke<KeyStatus[]>("set_api_key", { id: k.id, value: input.value });
+      rerender(r); toast(`${info.title} key saved`);
+    } catch (e) {
+      // Shown right here in Settings, so it isn't hidden behind the window.
+      problem.textContent = String(e);
+      status.textContent = k.hint ? `Saved ${k.hint}` : "Not set";
+    } finally { save.disabled = false; }
   }, "button small primary");
+  input.addEventListener("input", () => { problem.textContent = ""; });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") save.click(); });
   return el("div", { class: "key-card" },
     el("div", { class: "key-head" },
@@ -1067,6 +1120,7 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
         const r = await call<KeyStatus[]>("delete_api_key", { id: k.id });
         if (r) rerender(r);
       }, "icon-button subtle") : null),
+    problem,
   );
 }
 

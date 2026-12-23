@@ -306,6 +306,19 @@ pub fn set_enabled(state: &mut State, key: &str, name: &str, enabled: bool) {
     }
 }
 
+/// Turns every installed mod of a game on or off. Returns how many changed.
+pub fn set_all_enabled(state: &mut State, key: &str, enabled: bool) -> usize {
+    let names: Vec<String> = list_mods(state, key).into_iter().map(|m| m.name).collect();
+    let before = state.game(key).enabled.len();
+    if enabled {
+        for n in &names { set_enabled(state, key, n, true); }
+        state.game(key).enabled.len() - before
+    } else {
+        state.game(key).enabled.retain(|n| !names.contains(n));
+        before - state.game(key).enabled.len()
+    }
+}
+
 /// Link names one mod produces: the mod itself, or for WoW each folder inside it.
 fn link_names_for(key: &str, name: &str, dir: &Path) -> Vec<String> {
     let children = games::by_key(key).is_some_and(|g| g.link_children);
@@ -596,6 +609,14 @@ mod tests {
         apply(&mut state, &status).unwrap();
         assert!(!game_dir.join("Mods/LookupAnything").exists());
         assert!(state.central_dir("stardew").join("LookupAnything/manifest.json").exists());
+
+        assert_eq!(set_all_enabled(&mut state, "stardew", true), 1);
+        assert_eq!(set_all_enabled(&mut state, "stardew", true), 0, "already on");
+        apply(&mut state, &status).unwrap();
+        assert!(game_dir.join("Mods/LookupAnything/manifest.json").exists());
+        assert_eq!(set_all_enabled(&mut state, "stardew", false), 1);
+        apply(&mut state, &status).unwrap();
+        assert!(!game_dir.join("Mods/LookupAnything").exists(), "all off unlinks it");
 
         set_enabled(&mut state, "stardew", &name, true);
         apply(&mut state, &status).unwrap();

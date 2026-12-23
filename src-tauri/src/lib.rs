@@ -94,6 +94,14 @@ fn set_mod_enabled(key: String, name: String, enabled: bool, app: TauriState<App
     finish(&app, &mut data, &key, Vec::new())
 }
 
+/// Turn all of a game's mods on or off at once.
+#[tauri::command]
+fn set_all_mods_enabled(key: String, enabled: bool, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::set_all_enabled(&mut data, &key, enabled);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 #[tauri::command]
 fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<String> {
     game_or_err(&key)?;
@@ -706,6 +714,7 @@ pub fn run() {
             get_games,
             get_detail,
             set_mod_enabled,
+            set_all_mods_enabled,
             add_mod,
             remove_mod,
             remove_mods,
