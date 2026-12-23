@@ -17,6 +17,7 @@ type Game = {
   installDir: string | null;
   targetDir: string | null;
   targetChosen: boolean;
+  targetWritable: boolean;
   modSite: string;
   needsManualInstall: boolean;
   loader: Loader | null;
@@ -108,6 +109,8 @@ function icon(path: string): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 20 20");
   svg.setAttribute("aria-hidden", "true");
+  // Closed shapes (like Play's triangle) are drawn filled on primary buttons; line icons stay lines.
+  if (/z\s*$/i.test(path)) svg.classList.add("solid");
   for (const d of path.split("|")) {
     const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
     p.setAttribute("d", d);
@@ -461,6 +464,19 @@ function loaderDialog(game: Game, loader: Loader) {
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
 
+/** One admin prompt so this account can change a game's mods folder under Program Files. */
+function allowWritingButton(game: Game): HTMLElement {
+  const b = button("Allow Modnip to write here", ICONS.folder, async () => {
+    b.setAttribute("disabled", "");
+    toast("Windows will ask for permission. Choose Yes to continue.");
+    const r = await call<Changed>("allow_writing", { key: game.key });
+    b.removeAttribute("disabled");
+    if (r) { applyChange(r); await refresh(true); toast("Modnip can now add mods to this folder"); }
+  }, "button small primary");
+  b.title = "Gives your Windows account permission to change this folder. Windows asks for admin rights once.";
+  return b;
+}
+
 type HaloStep = { id: string; title: string; ok: boolean; optional: boolean; detail: string };
 
 /** "Get Halo ready for VR": each thing HaloCEVR needs, with a way to fix it. */
@@ -477,6 +493,7 @@ function haloSetupCard(game: Game): HTMLElement {
       switch (s.id) {
         case "game": return button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button small");
         case "patch": return page("Get the 1.0.10 patch", "https://archive.org/details/halopc-patch-1.0.10");
+        case "folder": return allowWritingButton(game);
         case "steamvr": return page("SteamVR on Steam", "https://store.steampowered.com/app/250820/");
         case "cevr": return game.loader ? button("Install HaloCEVR", null, () => loaderDialog(game, game.loader!), "button small primary") : "";
         case "chimera": {
@@ -653,9 +670,13 @@ async function importDialog(game: Game) {
   } else {
     const l = list(scan.gameFolder);
     gameBox.append(
-      el("p", { class: "muted small" }, "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
+      el("p", { class: "muted small" }, game.key === "freelancer"
+        ? "Mods in Freelancer Mod Manager's mods folder. Modnip moves them into its own folder and links them back under the same names, so FLMM still sees them and remembers which are active. The originals are kept in a backup folder, not deleted."
+        : "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
       l.rows,
-      el("div", { class: "row-buttons" }, button("Import from the game's folder", ICONS.download, () => run("game", scan.gameDir!, l.chosen()), "button small primary")),
+      game.targetWritable
+        ? el("div", { class: "row-buttons" }, button("Import from the game's folder", ICONS.download, () => run("game", scan.gameDir!, l.chosen()), "button small primary"))
+        : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
   }
   close = modal(`Import mods into ${game.name}`, [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
@@ -774,6 +795,9 @@ function tabButton(id: typeof tab, label: string) {
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
+  if (game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce") parts.push(el("div", { class: "note warn-note access-note" },
+    el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
+    el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
@@ -787,7 +811,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       el("p", { class: "empty-body" }, game.sources.length
         ? "Find some in Browse mods, drag a zip here, or use Add zip."
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
-      canImport(game) ? el("div", { class: "row-buttons center" }, button("Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
+      canImport(game) ? el("div", { class: "row-buttons center" }, button(game.key === "freelancer" ? "Import your Freelancer Mod Manager mods" : "Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
     ));
   } else {
     for (const name of [...selected]) if (!d.mods.some((m) => m.name === name)) selected.delete(name);
@@ -1396,6 +1420,7 @@ async function openSettings() {
         el("div", {},
           el("strong", {}, "Modnip"),
           el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${appVersion.includes("nightly") ? "Nightly" : "Stable"} channel`),
+          el("p", { class: "muted small about-made" }, "Vibe coded in Minnesota with ♥"),
           el("p", { class: "muted small" }, "Free and open source under the GPL-3.0 license. Every feature is free."),
         ),
       ),
@@ -1922,6 +1947,31 @@ function setCollapsed(collapsed: boolean) {
   localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "");
 }
 setCollapsed(localStorage.getItem("sidebarCollapsed") === "1");
+
+/** Drag the sidebar's edge to make the game list wider or narrower; remembered. */
+(() => {
+  const app = document.querySelector(".app") as HTMLElement;
+  const setWidth = (w: number) => {
+    const width = Math.round(Math.min(440, Math.max(200, w)));
+    app.style.setProperty("--sidebar-width", `${width}px`);
+    return width;
+  };
+  const saved = Number(localStorage.getItem("sidebarWidth"));
+  if (saved) setWidth(saved);
+  const handle = el("div", { class: "sidebar-resize", role: "separator", "aria-orientation": "vertical", title: "Drag to resize. Double-click to reset." });
+  handle.addEventListener("pointerdown", (e) => {
+    if (app.classList.contains("collapsed")) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    app.classList.add("resizing");
+    const move = (ev: PointerEvent) => localStorage.setItem("sidebarWidth", String(setWidth(ev.clientX)));
+    const up = () => { app.classList.remove("resizing"); handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+  handle.addEventListener("dblclick", () => { app.style.removeProperty("--sidebar-width"); localStorage.removeItem("sidebarWidth"); });
+  document.querySelector(".sidebar")!.append(handle);
+})();
 // Quiet links at the bottom of the sidebar: report a problem, and Ko-fi.
 document.querySelector(".sidebar-footer")!.append(el("div", { class: "footer-links" },
   el("button", { class: "footer-link", type: "button", title: "Report a problem", onClick: () => reportDialog() }, icon(ICONS.flag), el("span", { class: "label" }, "Report a problem")),

@@ -197,6 +197,32 @@ pub async fn nexus_nxm(link: &crate::nxm::Link, api_key: &str) -> Result<NxmDown
 
 // CurseForge
 
+/// Stands for CurseForge's WoW Forever flavor, whose id is looked up by name.
+pub const CF_FOREVER: u32 = 0;
+
+/// CurseForge's id for a game flavor. Fixed ids pass through; CF_FOREVER is found in
+/// CurseForge's list of WoW flavors by name, so it keeps working if they renumber.
+pub async fn curseforge_flavor(game_id: u32, version_type: u32, key: &str) -> Result<u32, String> {
+    if version_type != CF_FOREVER {
+        return Ok(version_type);
+    }
+    static FOUND: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    if let Some(id) = FOUND.get() {
+        return Ok(*id);
+    }
+    let v = curseforge_get(&format!("/v1/games/{game_id}/version-types"), key).await?;
+    let id = v["data"]
+        .as_array()
+        .and_then(|types| types.iter().find(|t| {
+            let text = format!("{} {}", t["name"].as_str().unwrap_or(""), t["slug"].as_str().unwrap_or("")).to_lowercase();
+            text.contains("forever")
+        }))
+        .and_then(|t| t["id"].as_u64())
+        .ok_or("CurseForge doesn't list a WoW Forever flavor yet.")? as u32;
+    let _ = FOUND.set(id);
+    Ok(id)
+}
+
 pub(crate) async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
     let resp = client()
         .get(format!("https://api.curseforge.com{path}"))
@@ -519,6 +545,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         Source::Nexus(domain) => nexus_search(domain, query, keys.nexus.is_some() && keys.nexus_premium).await,
         Source::CurseForge { game_id, version_type } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
+            let version_type = curseforge_flavor(game_id, version_type, key).await?;
             curseforge_search(game_id, version_type, query, key).await
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,

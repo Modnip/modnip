@@ -121,8 +121,11 @@ pub async fn check_game(
         let r = match *source {
             Source::Nexus(domain) => nexus(game, domain, &mine, origins, mod_names, keys).await,
             Source::Thunderstore(community) => thunderstore(game, community, &mine, origins, mod_names).await,
-            Source::CurseForge { version_type, .. } => match keys.curseforge.as_deref() {
-                Some(key) => curseforge(game, version_type, key, &mine, origins, mod_names).await,
+            Source::CurseForge { game_id, version_type } => match keys.curseforge.as_deref() {
+                Some(key) => match crate::platforms::curseforge_flavor(game_id, version_type, key).await {
+                    Ok(version_type) => curseforge(game, version_type, key, &mine, origins, mod_names).await,
+                    Err(e) => Err(e),
+                },
                 None => Err("Add a CurseForge API key in Settings to check CurseForge addons for updates.".into()),
             },
         };

@@ -67,10 +67,13 @@ pub fn checklist(dir: &Path, cevr: Option<&str>, steamvr: bool) -> Vec<Step> {
     }));
 
     let outside = !in_program_files(dir);
-    steps.push(step("folder", "Not in Program Files", outside, false, if outside {
+    let writable = crate::access::writable(dir);
+    steps.push(step("folder", "Game folder can be written to", writable, false, if outside {
         "Halo is installed outside Program Files, so HaloCEVR can save its settings."
+    } else if writable {
+        "Halo is in Program Files, but your account is allowed to change its folder, so HaloCEVR can save its settings."
     } else {
-        "Windows doesn't let HaloCEVR save its settings or log in Program Files. Uninstall Halo and install it again into a folder like C:\\Games\\Halo, then install the 1.0.10 patch."
+        "Halo is in Program Files, where Windows stops Modnip installing HaloCEVR and stops HaloCEVR saving its settings. Allow writing here once (Windows asks for admin), or reinstall Halo in a folder like C:\\Games\\Halo."
     }));
 
     steps.push(step("steamvr", "SteamVR installed", steamvr, false, if steamvr {

@@ -49,6 +49,7 @@ Any game's mods folder can be changed in that game's settings.
 - **Halo: Combat Evolved** shows a "Get Halo ready for VR" checklist: Halo PC found (not Custom Edition), the 1.0.10 patch, not installed in Program Files, SteamVR, HaloCEVR, and optionally Chimera. Each step that isn't done has a button to fix it. Modnip can install HaloCEVR and Chimera for you, and sets Chimera up the way HaloCEVR needs (font override off, recommended settings in `chimera_preferences.txt`). Modnip doesn't supply the game itself: it has to be the original 2003 PC edition.
 - **Freelancer** mods are merged into the game by Freelancer Mod Manager, so Modnip keeps the mods and links the ones you turn on into FLMM's mods folder; you then activate them in FLMM. Browse mods searches Nexus, and the Mod site menu also opens The Starport and ModDB.
 - The folder a game loads mods from can be changed in its settings (and changed back to the one Modnip finds).
+- Games in Program Files (older disc games like Halo and Freelancer, and Freelancer Mod Manager) can't normally be written to. **Allow Modnip to write here** on the game's page asks Windows once (an admin prompt) to let your account change that folder, so Modnip can link mods and install loaders there.
 - **Add a game** (bottom of the sidebar) for games Modnip doesn't know: its folder, the folder it loads mods from, and optionally its .exe for Play. Games added this way can be removed in their settings; their mods are turned off and kept.
 - Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong and Valheim, Unity Mod Manager for Railroader, with its version when found and a link to get it when it's missing. When a newer loader is out, the pill shows **Update** (BepInEx updates in place; SMAPI and Unity Mod Manager open their download page).
 - BepInEx can be installed for you: Modnip downloads the right pack from Thunderstore and puts it next to the game's .exe, keeping any BepInEx settings you already have. It warns first that these files stay in the game's folder after Modnip is uninstalled. Or follow the step-by-step instructions to install it yourself.
@@ -56,7 +57,7 @@ Any game's mods folder can be changed in that game's settings.
 - **Mod site** opens the game's page on its mod site, with a menu to pick the site when a game has more than one.
 - Each game's page shows its store (Steam or Battle.net), linking to its store page.
 - Backup folder: copies mods, presets and custom artwork to a folder you choose (a network share or a OneDrive, Dropbox or Google Drive folder), and brings in what other PCs added. See below.
-- Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons.
+- Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons, or made wider or narrower by dragging its edge (double-click the edge to reset).
 - Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group. Click a group's heading (Favorites, Installed, Not installed) to fold it; the app remembers which are folded.
 - Settings, top to bottom: **Games** (Appearance: System, Light or Dark; Theme: Modnip or Lilac; and which games show in the sidebar), **Mod sites** (API keys, each listing the games it's for; a key a site refuses shows the site's reason under it), **Folders** (the global mods folder and the backup folder) and **About** (version and update channel, Check for updates, Report a problem, Ko-fi, the welcome screen again).
 - Updates itself: new versions download in the background, a small **Update ready · Restart** button appears in the sidebar, and the update installs when you click it or close the app. Updates are signed, and the app only installs ones signed with Modnip's key.
@@ -73,7 +74,7 @@ Modnip is free and open source (GPL-3.0), and every feature is free. If it saves
 | Site | Games | Key | Installs in the app |
 |---|---|---|---|
 | Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Valheim, Railroader, Farming Simulator 22, Flight Simulator 2020 and 2024 | Optional for searching; needed to install | Any account through the Mod Manager Download button; from Browse mods with Premium only (Nexus's rule) |
-| CurseForge | World of Warcraft | Required (free, from console.curseforge.com) | When the author allows it |
+| CurseForge | World of Warcraft, WoW Forever (CurseForge's Forever flavor) | Required (free, from console.curseforge.com) | When the author allows it |
 | Thunderstore | Silksong, Valheim | None | Yes |
 
 World of Warcraft Forever has no mod site yet; add its addons by zip or folder.
@@ -144,6 +145,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
 | `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
+| `src-tauri/src/access.rs` | Program Files folders: checking whether Modnip can write there, and asking Windows for permission |
 | `src-tauri/src/halo.rs` | Halo's VR checklist, and installing and setting up Chimera |
 | `src-tauri/src/import.rs` | Import: reads Vortex's staging folder and mods already in a game's folder |
 | `src-tauri/src/nxm.rs` | Nexus `nxm://` download links: reading them, and taking over or giving back the link handler |
@@ -177,6 +179,9 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 ## Roadmap
 
 Soon:
+- Start with Windows, minimize to the system tray, and a choice of what closing the window does (quit, or keep running in the tray so update checks and sync carry on). Uses Tauri's autostart and tray plugins.
+- Halo: check that SteamVR is running before playing.
+- Freelancer without FLMM, in stages: (1) a clean copy of every game file a mod changes, restored when it's turned off, so file-only mods work without FLMM, plus separate copies of Freelancer for big total conversions (Discovery, Crossfire, HD Edition), each its own sidebar entry; (2) FLMM script.xml .ini edits (append and section append), applied in mod order and undone cleanly, including a mod's options; (3) the in-game text (infocard) DLLs FLMM generates. Tested against real FLMM mods.
 - Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
 - Game definitions in the same catalogue, so new games arrive without an app update.
 - Catalogue lists for sites without an API, starting with Freelancer (The Starport and ModDB): each mod's name, author, description, version and page link. A catalogue tab lists and searches them; **Get** opens the mod's page so it's downloaded the normal way, and the sites and authors keep their visits and credit. Mod files aren't copied to GitHub. Mods whose authors host them on GitHub, or allow it, get direct downloads.
@@ -194,6 +199,7 @@ Soon:
 - Share a mod list with a friend: export a preset with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
 
 Later:
+- Mod ratings that other Modnip users can see. Needs sign-in and somewhere shared to store them; a start could use reactions on the GitHub catalogue's entries.
 - Game servers: match a server's mods (for example Valheim or Minecraft) so friends joining get the same mods and versions.
 - Mac and Linux, including the Steam Deck (symlinks instead of junctions, Proton game paths).
 - Minecraft Java and Bedrock with Modrinth, CurseForge modpacks, and other launchers (Epic, GOG, Xbox app, Prism).
@@ -216,6 +222,7 @@ Later:
   Later nightly: mod details, dependencies with one-click installs, mod update checks with an Update button and sidebar counts, loader update checks (SMAPI, BepInEx, Unity Mod Manager), Check for updates and the update channel in About, Report a problem and Support moved to the bottom of the sidebar so they no longer cover the mod list, and help finding the right CurseForge API key.
   Later nightly: Lilac theme (light and dark) in Settings → Games; Import from Vortex and from mods already in a game's folder (the CurseForge app's WoW addons, for example); Add a game for games not on the list, with Play and Remove; Halo: Combat Evolved (2003 PC) with HaloCEVR installed from GitHub (beta).
   Later nightly: Halo's "Get Halo ready for VR" checklist, with Chimera installed and set up for VR; Freelancer (beta), linking mods into Freelancer Mod Manager's mods folder, with Nexus search and The Starport and ModDB in the Mod site menu; the folder a game loads mods from can be changed in its settings.
+  Later nightly: WoW Forever addons from CurseForge (Browse mods and update checks); drag the sidebar's edge to resize it; Allow Modnip to write here for games and FLMM in Program Files; FLMM found through its registry entry; clearer errors when Windows blocks a write; spacing fix under Halo's checklist.
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".

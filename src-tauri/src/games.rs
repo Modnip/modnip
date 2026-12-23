@@ -93,7 +93,7 @@ pub const GAMES: &[Game] = &[
         needs_manual_install: true,
         loader: None,
         link_children: true,
-        sources: &[],
+        sources: &[Source::CurseForge { game_id: 1, version_type: crate::platforms::CF_FOREVER }],
         battlenet: Some("wowf"),
         exe: None,
         finder: None,
@@ -334,7 +334,19 @@ pub fn find_freelancer() -> Option<PathBuf> {
 
 /// Freelancer Mod Manager's mods folder, where it looks for mods to activate.
 pub fn find_flmm_mods(freelancer: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![freelancer.join("FLMM"), freelancer.join("Freelancer Mod Manager")];
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for path in [r"SOFTWARE\WOW6432Node\Freelancer Mod Manager", r"SOFTWARE\Freelancer Mod Manager"] {
+            if let Ok(dir) = hklm.open_subkey(path).and_then(|k| k.get_value::<String, _>("Install_Dir")) {
+                candidates.push(PathBuf::from(dir.trim().trim_matches('"')));
+            }
+        }
+    }
+    candidates.extend([freelancer.join("FLMM"), freelancer.join("Freelancer Mod Manager")]);
     if let Some(parent) = freelancer.parent() {
         candidates.push(parent.join("Freelancer Mod Manager"));
     }
@@ -520,7 +532,7 @@ mod tests {
         assert_eq!(names, ["Thunderstore", "Nexus Mods"]);
         let stardew = mod_sites(by_key("stardew").unwrap());
         assert_eq!(stardew.len(), 1, "main site and Nexus are the same page");
-        assert!(mod_sites(by_key("wow-forever").unwrap()).is_empty());
+        assert_eq!(mod_sites(by_key("wow-forever").unwrap()).len(), 1);
         let freelancer: Vec<_> = mod_sites(by_key("freelancer").unwrap()).into_iter().map(|(n, _)| n).collect();
         assert_eq!(freelancer, ["The Starport", "Nexus Mods", "ModDB"]);
         // Without Freelancer Mod Manager there's nowhere to link mods to.
@@ -531,6 +543,8 @@ mod tests {
             assert!(target_for(by_key("freelancer").unwrap(), &fl).is_none());
         }
         std::fs::create_dir_all(tmp.path().join("Freelancer Mod Manager")).unwrap();
-        assert_eq!(target_for(by_key("freelancer").unwrap(), &fl), Some(tmp.path().join("Freelancer Mod Manager").join("mods")));
+        // A registered FLMM install wins; otherwise the folder next to Freelancer is used.
+        let found = target_for(by_key("freelancer").unwrap(), &fl).unwrap();
+        assert!(found.ends_with(r"Freelancer Mod Manager\mods"), "{found:?}");
     }
 }

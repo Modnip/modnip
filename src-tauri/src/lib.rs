@@ -1,5 +1,6 @@
 mod battlenet;
 mod fileinfo;
+mod access;
 mod games;
 mod halo;
 mod icons;
@@ -299,6 +300,7 @@ async fn install_chimera(key: String, app: TauriState<'_, AppState>) -> CmdResul
     let (tag, url) = loaders::github_latest_asset(halo::CHIMERA_REPO, |n| n.ends_with(".7z") && !n.contains("windowsxp")).await?;
     let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
     let work = state::app_dir().join("downloads").join(format!("chimera-{}", std::process::id()));
+    let shown = dir.clone();
     let count = tauri::async_runtime::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(work.join("files"))?;
@@ -310,8 +312,19 @@ async fn install_chimera(key: String, app: TauriState<'_, AppState>) -> CmdResul
     })
     .await
     .map_err(err)?
-    .map_err(err)?;
+    .map_err(|e| access::explain(e, &shown))?;
     Ok(format!("Chimera {tag} installed ({count} files)"))
+}
+
+/// Ask Windows (one admin prompt) to let this account change the game's mods folder, when it's
+/// in Program Files. Mods that are on get linked in afterwards.
+#[tauri::command]
+async fn allow_writing(key: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let dir = std::path::PathBuf::from(status.target_dir.ok_or("The game's mods folder wasn't found.")?);
+    tauri::async_runtime::spawn_blocking(move || access::allow_writing(&dir)).await.map_err(err)??;
+    let mut data = app.data.lock().unwrap();
+    finish(&app, &mut data, &key, Vec::new())
 }
 
 /// Choose the folder a game loads mods from (None goes back to the one Modnip finds).
@@ -356,7 +369,7 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
         })
         .await
         .map_err(err)?
-        .map_err(err)?;
+        .map_err(|e| access::explain(e, &target))?;
         let mut data = app.data.lock().unwrap();
         let size = std::fs::metadata(target.join(loader.version_file)).map(|m| m.len()).unwrap_or_default();
         let saved = data.game(&key);
@@ -1131,6 +1144,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_games,
             halo_setup,
+            allow_writing,
             install_chimera,
             set_mods_target,
             add_custom_game,

@@ -36,6 +36,8 @@ pub struct GameStatus {
     pub target_dir: Option<String>,
     /// The mods folder above was chosen by hand.
     pub target_chosen: bool,
+    /// Modnip can create links in the mods folder (false for Program Files without permission).
+    pub target_writable: bool,
     pub mod_site: String,
     pub needs_manual_install: bool,
     pub loader: Option<LoaderStatus>,
@@ -109,6 +111,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
     let chosen = state.game_ref(game.key).map(|g| g.mods_target.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from);
     let target_chosen = chosen.is_some();
     let target_dir = install_dir.as_deref().and_then(|dir| chosen.or_else(|| games::target_for(game, dir)));
+    let target_writable = target_dir.as_deref().is_none_or(crate::access::writable);
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
             let version = dir.join(loader.file).exists().then(|| {
@@ -135,6 +138,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         install_dir: install_dir.map(|p| p.to_string_lossy().to_string()),
         target_dir: target_dir.map(|p| p.to_string_lossy().to_string()),
         target_chosen,
+        target_writable,
         mod_site: game.mod_site.into(),
         needs_manual_install: game.needs_manual_install,
         loader,
