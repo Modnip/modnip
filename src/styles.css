@@ -1236,3 +1236,35 @@ body:has(.overlay) .kofi-link { display: none; }
 .profile-avatar { width: 48px; height: 48px; font-size: 18px; }
 .coming-soon { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); border: 1px dashed var(--border-strong); }
 @media (max-width: 860px) { .lv { grid-template-columns: 1fr; } }
+
+/* The loadout in use, above its mods. */
+.loadout-panel { display: flex; align-items: flex-start; gap: 14px; padding: 14px 16px; margin: 0 0 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.loadout-panel-img { width: 48px; height: 48px; border-radius: 10px; flex: none; }
+.loadout-panel-text { flex: 1; min-width: 0; }
+.loadout-panel-title { font-weight: 700; font-size: 16px; }
+.loadout-panel-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.loadout-panel-about { margin: 6px 0 0; color: var(--text); font-size: 13.5px; line-height: 1.45; }
+.loadout-panel-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.lv-avatar.small { width: 18px; height: 18px; }
+.pixel { image-rendering: pixelated; }
+.link-button { border: 0; background: none; padding: 0; margin-top: 6px; color: var(--accent); font: inherit; cursor: pointer; }
+.link-button:hover { text-decoration: underline; }
+/* Mod rows with their site's picture and summary. */
+.mod-row.rich { min-height: 60px; padding-top: 8px; padding-bottom: 8px; }
+.mod-img { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; flex: none; background: var(--hover); }
+.mod-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.mod-main .mod-name { flex: none; }
+.mod-summary { margin: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Profile: the picture is a button. */
+.avatar-button { position: relative; border: 0; padding: 0; background: none; border-radius: 50%; cursor: pointer; }
+.avatar-button:hover .avatar-edit, .avatar-button:focus-visible .avatar-edit { opacity: 1; }
+.avatar-edit { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, 0.45); color: #fff; opacity: 0; transition: opacity .15s; }
+.avatar-edit svg { width: 18px; height: 18px; }
+.avatar-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.avatar-choice { width: 48px; height: 48px; padding: 0; border: 2px solid transparent; border-radius: 50%; overflow: hidden; background: none; cursor: pointer; }
+.avatar-choice:hover, .avatar-choice:focus-visible { border-color: var(--accent); }
+.avatar-choice img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.avatar-sets { display: flex; flex-direction: column; gap: 10px; }
+.avatar-set { display: flex; align-items: center; gap: 12px; }
+.avatar-set-name { width: 56px; flex: none; }
+.avatar-set .avatar-choice { width: 40px; height: 40px; }

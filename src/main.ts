@@ -38,7 +38,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -309,6 +309,51 @@ function promptDialog(title: string, label: string, initial: string, confirm: st
     ]);
     input.select();
   });
+}
+
+/** A few lines of text, like a loadout's description. */
+function textDialog(title: string, hint: string, initial: string, confirm: string, max = 300): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = el("textarea", { class: "input report-text", rows: "4", maxlength: String(max), "aria-label": title }) as HTMLTextAreaElement;
+    input.value = initial;
+    const count = el("p", { class: "muted small" }, "");
+    const update = () => { count.textContent = `${input.value.length} / ${max}`; };
+    input.addEventListener("input", update); update();
+    let done = false;
+    const finish = (v: string | null) => { if (!done) { done = true; close(); resolve(v); } };
+    const close = modal(title, [el("p", { class: "muted small" }, hint), input, count], [
+      button("Cancel", null, () => finish(null)),
+      button(confirm, null, () => finish(input.value.trim()), "button primary"),
+    ]);
+    input.focus();
+  });
+}
+
+/** The loadout in use, above its mods: description, who put it together, Share. */
+function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
+  const curator = p.creator || p.by || (p.shared ? "Modnip" : profile.name || "You");
+  const own = !p.creator && !p.shared;
+  const pic = own && profile.avatar ? el("img", { class: "lv-avatar small pixel", src: profile.avatar, alt: "" }) : null;
+  const editDescription = async () => {
+    const text = await textDialog(`Description of “${p.name}”`, "What it's for, in a sentence or two. It shows here and with the loadout when you share it.", p.description ?? "", "Save");
+    if (text === null) return;
+    const r = await call<Changed>("set_preset_description", { key: game.key, name: p.name, description: text });
+    if (r) { applyChange(r); toast(text ? "Description saved" : "Description removed"); }
+  };
+  return el("div", { class: "loadout-panel" },
+    thumb(game, "loadout-panel-img"),
+    el("div", { class: "loadout-panel-text" },
+      el("div", { class: "loadout-panel-title" }, p.name),
+      el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : "mod"), p.target ? ` · ${p.target}` : "",
+        " · Curated by ", pic, el("strong", {}, curator)),
+      p.description
+        ? el("p", { class: "loadout-panel-about" }, p.description)
+        : el("button", { class: "link-button small", type: "button", onClick: editDescription }, "Add a description"),
+    ),
+    el("div", { class: "loadout-panel-actions" },
+      p.description ? iconButton("Edit the description", ICONS.pencil, editDescription, "icon-button subtle") : null,
+      button("Share", ICONS.share, () => shareLoadoutDialog(game, p.name), "button small")),
+  );
 }
 
 // Artwork
@@ -1407,6 +1452,8 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const banner = syncBanner(game);
   if (banner) parts.push(banner);
   parts.push(presetBar(game, d));
+  const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
+  if (inUse) parts.push(loadoutPanel(game, inUse));
   if (d.mods.length === 0) {
     parts.push(el("div", { class: "card empty-list" },
       el("p", { class: "empty-title" }, "No mods yet"),
@@ -1477,14 +1524,19 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           }, icon(ICONS.download), `Update ${info.latestVersion}`)
           : null;
         const missing = info?.dependencies.filter((x) => x.required && !x.installed && !x.loader).length ?? 0;
-        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}` },
+        const pic = info?.image ? el("img", { class: "mod-img", src: info.image, alt: "", loading: "lazy" }) : null;
+        pic?.addEventListener("error", () => pic.remove());
+        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}${info?.summary ? " rich" : ""}` },
           box,
+          pic,
+          el("div", { class: "mod-main" },
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
             missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
             game.key === MINECRAFT ? kindTag(mod.origin?.kind, mod.origin?.world) : null,
             game.key === MINECRAFT ? sideTag(mod.origin?.side) : null,
             mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
+          info?.summary ? el("p", { class: "mod-summary", title: info.summary }, info.summary) : null),
           upd,
           ver,
           iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
@@ -1674,7 +1726,6 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
-    actions.push(iconButton(`View loadout ${active}`, ICONS.eye, () => viewLoadout(game, active), "icon-button subtle"));
     actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
@@ -1950,7 +2001,7 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string; description?: string; avatar?: string };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
@@ -2134,7 +2185,7 @@ function openDraft(game: Game, d: CreatorDraft, heading?: string) {
   creatorDialog(game, {
     title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? "",
     videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
-    minecraft: d.minecraft, heading,
+    minecraft: d.minecraft, heading, summary: d.description, avatar: d.avatar,
   }, Promise.resolve(d.mods));
 }
 
@@ -2182,7 +2233,7 @@ function watchDownloadsSetting(): HTMLElement {
 
 /** Share one of your loadouts: a link anyone with Modnip can open, or a file. */
 async function shareLoadoutDialog(game: Game, name: string) {
-  const info = await call<{ link: string; short: boolean; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name });
+  const info = await call<{ link: string; short: boolean; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name, icon: gameIcons[game.key] ?? null });
   if (!info) return;
   const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
   field.addEventListener("focus", () => field.select());
@@ -2468,7 +2519,8 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     const names = mods.map((m) => have(m)?.name).filter((n): n is string => !!n);
     delete status.dataset.busy;
     if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
-    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null, shared: !!info.shared });
+    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null, shared: !!info.shared,
+      description: info.summary ?? null, by: info.shared ? info.creator || null : null });
     if (r) {
       detail = r.detail;
       close();
@@ -2588,11 +2640,6 @@ function ago(iso: string): string {
   return rtf.format(-Math.round(days / 365), "year");
 }
 
-/** One of your loadouts, shown like a collection: its mods with what their sites say about them. */
-async function viewLoadout(game: Game, name: string) {
-  creatorDialog(game, { title: name, creator: "", creatorUrl: "", videoUrl: "", thumbnail: "", fromList: false, own: true },
-    invoke<CreatorDraft>("view_loadout", { key: game.key, name }).then((d) => d.mods));
-}
 
 /** The site's id for a mod without its version, so different versions of one mod match. */
 function baseId(source: string, id: string) {
@@ -2852,13 +2899,39 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
 };
 
 /** Settings → Profile: a display name and picture, shown as Curated by on your loadouts. */
+type AvatarList = { characters: { id: string; name: string }[]; avatars: { id: string; character: string; label: string }[] };
+
 function profilePane(): HTMLElement {
   const preview = el("div", {});
-  const drawPreview = () => {
-    const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar", src: profile.avatar, alt: "" })
-      : el("div", { class: "lv-avatar profile-avatar lv-initial" }, (profile.name || "You").slice(0, 1).toUpperCase());
-    preview.replaceChildren(el("div", { class: "lv-curator" }, pic, el("span", {}, profile.name || "You")));
+  const pickFile = async () => {
+    const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }] });
+    if (typeof path !== "string") return;
+    if (await call("set_avatar", { path }) === undefined) return;
+    profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
+    drawPreview(); toast("Picture set");
   };
+  const drawPreview = () => {
+    const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar pixel", src: profile.avatar, alt: "" })
+      : el("div", { class: "lv-avatar profile-avatar lv-initial" }, (profile.name || "You").slice(0, 1).toUpperCase());
+    preview.replaceChildren(el("div", { class: "lv-curator" },
+      el("button", { class: "avatar-button", type: "button", title: "Choose a picture", "aria-label": "Choose a picture", onClick: pickFile }, pic, el("span", { class: "avatar-edit" }, icon(ICONS.pencil))),
+      el("span", {}, profile.name || "You")));
+  };
+  // Modnip's own avatars, one row per character, in every theme's colours.
+  const builtIns = el("div", { class: "avatar-sets" });
+  fetch("/avatars/index.json").then((r) => r.json() as Promise<AvatarList>).then((list) => {
+    builtIns.replaceChildren(...list.characters.map((c) => el("div", { class: "avatar-set" },
+      el("span", { class: "muted small avatar-set-name" }, c.name),
+      el("div", { class: "avatar-grid" }, ...list.avatars.filter((a) => a.character === c.id).map((a) => el("button", {
+        class: "avatar-choice", type: "button", title: a.label, "aria-label": `Use ${a.label}`,
+        onClick: async () => {
+          const bytes = new Uint8Array(await (await fetch(`/avatars/${a.id}.png`)).arrayBuffer());
+          if (await call("set_avatar_png", { data: Array.from(bytes) }) === undefined) return;
+          profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
+          drawPreview(); toast(`Picture set: ${a.label}`);
+        },
+      }, el("img", { src: `/avatars/${a.id}.png`, alt: "" })))))));
+  }).catch(() => {});
   drawPreview();
   const nameInput = el("input", { class: "text-input", type: "text", maxlength: "40", value: profile.name, placeholder: "Your name", "aria-label": "Display name" }) as HTMLInputElement;
   const saveName = async () => {
@@ -2868,23 +2941,19 @@ function profilePane(): HTMLElement {
   };
   nameInput.addEventListener("change", saveName);
   nameInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") nameInput.blur(); });
-  const choose = button("Choose picture…", ICONS.folder, async () => {
-    const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }] });
-    if (typeof path !== "string") return;
-    if (await call("set_avatar", { path }) === undefined) return;
-    profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
-    drawPreview(); toast("Picture set");
-  }, "button small");
+  const choose = button("Choose picture…", ICONS.folder, pickFile, "button small");
   const remove = button("Remove picture", null, async () => {
     if (await call("set_avatar", { path: null }) === undefined) return;
     profile.avatar = null; drawPreview(); toast("Picture removed");
   }, "button small subtle");
   return el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Display name and picture"),
-    el("p", { class: "muted small" }, "Shown as Curated by on your loadouts. Your name is also sent with loadouts you share, so friends see who they're from. Your picture stays on this PC."),
+    el("p", { class: "muted small" }, "Shown as Curated by on your loadouts. Your name is also sent with loadouts you share, so friends see who they're from. Click the picture to choose your own (it stays on this PC), or pick a Parsnip below (it's tiny, so it's shared along with your name)."),
     preview,
     el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput),
     el("div", { class: "row-buttons" }, choose, remove),
+    el("h3", { class: "section-title" }, "Modnip avatars"),
+    builtIns,
     el("h3", { class: "section-title" }, "Account"),
     el("p", { class: "muted small" }, "Signing in will let your name and picture show on loadouts you share, and let you edit or delete your shared links."),
     el("div", { class: "row-buttons" },

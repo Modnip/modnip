@@ -29,6 +29,16 @@ pub struct Shared {
     /// Who shared it: the display name from Settings → Profile, when one is set.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub c: String,
+    /// The loadout's description.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub d: String,
+    /// The game's icon as Modnip shows it (a small PNG data URL). Only sent to modnip.app for
+    /// short links: a long link would get too long.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub i: String,
+    /// The sharer's avatar, when it's one of Modnip's tiny built-in ones (short links only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub a: String,
 }
 
 impl Shared {
@@ -52,7 +62,8 @@ impl Shared {
     }
 
     pub fn link(&self) -> String {
-        format!("{SHARE_PAGE}#{}", self.code())
+        let small = Shared { i: String::new(), a: String::new(), ..self.clone() };
+        format!("{SHARE_PAGE}#{}", small.code())
     }
 }
 
@@ -245,6 +256,9 @@ mod tests {
                 ["thunderstore".into(), "valheim".into(), "denikson-BepInExPack_Valheim".into(), "BepInEx".into()],
             ],
             c: String::new(),
+            d: String::new(),
+            i: String::new(),
+            a: String::new(),
         }
     }
 

@@ -823,11 +823,19 @@ fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResul
 
 /// Turn on exactly these mods and save them as a preset (used after installing a collection).
 #[tauri::command]
-fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, app: TauriState<AppState>) -> CmdResult<Changed> {
+#[allow(clippy::too_many_arguments)]
+fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, description: Option<String>, by: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
     data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
     service::save_preset(&mut data, &key, &name)?;
+    {
+        let trimmed = name.trim();
+        if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == trimmed) {
+            if let Some(d) = description.filter(|d| !d.trim().is_empty()) { p.description = clean_text(&d, 300); }
+            if let Some(b) = by.filter(|b| !b.trim().is_empty()) { p.by = clean_text(&b, 40); }
+        }
+    }
     if let Some(c) = creator.filter(|c| !c.trim().is_empty()) {
         let name = name.trim();
         if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == name) {
@@ -839,6 +847,21 @@ fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<
             p.shared = true;
         }
     }
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Text from people: no control characters, trimmed, and at most `max` characters.
+fn clean_text(text: &str, max: usize) -> String {
+    text.trim().chars().map(|c| if c == '\n' { ' ' } else { c }).filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// A loadout's description, shown with it and sent when it's shared.
+#[tauri::command]
+fn set_preset_description(key: String, name: String, description: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let p = data.game(&key).presets.iter_mut().find(|p| p.name == name).ok_or("That loadout wasn't found.")?;
+    p.description = clean_text(&description, 300);
+    p.updated = service::now();
     finish(&app, &mut data, &key, Vec::new())
 }
 
@@ -1253,6 +1276,12 @@ struct CreatorDraft {
     /// A shared loadout's sender, when they set a display name.
     #[serde(skip_serializing_if = "Option::is_none")]
     by: Option<String>,
+    /// A shared loadout's description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    /// A shared loadout's sender's avatar, when it's one of Modnip's built-in ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<String>,
 }
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
@@ -1392,7 +1421,7 @@ async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdRes
         .map(|id| creator::ModLink { url: format!("https://modrinth.com/mod/{id}"), site: "modrinth".into(), site_game: "minecraft".into(), id, label: String::new(), group: String::new(), note: String::new() })
         .collect();
     let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None, description: None, avatar: None })
 }
 
 /// A Minecraft mod to check versions for.
@@ -1642,7 +1671,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None })
+    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None, description: None, avatar: None })
 }
 
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
@@ -1653,8 +1682,10 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
     let links = shared.links();
     let found_links = links.len();
     let mods = resolve_links(app, key, links).await?;
-    let by = Some(shared.c.trim().chars().take(40).collect::<String>()).filter(|c| !c.is_empty());
-    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by })
+    let by = Some(clean_text(&shared.c, 40)).filter(|c| !c.is_empty());
+    let description = Some(clean_text(&shared.d, 300)).filter(|d| !d.is_empty());
+    let avatar = Some(shared.a).filter(|a| a.starts_with("data:image/png;base64,") && a.len() <= 8000);
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by, description, avatar })
 }
 
 /// One of your loadouts with what its mods' sites say about them, to show like a collection.
@@ -1668,7 +1699,7 @@ async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) 
     for n in left_out {
         mods.push(CreatorMod { link: creator::ModLink { url: String::new(), site: String::new(), site_game: String::new(), id: n.clone(), label: n, group: String::new(), note: "Added by hand".into() }, result: None, problem: None });
     }
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None, description: None, avatar: None })
 }
 
 /// Settings → Profile: your display name, and your picture as a data URL.
@@ -1696,6 +1727,16 @@ fn set_display_name(name: String, app: TauriState<AppState>) -> CmdResult<()> {
     let mut data = app.data.lock().unwrap();
     data.display_name = clean;
     state::save(&data, &app.path).map_err(err)
+}
+
+/// One of Modnip's own avatars (a PNG the window sends), kept like a chosen picture.
+#[tauri::command]
+fn set_avatar_png(data: Vec<u8>) -> CmdResult<()> {
+    if data.len() > 512 * 1024 { return Err("That picture is too big.".into()); }
+    let img = image::load_from_memory_with_format(&data, image::ImageFormat::Png).map_err(|_| "That picture couldn't be read.".to_string())?;
+    let small = img.resize_exact(128, 128, image::imageops::FilterType::Nearest);
+    std::fs::create_dir_all(state::app_dir()).map_err(err)?;
+    small.save_with_format(avatar_path(), image::ImageFormat::Png).map_err(err)
 }
 
 /// Your picture: any image, made into a 128 × 128 PNG kept in the app's data folder. None removes it.
@@ -1782,14 +1823,21 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
         }
     }
     let c = data.display_name.clone();
-    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c }, left_out))
+    let d = preset.description.clone();
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c, d, i: String::new(), a: String::new() }, left_out))
 }
 
 /// A link that opens one of your loadouts in someone else's Modnip: a short modnip.app link,
 /// or, if modnip.app can't be reached, a long one that holds the whole loadout.
 #[tauri::command]
-async fn share_loadout(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<ShareInfo> {
-    let (shared, left_out) = shared_loadout(&app, &key, &name)?;
+async fn share_loadout(key: String, name: String, icon: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<ShareInfo> {
+    let (mut shared, left_out) = shared_loadout(&app, &key, &name)?;
+    // The game's icon from the sidebar, for the share page's header (short links only).
+    if let Some(i) = icon.filter(|i| i.starts_with("data:image/png;base64,") && i.len() <= 8000) { shared.i = i; }
+    // Your avatar travels too when it's small (Modnip's own are about 330 bytes); a photo stays here.
+    if let Ok(bytes) = std::fs::read(avatar_path()) {
+        if bytes.len() <= 4096 { shared.a = format!("data:image/png;base64,{}", base64_std(&bytes)); }
+    }
     if shared.m.is_empty() {
         return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
     }
@@ -3030,6 +3078,8 @@ pub fn run() {
             set_open_at_login,
             set_close_to_tray,
             view_loadout,
+            set_avatar_png,
+            set_preset_description,
             get_profile,
             set_display_name,
             set_avatar,

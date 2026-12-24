@@ -93,6 +93,9 @@ pub struct PresetInfo {
     pub creator: Option<String>,
     /// Added from a loadout someone shared.
     pub shared: bool,
+    pub description: String,
+    /// Who shared it, for a shared loadout.
+    pub by: Option<String>,
 }
 
 /// Everything the game page shows below the header.
@@ -269,6 +272,8 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
             target: minecraft::Target::parse(&p.target).map(|t| t.label()),
             creator: (!p.creator.is_empty()).then(|| p.creator.clone()),
             shared: p.shared,
+            description: p.description.clone(),
+            by: (!p.by.is_empty()).then(|| p.by.clone()),
         }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),

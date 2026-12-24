@@ -1,0 +1,211 @@
+{
+  "characters": [
+    {
+      "id": "parsnip",
+      "name": "Parsnip"
+    },
+    {
+      "id": "pip",
+      "name": "Pip"
+    },
+    {
+      "id": "hoot",
+      "name": "Hoot"
+    },
+    {
+      "id": "nigel",
+      "name": "Nigel"
+    },
+    {
+      "id": "bolt",
+      "name": "Bolt"
+    }
+  ],
+  "avatars": [
+    {
+      "id": "parsnip-modnip",
+      "character": "parsnip",
+      "label": "Parsnip · Modnip"
+    },
+    {
+      "id": "parsnip-modnip-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Modnip dark"
+    },
+    {
+      "id": "parsnip-lilac",
+      "character": "parsnip",
+      "label": "Parsnip · Lilac"
+    },
+    {
+      "id": "parsnip-lilac-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Lilac dark"
+    },
+    {
+      "id": "parsnip-kettle",
+      "character": "parsnip",
+      "label": "Parsnip · Kettle"
+    },
+    {
+      "id": "parsnip-kettle-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Kettle dark"
+    },
+    {
+      "id": "parsnip-buddy",
+      "character": "parsnip",
+      "label": "Parsnip · Buddy"
+    },
+    {
+      "id": "parsnip-buddy-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Buddy dark"
+    },
+    {
+      "id": "parsnip-nudge",
+      "character": "parsnip",
+      "label": "Parsnip · Nudge"
+    },
+    {
+      "id": "parsnip-nudge-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Nudge dark"
+    },
+    {
+      "id": "parsnip-lounge",
+      "character": "parsnip",
+      "label": "Parsnip · Lounge"
+    },
+    {
+      "id": "parsnip-lounge-dark",
+      "character": "parsnip",
+      "label": "Parsnip · Lounge dark"
+    },
+    {
+      "id": "parsnip-tabby",
+      "character": "parsnip",
+      "label": "Parsnip · Tabby"
+    },
+    {
+      "id": "pip-modnip",
+      "character": "pip",
+      "label": "Pip · Modnip"
+    },
+    {
+      "id": "pip-lilac",
+      "character": "pip",
+      "label": "Pip · Lilac"
+    },
+    {
+      "id": "pip-kettle",
+      "character": "pip",
+      "label": "Pip · Kettle"
+    },
+    {
+      "id": "pip-buddy",
+      "character": "pip",
+      "label": "Pip · Buddy"
+    },
+    {
+      "id": "pip-nudge",
+      "character": "pip",
+      "label": "Pip · Nudge"
+    },
+    {
+      "id": "pip-lounge",
+      "character": "pip",
+      "label": "Pip · Lounge"
+    },
+    {
+      "id": "hoot-modnip",
+      "character": "hoot",
+      "label": "Hoot · Modnip"
+    },
+    {
+      "id": "hoot-lilac",
+      "character": "hoot",
+      "label": "Hoot · Lilac"
+    },
+    {
+      "id": "hoot-kettle",
+      "character": "hoot",
+      "label": "Hoot · Kettle"
+    },
+    {
+      "id": "hoot-buddy",
+      "character": "hoot",
+      "label": "Hoot · Buddy"
+    },
+    {
+      "id": "hoot-nudge",
+      "character": "hoot",
+      "label": "Hoot · Nudge"
+    },
+    {
+      "id": "hoot-lounge",
+      "character": "hoot",
+      "label": "Hoot · Lounge"
+    },
+    {
+      "id": "nigel-modnip",
+      "character": "nigel",
+      "label": "Nigel · Modnip"
+    },
+    {
+      "id": "nigel-lilac",
+      "character": "nigel",
+      "label": "Nigel · Lilac"
+    },
+    {
+      "id": "nigel-kettle",
+      "character": "nigel",
+      "label": "Nigel · Kettle"
+    },
+    {
+      "id": "nigel-buddy",
+      "character": "nigel",
+      "label": "Nigel · Buddy"
+    },
+    {
+      "id": "nigel-nudge",
+      "character": "nigel",
+      "label": "Nigel · Nudge"
+    },
+    {
+      "id": "nigel-lounge",
+      "character": "nigel",
+      "label": "Nigel · Lounge"
+    },
+    {
+      "id": "bolt-modnip",
+      "character": "bolt",
+      "label": "Bolt · Modnip"
+    },
+    {
+      "id": "bolt-lilac",
+      "character": "bolt",
+      "label": "Bolt · Lilac"
+    },
+    {
+      "id": "bolt-kettle",
+      "character": "bolt",
+      "label": "Bolt · Kettle"
+    },
+    {
+      "id": "bolt-buddy",
+      "character": "bolt",
+      "label": "Bolt · Buddy"
+    },
+    {
+      "id": "bolt-nudge",
+      "character": "bolt",
+      "label": "Bolt · Nudge"
+    },
+    {
+      "id": "bolt-lounge",
+      "character": "bolt",
+      "label": "Bolt · Lounge"
+    }
+  ]
+}

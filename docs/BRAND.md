@@ -43,6 +43,17 @@ Parsnip is Modnip's mascot (the name is a play on his). Keep him the same everyw
 - `public/brand/icon.png`: the app icon at 128 px.
 - Don't blow up the small files; scale down from the originals instead.
 
+## Avatars
+
+<img src="brand/avatars/parsnip-lilac.svg" width="48" alt="Parsnip on lilac"> <img src="brand/avatars/parsnip-modnip.svg" width="48" alt="Parsnip on the Modnip theme's orange"> <img src="brand/avatars/parsnip-kettle-dark.svg" width="48" alt="Parsnip in green on Kettle's dark blue"> <img src="brand/avatars/parsnip-tabby.svg" width="48" alt="Parsnip in orange on navy"> <img src="brand/avatars/pip-buddy.svg" width="48" alt="Pip"> <img src="brand/avatars/hoot-nudge.svg" width="48" alt="Hoot"> <img src="brand/avatars/nigel-lounge.svg" width="48" alt="Nigel"> <img src="brand/avatars/bolt-modnip.svg" width="48" alt="Bolt">
+
+Profile pictures people can pick in Settings → Profile. Each is a one-colour head on the logo's grid (13 × 11 cells), centred on a 19 × 19 tile like the app icon, in a theme's colours.
+
+- **Parsnip:** his logo head, in each theme's light colours (accent background, light head) and dark ones (dark background, accent head), plus **Tabby**: an orange head on his navy `#193147`.
+- **Pip** (a bunny), **Hoot** (an owl), **Nigel** (a frog) and **Bolt** (a robot): Parsnip's friends, drawn the same way, one per theme. They're original characters: never copies of another game's.
+- `node scripts/avatars.mjs` draws them all from the grids in that script: `public/avatars/<id>.png` (128 px, used by the app; about 330 bytes each, small enough to travel with shared loadouts) and `docs/brand/avatars/<id>.svg` (scalable, for anything else). `public/avatars/index.json` lists them. Change a character there, never by hand.
+- Same rules as the logo: whole pixels, no smoothing, one colour for the head, eyes and other holes show the background.
+
 ## Prompt for new images of him
 
 > Parsnip, an orange male tabby cat with big green eyes, pink inner ears, white muzzle and chest, wearing a teal collar with a round gold tag that says "Parsnip". 16-bit SNES-style JRPG pixel art, crisp pixels, dark outline, limited palette, simple cel shading, flat navy (#193147) background.

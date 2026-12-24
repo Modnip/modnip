@@ -28,6 +28,12 @@ pub struct Preset {
     /// Added from a loadout link or file someone shared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// What it's for, in a sentence or two. Shown with the loadout and sent when it's shared.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// For a shared loadout: the display name of who shared it, if they set one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 /// Where an installed mod came from, so the app can tell which version you have.
