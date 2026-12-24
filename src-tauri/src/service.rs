@@ -27,6 +27,15 @@ pub struct LoaderStatus {
     pub off: bool,
 }
 
+/// On Linux, the Steam launch option a BepInEx game needs, and whether it's set.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchHint {
+    pub option: String,
+    pub set: bool,
+    pub proton: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameStatus {
@@ -57,6 +66,7 @@ pub struct GameStatus {
     pub custom: bool,
     /// Freelancer: Freelancer Mod Manager's program was found, so it can be opened.
     pub flmm_found: bool,
+    pub launch_hint: Option<LaunchHint>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +149,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         }
         _ => None,
     };
+    let launch_hint = launch_hint(game, install_dir.as_deref(), loader.as_ref());
     GameStatus {
         key: game.key.into(),
         name: game.name.into(),
@@ -158,8 +169,35 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some(),
         custom: games::is_custom(game.key),
         flmm_found: game.key == "freelancer" && target_dir.as_deref().and_then(games::flmm_exe).is_some(),
+        launch_hint,
     }
 }
+
+/// Which Steam launch option makes BepInEx load on Linux. Native games start it through
+/// BepInEx's start script; Windows games under Proton need winhttp loaded from the game folder.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn hint_for(dir: &Path, launch: Option<&str>) -> LaunchHint {
+    let script = ["start_game_bepinex.sh", "run_bepinex.sh"].into_iter().find(|s| dir.join(s).is_file());
+    let launch = launch.unwrap_or("").to_lowercase();
+    match script {
+        Some(s) => LaunchHint { option: format!("./{s} %command%"), set: launch.contains(s), proton: false },
+        None => LaunchHint {
+            option: "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%".into(),
+            set: launch.contains("winhttp=n"),
+            proton: true,
+        },
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_hint(game: &Game, dir: Option<&Path>, loader: Option<&LoaderStatus>) -> Option<LaunchHint> {
+    let (dir, appid) = (dir?, game.steam_appid?);
+    if !loader?.name.contains("BepInEx") || loader?.version.is_none() { return None }
+    Some(hint_for(dir, crate::steam::launch_options(appid).as_deref()))
+}
+
+#[cfg(windows)]
+fn launch_hint(_: &Game, _: Option<&Path>, _: Option<&LoaderStatus>) -> Option<LaunchHint> { None }
 
 pub fn detect_games(state: &State, installed: &HashMap<u32, Installed>) -> Vec<GameStatus> {
     games::all().into_iter().map(|g| status_for(g, state, installed)).collect()
@@ -623,6 +661,18 @@ pub fn delete_preset(state: &mut State, key: &str, name: &str) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn linux_launch_hint_matches_native_or_proton() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = hint_for(tmp.path(), Some(""));
+        assert!(h.proton && !h.set && h.option.contains("winhttp=n,b"));
+        assert!(hint_for(tmp.path(), Some("WINEDLLOVERRIDES=\"winhttp=n,b\" %command%")).set);
+        fs::write(tmp.path().join("start_game_bepinex.sh"), "").unwrap();
+        let h = hint_for(tmp.path(), None);
+        assert!(!h.proton && !h.set && h.option == "./start_game_bepinex.sh %command%");
+        assert!(hint_for(tmp.path(), Some("./start_game_bepinex.sh %command%")).set);
+    }
 
     #[test]
     fn updating_a_mod_replaces_its_files() {

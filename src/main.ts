@@ -27,6 +27,7 @@ type Game = {
   canPlay: boolean;
   custom: boolean;
   flmmFound: boolean;
+  launchHint: { option: string; set: boolean; proton: boolean } | null;
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
@@ -423,6 +424,19 @@ function loaderPill(game: Game): HTMLElement | null {
     el("button", { class: "pill-link", type: "button", onClick: () => loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
       `Get ${loader.name}`, icon(ICONS.arrow)),
   );
+}
+
+// On Linux, BepInEx only loads when Steam starts the game with the right launch option.
+function launchHintNote(game: Game): HTMLElement | null {
+  const h = game.launchHint;
+  if (!h || h.set) return null;
+  const copy = el("button", { class: "button", type: "button", onClick: async () => {
+    await navigator.clipboard.writeText(h.option); toast("Launch option copied");
+  } }, "Copy");
+  return el("div", { class: "launch-hint" },
+    el("p", {}, `BepInEx won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
+    el("div", { class: "launch-hint-row" }, el("code", {}, h.option), copy),
+    el("p", { class: "muted" }, h.proton ? "This is for the Windows version running through Proton." : "This is for the native Linux version."));
 }
 
 // Newer versions of each game's loader, checked when the game is opened (at most every 6 hours).
@@ -965,6 +979,8 @@ function renderMain() {
     el("div", { class: "hero-text" }, title(game), game.beta ? el("div", { class: "hero-tags" }, betaTag()) : null, el("p", { class: "hero-sub", title: subtitle }, subtitle)),
     loaderPill(game) ?? "",
   );
+  const hint = launchHintNote(game);
+  // placed below the hero further down
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
@@ -1001,7 +1017,7 @@ function renderMain() {
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
   else body = renderInstalled(game, detail);
-  main.replaceChildren(hero, toolbar, tabs, ...body);
+  main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
 
 /** Play with a menu beside it (like Steam's) for games that can start in VR or on the monitor.

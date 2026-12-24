@@ -1153,3 +1153,10 @@ body:has(.overlay) .kofi-link { display: none; }
 .result.clickable:hover { border-color: var(--accent); }
 .result.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .report-diagnostics { font-family: var(--mono); font-size: 12px; min-height: 160px; white-space: pre; }
+
+/* Linux: the Steam launch option a BepInEx game needs. */
+.launch-hint { margin: 0 24px 12px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; }
+.launch-hint p { margin: 0 0 8px; }
+.launch-hint .muted { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.launch-hint-row { display: flex; gap: 8px; align-items: center; }
+.launch-hint-row code { flex: 1; padding: 6px 8px; border-radius: 6px; background: var(--input-bg, rgba(127,127,127,.12)); font-family: var(--mono); user-select: all; }
