@@ -54,6 +54,8 @@ pub struct GameState {
     pub loader_size: u64,
     /// The folder the game loads mods from, when chosen by hand instead of found.
     pub mods_target: String,
+    /// Update this game's mods by themselves when a new version is out (off unless chosen).
+    pub auto_update: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub struct State {
     pub games: BTreeMap<String, GameState>,
     /// Games added by hand from Add a game.
     pub custom_games: Vec<CustomGame>,
+    /// Closing the window keeps Modnip running in the system tray.
+    pub close_to_tray: bool,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -92,7 +96,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new() }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false }
     }
 }
 

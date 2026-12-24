@@ -3,7 +3,6 @@ import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { downloadDir } from "@tauri-apps/api/path";
-import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -43,6 +42,7 @@ type Detail = {
   presetChanged: boolean;
   modsDir: string;
   modsDirIsDefault: boolean;
+  autoUpdate: boolean;
 };
 type Changed = { detail: Detail; warnings: string[] };
 type Dependency = { name: string; source: string; installId: string | null; version: string; pageUrl: string; required: boolean; loader: boolean; installed: boolean };
@@ -54,7 +54,7 @@ type ModSiteInfo = {
 type ModCheck = { mods: ModSiteInfo[]; problems: string[] };
 type LocalMod = { path: string; added: number | null; files: number; bytes: number };
 type KeyStatus = { id: string; hint: string | null; note: string | null };
-type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number };
+type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number; openAtLogin: boolean; closeToTray: boolean };
 type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number };
 type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: number; art: number; errors: string[] };
 type Result = {
@@ -733,6 +733,77 @@ function canImport(game: Game) {
 }
 
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
+type ImportBackup = { path: string; bytes: number; files: number };
+
+function sizeText(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(0)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+
+type OtherManager = { id: string; name: string };
+
+/** Asks, then opens another mod manager's own uninstaller. */
+async function uninstallOther(m: OtherManager): Promise<boolean> {
+  const warning = m.id === "vortex"
+    ? "First, in Vortex, choose Purge mods for each game, so Vortex takes its copies of mods out of your game folders. Otherwise games may load those as well as Modnip's. Then Vortex's own uninstaller opens."
+    : "Import the mods for every game you use first: mods for games you haven't imported stay with the CurseForge app and its folders. Then the CurseForge app's own uninstaller opens.";
+  if (!await confirmDialog(`Uninstall ${m.name}?`, warning, "Open uninstaller")) return false;
+  return await call("uninstall_other_manager", { id: m.id }) !== undefined;
+}
+
+/** After an import: the originals kept (games' folders), and the app the mods came from. */
+async function afterImportDialog(count: number, from: "vortex" | "curseforge") {
+  const [b, others] = await Promise.all([call<ImportBackup | null>("import_backup"), call<OtherManager[]>("other_managers")]);
+  const other = others?.find((m) => m.id === from);
+  if (!b && !other) return;
+  let close = () => {};
+  const body: (Node | string)[] = [];
+  if (b) body.push(
+    el("p", {}, `Modnip moved ${count === 1 ? "the mod" : `the ${count} mods`} into its own folder and kept the originals as a backup, which uses ${sizeText(b.bytes)}.`),
+    el("p", { class: "muted" }, "Play the game first to check everything works. Then you can delete the backup here, or later in Settings → Folders."));
+  else body.push(el("p", {}, `Imported ${count === 1 ? "1 mod" : `${count} mods`}. Vortex still has its own copies.`));
+  if (other) body.push(el("p", { class: "muted" }, `Once you've moved everything you need, you can uninstall ${other.name}. Modnip opens its own uninstaller; you can also do it later in Settings → Folders.`));
+  close = modal("Import finished", body, [
+    b ? button("Open backup", ICONS.folder, () => call("open_import_backup"), "button subtle") : null,
+    other ? button(`Uninstall ${other.name}…`, null, async () => { if (await uninstallOther(other)) close(); }, "button") : null,
+    button(b ? "Keep for now" : "Done", null, () => close(), b ? "button" : "button primary"),
+    b ? button("Delete backup", ICONS.trash, async () => {
+      if (await call("delete_import_backup") !== undefined) { close(); toast("Backup deleted"); }
+    }, "button danger") : null,
+  ].filter((x): x is HTMLButtonElement => x !== null));
+}
+
+/** Settings → Folders: the import backup, if there is one. */
+function importBackupSection(): HTMLElement {
+  const box = el("div", {});
+  const draw = (b: ImportBackup | null | undefined) => {
+    if (!b) { box.replaceChildren(); return; }
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "Import backup"),
+      el("p", { class: "muted small" }, `When you import mods from a game's folder, the originals are kept here: ${sizeText(b.bytes)} in ${b.files} file${b.files === 1 ? "" : "s"}. Once the game works with Modnip's copies, you can delete it.`),
+      el("div", { class: "row-buttons" },
+        button("Open", ICONS.folder, () => call("open_import_backup"), "button small"),
+        button("Delete backup", ICONS.trash, async () => {
+          if (!await confirmDialog("Delete the import backup?", `This deletes the original copies of imported mods (${sizeText(b.bytes)}). Modnip's own copies aren't touched.`, "Delete", true)) return;
+          if (await call("delete_import_backup") !== undefined) { draw(null); toast("Backup deleted"); }
+        }, "button small danger"),
+      ),
+    );
+  };
+  call<ImportBackup | null>("import_backup").then(draw);
+  const others = el("div", {});
+  call<OtherManager[]>("other_managers").then((list) => {
+    if (!list?.length) return;
+    others.replaceChildren(
+      el("h3", { class: "section-title" }, "Other mod managers"),
+      el("p", { class: "muted small" }, "Once their mods are imported into Modnip, you can uninstall these. Modnip opens each app's own uninstaller."),
+      el("div", { class: "row-buttons" }, ...list.map((m) => button(`Uninstall ${m.name}…`, null, () => uninstallOther(m), "button small"))),
+    );
+  });
+  return el("div", {}, box, others);
+}
+
 async function importDialog(game: Game) {
   const scan = await call<ImportScan>("scan_imports", { key: game.key });
   if (!scan) return;
@@ -758,8 +829,8 @@ async function importDialog(game: Game) {
     close();
     applyChange(r);
     toast(`Imported ${r.count} mod${r.count === 1 ? "" : "s"}`);
-    if (r.backup) toast(`The originals are kept in ${r.backup}`);
     refreshModCheck(game.key, true);
+    afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
   };
 
   const vortexBox = el("div", { class: "import-section" });
@@ -1745,6 +1816,19 @@ async function openSettings() {
     el("p", { class: "muted small" }, "Each theme has a light and a dark version, picked by Appearance."),
     palettePicker(),
     )],
+    general: ["General", el("div", { class: "settings-pane" },
+      el("h3", { class: "section-title" }, "Startup and closing"),
+      switchRow("Open Modnip when you sign in to Windows", settings.openAtLogin, async (on) => {
+        const ok = await call("set_open_at_login", { on }) !== undefined;
+        if (ok) { settings.openAtLogin = on; toast(on ? "Modnip will open when you sign in" : "Modnip won't open at sign-in"); }
+        return ok;
+      }, "It starts in the background: in the tray if Close to the tray is on, otherwise minimized. Also listed in Task Manager → Startup apps."),
+      switchRow("Close to the system tray", settings.closeToTray, async (on) => {
+        const ok = await call("set_close_to_tray", { on }) !== undefined;
+        if (ok) { settings.closeToTray = on; closeToTray = on; toast(on ? "Closing the window keeps Modnip in the tray" : "Closing the window quits Modnip"); }
+        return ok;
+      }, "Closing the window keeps Modnip running in the tray, near the clock, so automatic mod updates keep working. Click the icon to open it, or right-click it → Quit Modnip."),
+    )],
     keys: ["Mod sites", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "API keys"),
     el("p", { class: "muted" }, "Keys are encrypted with your Windows account and kept in the app's data folder, so uninstalling with “Delete the application data” removes them."),
@@ -1760,30 +1844,21 @@ async function openSettings() {
     el("div", { class: "row-buttons" }, chooseSync, shareSync, removeSync, syncNow),
     syncNote,
     el("p", { class: "muted small" }, "Choose a folder on this PC, or a network share (a NAS or home server): Modnip signs in to the share with its username and password, without mapping a drive. Mods, loadouts and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
+    importBackupSection(),
     )],
     about: ["About", el("div", { class: "settings-pane" },
       el("div", { class: "about-card" },
         aboutParsnip(),
         el("div", {},
           el("strong", {}, "Modnip"),
-          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${appVersion.includes("nightly") ? "Nightly" : "Stable"} channel`),
+          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${appVersion.includes("nightly") ? "Nightly build" : "Stable build"}`),
           el("p", { class: "muted small about-made" }, "Vibe coded in Minnesota with ♥"),
           el("p", { class: "muted small" }, "Free and open source under the GPL-3.0 license. Every feature is free."),
         ),
       ),
       el("h3", { class: "section-title" }, "Updates"),
-      el("p", { class: "muted small" }, appVersion.includes("nightly")
-        ? "You're on the nightly channel: early builds with the newest changes. They move to the next stable version when it's out."
-        : "You're on the stable channel. Modnip checks for new versions when it starts and every 6 hours."),
-      (() => {
-        const result = el("p", { class: "muted small update-result", role: "status" }, "");
-        const b = button("Check for updates", ICONS.sync, async () => {
-          b.disabled = true; result.textContent = "Checking…";
-          result.textContent = await checkForUpdate();
-          b.disabled = false;
-        }, "button small");
-        return el("div", {}, el("div", { class: "row-buttons" }, b), result);
-      })(),
+      el("p", { class: "muted small" }, "Modnip checks for new versions when it starts and every 6 hours. Nightly builds have the newest changes first and may have more bugs; stable builds come out less often."),
+      channelPicker(),
       el("h3", { class: "section-title" }, "Troubleshooting"),
       el("p", { class: "muted small" }, "Modnip is in beta. Reports help fix things fast. Error messages end in a code like E-7F3A that points to the matching line in Modnip's log. The log never holds API keys or passwords."),
       el("div", { class: "row-buttons" },
@@ -1915,6 +1990,20 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
   );
 }
 
+/** A labelled on/off switch. `change` returns false to put the switch back. */
+function switchRow(label: string, on: boolean, change: (on: boolean) => Promise<boolean>, note?: string): HTMLElement {
+  const input = el("input", { type: "checkbox", role: "switch", "aria-label": label }) as HTMLInputElement;
+  input.checked = on;
+  input.addEventListener("change", async () => {
+    input.disabled = true;
+    if (!await change(input.checked)) input.checked = !input.checked;
+    input.disabled = false;
+  });
+  return el("div", { class: "nxm-row" },
+    el("label", { class: "nxm-label" }, el("span", { class: "switch" }, input, el("span", { class: "track" }, el("span", { class: "thumb" }))), el("span", {}, label)),
+    note ? el("p", { class: "muted small nxm-note" }, note) : null);
+}
+
 type NxmHandler = { ours: boolean; other: string | null };
 
 /// "Open Nexus download buttons in Modnip": takes over nxm:// links, and gives them back
@@ -1999,6 +2088,19 @@ function gameSettings(game: Game) {
       el("h3", { class: "section-title" }, "Game folder"),
       el("code", { class: "path" }, game.installDir ?? "Not set"),
       el("div", { class: "row-buttons" }, button(game.found ? "Change…" : "Choose…", ICONS.folder, async () => { close(); await chooseInstallFolder(game); }, "button small")),
+    );
+  }
+  if (game.sources.length) {
+    body.push(
+      el("h3", { class: "section-title" }, "Mod updates"),
+      switchRow("Update mods automatically", d.autoUpdate, async (on) => {
+        if (on && !await confirmDialog("Update mods automatically?",
+          `Modnip will install new versions of ${game.name} mods from their sites by itself, when it starts and about once an hour while it's open. Updates never run while the game is running, but a new version can still change how a mod works or break a save made with the old one, and mods that depend on it may need updating too. Mods that can only be downloaded on the site's page are left for you.`,
+          "Turn on")) return false;
+        const ok = await call("set_auto_update", { key: game.key, on }) !== undefined;
+        if (ok) { d.autoUpdate = on; toast(on ? `${game.name} mods will update automatically` : "Automatic updates off"); if (on) runAutoUpdates(); }
+        return ok;
+      }, "Off by default. Updates are skipped while the game is running and tried again later."),
     );
   }
   if (game.custom) {
@@ -2366,32 +2468,45 @@ setInterval(() => { if (document.visibilityState === "visible") refresh(true); }
 
 // Updates: checked quietly at start and every few hours. A new version downloads in the
 // background; then a small "Update ready" button appears, and it's installed when the
-// app closes if it hasn't been already.
-let pendingUpdate: Update | null = null;
+// app closes if it hasn't been already. The channel (stable or nightly) can be switched
+// in Settings → About; going from a nightly back to stable is a downgrade, asked first.
+type AppUpdate = { version: string; downgrade: boolean };
+type Channel = "stable" | "nightly";
+let channel: Channel = (localStorage.getItem("channel") as Channel | null) ?? "stable";
+getVersion().then((v) => { if (!localStorage.getItem("channel")) channel = v.includes("nightly") ? "nightly" : "stable"; }).catch(() => {});
+let pendingUpdate: AppUpdate | null = null;
+let closeToTray = false;
+
+function showUpdateReady(u: AppUpdate) {
+  pendingUpdate = u;
+  const b = $("update");
+  b.hidden = false;
+  b.title = `Modnip ${u.version} is ready. Restart to finish updating.`;
+}
+
 /** Looks for a new version and downloads it. Returns what happened, for Settings → About. */
 async function checkForUpdate(): Promise<string> {
-  if (pendingUpdate) return `Modnip ${pendingUpdate.version} is ready. Click Update ready · Restart in the sidebar.`;
+  if (pendingUpdate && !pendingUpdate.downgrade) return `Modnip ${pendingUpdate.version} is ready. Click Update ready · Restart in the sidebar.`;
   try {
-    const update = await check();
-    if (!update) return "You're up to date.";
-    await update.download();
-    pendingUpdate = update;
-    const b = $("update");
-    b.hidden = false;
-    b.title = `Modnip ${update.version} is ready. Restart to finish updating.`;
-    return `Modnip ${update.version} downloaded. Click Update ready · Restart in the sidebar.`;
+    const u = await invoke<AppUpdate | null>("check_app_update", { channel });
+    if (!u) return "You're up to date.";
+    // Going back to stable is only installed when asked for (when switching channel).
+    if (u.downgrade) return `Stable ${u.version} is available. Choose Stable again above to switch to it.`;
+    showUpdateReady(u);
+    return `Modnip ${u.version} downloaded. Click Update ready · Restart in the sidebar.`;
   } catch (e) {
     // Offline, or no release yet: the timer tries again later.
     return `Couldn't check for updates: ${e}`;
   }
 }
+
 async function installUpdate() {
   if (!pendingUpdate) return;
   const b = $("update") as HTMLButtonElement;
   b.disabled = true;
   b.querySelector(".label")!.textContent = "Updating…";
   try {
-    await pendingUpdate.install();
+    await invoke("install_app_update");
     await relaunch();
   } catch (e) {
     b.disabled = false;
@@ -2399,18 +2514,73 @@ async function installUpdate() {
     toast(`The update didn't install: ${await logError("update", e)}`, "error");
   }
 }
+
+/** Settings → About: Stable or Nightly. */
+function channelPicker(): HTMLElement {
+  const result = el("p", { class: "muted small update-result", role: "status" }, "");
+  const seg = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Update channel" });
+  const draw = () => seg.replaceChildren(...(["stable", "nightly"] as Channel[]).map((c) =>
+    el("button", { type: "button", role: "radio", "aria-checked": String(channel === c), class: channel === c ? "active" : "", onClick: () => pick(c) }, c === "stable" ? "Stable" : "Nightly")));
+  const pick = async (c: Channel) => {
+    channel = c; localStorage.setItem("channel", c); draw();
+    pendingUpdate = null; $("update").hidden = true;
+    result.textContent = "Checking…";
+    let u: AppUpdate | null;
+    try { u = await invoke<AppUpdate | null>("check_app_update", { channel }); }
+    catch (e) { result.textContent = `Couldn't check for updates: ${await logError("update", e)}`; return; }
+    if (!u) { result.textContent = `You're on the ${c} channel and up to date.`; return; }
+    if (!u.downgrade) { showUpdateReady(u); result.textContent = `Modnip ${u.version} downloaded. Click Update ready · Restart in the sidebar.`; return; }
+    if (await confirmDialog(`Switch to stable ${u.version}?`,
+      `You're on a nightly build (${appVersion}), which is newer than the stable version, so switching installs the older stable ${u.version}. Your mods, loadouts and settings stay. Features added in the nightly go away until the next stable release.`,
+      "Install stable")) {
+      pendingUpdate = u;
+      await installUpdate();
+    } else {
+      result.textContent = `On the stable channel, you'll get the next stable version that's newer than ${appVersion}.`;
+    }
+  };
+  draw();
+  return el("div", {}, el("div", { class: "row-buttons" }, seg, (() => {
+    const b = button("Check for updates", ICONS.sync, async () => {
+      b.disabled = true; result.textContent = "Checking…";
+      result.textContent = await checkForUpdate();
+      b.disabled = false;
+    }, "button small");
+    return b;
+  })()), result);
+}
+
 $("update").addEventListener("click", () => installUpdate());
 getCurrentWindow().onCloseRequested(async (event) => {
-  if (!pendingUpdate) return;
+  // With Close to the tray on, Modnip hides the window and keeps running (the update
+  // installs on Quit). Cancel here too, or this handler would close the window anyway.
+  if (closeToTray) { event.preventDefault(); return; }
+  if (!pendingUpdate || pendingUpdate.downgrade) return;
   event.preventDefault();
   await installUpdate();
 }).catch(() => {});
 setTimeout(checkForUpdate, 5000);
 setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
 
+// Automatic mod updates for games that have them on: at start and about once an hour.
+type AutoUpdated = { key: string; game: string; updated: string[]; failed: string[] };
+async function runAutoUpdates() {
+  const r = await invoke<AutoUpdated[]>("auto_update_mods").catch(() => null);
+  if (!r?.length) return;
+  for (const g of r) {
+    if (g.updated.length) toast(`Updated ${g.updated.length} ${g.game} mod${g.updated.length === 1 ? "" : "s"}: ${g.updated.join(", ")}`);
+    if (g.failed.length) toast(`Couldn't update ${g.failed.join(", ")} for ${g.game}. See Settings → About → Troubleshooting.`, "warn");
+  }
+  await refresh(true);
+  refreshAllUpdateCounts();
+}
+setTimeout(runAutoUpdates, 20000);
+setInterval(runAutoUpdates, 3600_000);
+
 (async () => {
   const settings = await call<Settings>("get_settings");
   hidden = new Set(settings?.hiddenGames ?? []);
+  closeToTray = settings?.closeToTray ?? false;
   if (currentKey && hidden.has(currentKey)) currentKey = null;
   await refresh();
   loadIcons();

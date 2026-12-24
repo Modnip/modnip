@@ -250,6 +250,24 @@ pub fn scan_game_folder(game: &Game, dir: &Path, our_links: &[String], existing:
     items
 }
 
+/// Where originals of imported mods are kept, for every game.
+pub fn backup_root() -> PathBuf {
+    crate::state::app_dir().join("import-backup")
+}
+
+/// Total size in bytes and number of files in the import backups.
+pub fn backup_size() -> (u64, u64) {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack = vec![backup_root()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() { stack.push(e.path()); } else { files += 1; bytes += e.metadata().map(|m| m.len()).unwrap_or(0); }
+        }
+    }
+    (bytes, files)
+}
+
 /// Move a folder out of the game into Modnip's import backup, so nothing is deleted.
 pub fn backup_dir(key: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();

@@ -10,6 +10,9 @@ mod halo;
 mod icons;
 mod import;
 mod pixel;
+mod othermgr;
+mod desktop;
+mod running;
 mod winstate;
 mod netshare;
 mod keys;
@@ -46,6 +49,8 @@ struct AppState {
     syncing: std::sync::atomic::AtomicBool,
     /// An nxm:// link Modnip was started with, until the window picks it up.
     pending_link: Mutex<Option<String>>,
+    /// A downloaded app update waiting to be installed.
+    pending_update: Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -831,6 +836,8 @@ struct AppSettings {
     /// The username Modnip signs in to the backup folder's network share with, if it keeps one.
     sync_share_user: Option<String>,
     last_sync: u64,
+    open_at_login: bool,
+    close_to_tray: bool,
 }
 
 #[tauri::command]
@@ -845,7 +852,41 @@ fn get_settings(app: TauriState<AppState>) -> AppSettings {
         sync_dir: data.sync_dir.clone(),
         sync_share_user: netshare::saved_user(&data.sync_dir),
         last_sync: data.last_sync,
+        open_at_login: desktop::open_at_login(),
+        close_to_tray: data.close_to_tray,
     }
+}
+
+#[tauri::command]
+fn set_open_at_login(on: bool) -> CmdResult<()> {
+    desktop::set_open_at_login(on)
+}
+
+#[tauri::command]
+fn set_close_to_tray(on: bool, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.close_to_tray = on;
+    state::save(&data, &app.path).map_err(err)?;
+    if on { desktop::add_tray(&app_handle).map_err(err)?; } else { desktop::remove_tray(&app_handle); }
+    Ok(())
+}
+
+/// Quits for real (from the tray), installing a downloaded update first.
+pub(crate) fn quit(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        winstate::save(&w);
+    }
+    let state = app.state::<AppState>();
+    let pending = state.pending_update.lock().unwrap().take();
+    if let Some((update, bytes)) = pending {
+        // A downgrade (nightly back to stable) is only installed when asked for, not here.
+        if version_parts(&update.version) > version_parts(env!("CARGO_PKG_VERSION")) {
+            applog::info("update", &format!("Installing Modnip {} on quit", update.version));
+            let _ = update.install(&bytes);
+        }
+    }
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -902,6 +943,66 @@ fn key_status(app: &AppState) -> Vec<KeyStatus> {
                 .then(|| if premium { "Premium account: mods install right in the app." } else { "Free account: search works, downloads open on Nexus." }.into()),
         })
         .collect()
+}
+
+// App updates
+
+const STABLE_FEED: &str = "https://github.com/Modnip/modnip/releases/latest/download/latest.json";
+const NIGHTLY_FEED: &str = "https://github.com/Modnip/modnip/releases/download/nightly/latest.json";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppUpdate {
+    version: String,
+    /// Going from a nightly back to an older stable version: the window asks first.
+    downgrade: bool,
+}
+
+/// Looks for a newer Modnip on the chosen channel and downloads it, ready to install.
+/// On the stable channel a nightly build is offered the newest stable version even
+/// though it's older, so switching back to stable works.
+#[tauri::command]
+async fn check_app_update(channel: String, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<Option<AppUpdate>> {
+    use tauri_plugin_updater::UpdaterExt;
+    let stable = channel == "stable";
+    let feed = if stable { STABLE_FEED } else { NIGHTLY_FEED };
+    let updater = app_handle.updater_builder()
+        .endpoints(vec![tauri::Url::parse(feed).map_err(err)?]).map_err(err)?
+        .version_comparator(move |current, remote| {
+            remote.version > current || (stable && !current.pre.is_empty() && remote.version != current)
+        })
+        .build().map_err(err)?;
+    let Some(update) = updater.check().await.map_err(err)? else {
+        *app.pending_update.lock().unwrap() = None;
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    let downgrade = version_parts(&version) < version_parts(env!("CARGO_PKG_VERSION"));
+    if let Some((have, _)) = app.pending_update.lock().unwrap().as_ref() {
+        if have.version == version {
+            return Ok(Some(AppUpdate { version, downgrade }));
+        }
+    }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+    applog::info("update", &format!("Downloaded Modnip {version} ({channel} channel)"));
+    *app.pending_update.lock().unwrap() = Some((update, bytes));
+    Ok(Some(AppUpdate { version, downgrade }))
+}
+
+/// "0.12.0-nightly.20261224" → (0, 12, 0, false): numbers, then whether it's a pre-release.
+fn version_parts(v: &str) -> (u64, u64, u64, bool) {
+    let (core, pre) = v.split_once('-').map(|(c, _)| (c, true)).unwrap_or((v, false));
+    let mut n = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0), !pre)
+}
+
+/// Installs the downloaded update. On Windows the installer closes Modnip; the window
+/// restarts it after.
+#[tauri::command]
+fn install_app_update(app: TauriState<'_, AppState>) -> CmdResult<()> {
+    let pending = app.pending_update.lock().unwrap().take().ok_or("No update is downloaded yet.")?;
+    applog::info("update", &format!("Installing Modnip {}", pending.0.version));
+    pending.0.install(&pending.1).map_err(err)
 }
 
 // Troubleshooting
@@ -1172,6 +1273,10 @@ async fn site_details(key: String, source: String, id: String, name: String, app
 /// Replace a mod with the newest version from its site, keeping its name and on/off state.
 #[tauri::command]
 async fn update_mod(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    update_one(&app, key, name).await
+}
+
+async fn update_one(app: &AppState, key: String, name: String) -> CmdResult<Changed> {
     let game = game_or_err(&key)?;
     let (origins, names) = origins_and_names(&app, &key);
     let origin = origins.get(&name).cloned().ok_or("Modnip doesn't know where this mod came from, so it can't update it.")?;
@@ -1187,9 +1292,112 @@ async fn update_mod(key: String, name: String, app: TauriState<'_, AppState>) ->
     let added = download_and_add(&app, &key, &url, origin.source == "thunderstore", Some(&name)).await?;
     let mut data = app.data.lock().unwrap();
     let new_id = if origin.source == "curseforge" { id } else { origin.id.split(':').next().unwrap_or(&origin.id).to_string() };
+    applog::info("update", &format!("{key}: updated {name} to {}", info.latest_version));
     let new_id = if origin.source == "thunderstore" { info.update_id.clone().unwrap_or(new_id) } else { new_id };
     data.game(&key).origins.insert(added, state::Origin { source: origin.source.clone(), id: new_id, version: info.latest_version.clone() });
     finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Turn automatic mod updates on or off for one game.
+#[tauri::command]
+fn set_auto_update(key: String, on: bool, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).auto_update = on;
+    state::save(&data, &app.path).map_err(err)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoUpdated {
+    key: String,
+    game: String,
+    updated: Vec<String>,
+    failed: Vec<String>,
+}
+
+/// Updates mods for games that have automatic updates on. A game that's running is
+/// skipped, and checked again before each mod in case it was started meanwhile; it's
+/// tried again next time. Mods that can only be downloaded on the site are left alone.
+#[tauri::command]
+async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUpdated>> {
+    let mut out = Vec::new();
+    let keys = key_info(&app);
+    let games: Vec<(&'static games::Game, Option<PathBuf>)> = {
+        let data = app.data.lock().unwrap();
+        let installed = steam::find_installed();
+        service::detect_games(&data, &installed).into_iter()
+            .filter(|s| s.found && data.game_ref(&s.key).is_some_and(|g| g.auto_update))
+            .filter_map(|s| Some((games::by_key(&s.key)?, s.install_dir.map(PathBuf::from))))
+            .collect()
+    };
+    for (game, dir) in games {
+        let running = || dir.as_deref().is_some_and(running::game_running);
+        if running() {
+            applog::info("auto update", &format!("{}: skipped, the game is running", game.key));
+            continue;
+        }
+        let (origins, names) = origins_and_names(&app, game.key);
+        if origins.is_empty() {
+            continue;
+        }
+        let (mods, _) = modinfo::check_game(game, &origins, &names, &keys).await;
+        let mut done = AutoUpdated { key: game.key.into(), game: game.name.into(), updated: Vec::new(), failed: Vec::new() };
+        for m in mods.into_iter().filter(|m| m.update && m.update_id.is_some()) {
+            if running() {
+                applog::info("auto update", &format!("{}: stopped, the game was started", game.key));
+                break;
+            }
+            match update_one(&app, game.key.to_string(), m.mod_name.clone()).await {
+                Ok(_) => done.updated.push(m.mod_name),
+                Err(e) => { applog::error("auto update", &format!("{}: {}: {e}", game.key, m.mod_name)); done.failed.push(m.mod_name); }
+            }
+        }
+        if !done.updated.is_empty() || !done.failed.is_empty() {
+            out.push(done);
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportBackup {
+    path: String,
+    bytes: u64,
+    files: u64,
+}
+
+/// The originals kept after imports, if any.
+#[tauri::command]
+fn import_backup() -> Option<ImportBackup> {
+    let (bytes, files) = import::backup_size();
+    (files > 0).then(|| ImportBackup { path: import::backup_root().to_string_lossy().into(), bytes, files })
+}
+
+#[tauri::command]
+fn delete_import_backup() -> CmdResult<()> {
+    let root = import::backup_root();
+    if root.exists() {
+        std::fs::remove_dir_all(&root).map_err(|e| format!("Couldn't delete the backup: {e}"))?;
+    }
+    applog::info("import", "Deleted the import backup");
+    Ok(())
+}
+
+#[tauri::command]
+fn open_import_backup(app_handle: tauri::AppHandle) -> CmdResult<()> {
+    app_handle.opener().open_path(import::backup_root().to_string_lossy(), None::<&str>).map_err(err)
+}
+
+/// The CurseForge app and Vortex, when installed.
+#[tauri::command]
+fn other_managers() -> Vec<othermgr::OtherManager> {
+    othermgr::installed()
+}
+
+#[tauri::command]
+fn uninstall_other_manager(id: String) -> CmdResult<()> {
+    othermgr::uninstall(&id)
 }
 
 fn clean_name(n: &str) -> String {
@@ -1380,6 +1588,8 @@ pub fn remove_links_and_exit() -> ! {
     let mut data = state::load(&path);
     service::remove_all_links(&mut data);
     let _ = state::save(&data, &path);
+    // Take Modnip out of Windows' startup list.
+    let _ = desktop::set_open_at_login(false);
     // Give Nexus download links back to the app that had them before.
     let _ = nxm::give_back();
     std::process::exit(0)
@@ -1415,11 +1625,8 @@ pub fn run() {
         // Must come first: a second copy (started by an nxm:// link) hands its link to
         // the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            use tauri::{Emitter, Manager};
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            use tauri::Emitter;
+            desktop::show_window(app);
             if let Some(link) = nxm::link_in_args(args) {
                 let _ = app.emit("nxm-link", link);
             }
@@ -1428,12 +1635,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default(), pending_link: Mutex::new(pending_link) })
+        .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default(), pending_link: Mutex::new(pending_link), pending_update: Mutex::new(None) })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 use tauri::Manager;
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
                     winstate::save(&w);
+                }
+                // Close to the tray: hide instead, and keep running.
+                let app = window.app_handle();
+                if app.state::<AppState>().data.lock().unwrap().close_to_tray && app.tray_by_id(desktop::TRAY_ID).is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
         })
@@ -1442,6 +1655,16 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     winstate::restore(&window);
+                    let tray = app.state::<AppState>().data.lock().unwrap().close_to_tray;
+                    if tray {
+                        if let Err(e) = desktop::add_tray(app.handle()) {
+                            applog::error("tray", &e.to_string());
+                        }
+                    }
+                    // Started at login: stay in the tray, or minimized, until opened.
+                    if std::env::args().any(|a| a == desktop::BACKGROUND_ARG) {
+                        if tray && app.tray_by_id(desktop::TRAY_ID).is_some() { let _ = window.hide(); } else { let _ = window.minimize(); }
+                    }
                 }
             }
             // Check the Nexus account type in the background, so search knows if downloads work.
@@ -1458,6 +1681,17 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             log_event,
+            other_managers,
+            uninstall_other_manager,
+            set_open_at_login,
+            set_close_to_tray,
+            import_backup,
+            delete_import_backup,
+            open_import_backup,
+            set_auto_update,
+            auto_update_mods,
+            check_app_update,
+            install_app_update,
             diagnostics,
             save_diagnostics,
             open_log_folder,

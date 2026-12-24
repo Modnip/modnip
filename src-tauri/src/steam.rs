@@ -35,9 +35,34 @@ fn steam_root_candidates() -> Vec<PathBuf> {
         if let Some(home) = dirs::home_dir() {
             candidates.push(home.join(".steam/steam"));
             candidates.push(home.join(".local/share/Steam"));
+            // Steam installed as a Flatpak (common on Bazzite and other immutable systems).
+            candidates.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
         }
     }
     candidates.into_iter().filter(|c| c.exists()).collect()
+}
+
+/// The launch options set in Steam for a game, read from Steam's own settings
+/// (userdata/<account>/config/localconfig.vdf, the most recently used account). Only read,
+/// never changed. None when Steam or the file can't be found; Some("") when none are set.
+pub fn launch_options(appid: u32) -> Option<String> {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    // The file can be large and the window asks often, so it's parsed again only when it changes.
+    static CACHE: Mutex<Option<(PathBuf, SystemTime, vdf::Value)>> = Mutex::new(None);
+    let newest = steam_root_candidates().into_iter()
+        .flat_map(|root| std::fs::read_dir(root.join("userdata")).into_iter().flatten().flatten())
+        .map(|e| e.path().join("config").join("localconfig.vdf"))
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .max_by_key(|(t, _)| *t)?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !matches!(&*cache, Some((p, t, _)) if *p == newest.1 && *t == newest.0) {
+        let text = std::fs::read_to_string(&newest.1).ok()?;
+        *cache = Some((newest.1.clone(), newest.0, vdf::parse(&text)));
+    }
+    let root = &cache.as_ref()?.2;
+    let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"].iter().try_fold(root, |v, k| v.get_ci(k))?;
+    Some(apps.get_ci(&appid.to_string()).and_then(|a| a.get_ci("LaunchOptions")).and_then(|v| v.as_str()).unwrap_or("").to_string())
 }
 
 /// All Steam library folders (the main one plus any extra drives).

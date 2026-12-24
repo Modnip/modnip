@@ -87,6 +87,8 @@ pub struct GameDetail {
     pub preset_changed: bool,
     pub mods_dir: String,
     pub mods_dir_is_default: bool,
+    /// Mods update by themselves (a per-game setting, off by default).
+    pub auto_update: bool,
 }
 
 fn install_dir_for(game: &Game, state: &State, installed: &HashMap<u32, Installed>) -> Option<PathBuf> {
@@ -201,6 +203,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
         mods_dir_is_default: mods_dir == state.default_dir(key),
         mods_dir: mods_dir.to_string_lossy().into(),
+        auto_update: game.auto_update,
         mods,
     }
 }
