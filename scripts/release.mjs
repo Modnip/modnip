@@ -55,9 +55,14 @@ const manifest = {
 const latest = join(work, "latest.json");
 writeFileSync(latest, JSON.stringify(manifest, null, 2));
 
+// Tag the commit this build came from (on whatever branch), not the default branch's tip.
+// It must already be on GitHub, so the tag points at code people can see.
+const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const pushed = execFileSync("git", ["branch", "-r", "--contains", commit], { encoding: "utf8" }).trim();
+if (!pushed) { console.error("Push this commit to GitHub before releasing."); process.exit(1); }
 const notesFile = process.env.RELEASE_NOTES_FILE;
 const title = nightly ? `Modnip ${version} (nightly)` : `Modnip ${version} (beta)`;
-run("gh", ["release", "create", tag, exe, ...(nightly ? [] : [latest]), "--repo", repo, "--title", title,
+run("gh", ["release", "create", tag, exe, ...(nightly ? [] : [latest]), "--repo", repo, "--title", title, "--target", commit,
   ...(nightly ? ["--prerelease"] : []),
   ...(notesFile ? ["--notes-file", notesFile] : ["--notes", manifest.notes])]);
 
