@@ -262,6 +262,9 @@ pub struct Entry {
     pub summary: String,
     #[serde(default)]
     pub added: String,
+    /// For Minecraft: the version and loader the mods are for, like "1.7.10-forge".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub minecraft: String,
     pub mods: Vec<EntryMod>,
 }
 

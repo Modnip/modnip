@@ -22,6 +22,9 @@ pub struct Watch {
     /// The exact file name, when the browser extension said which download it is.
     #[serde(default)]
     pub file: Option<String>,
+    /// The loadout to add the mod to once it's in.
+    #[serde(default)]
+    pub loadout: Option<String>,
     #[serde(skip, default = "SystemTime::now")]
     pub since: SystemTime,
 }
@@ -121,8 +124,15 @@ pub fn run(found: impl Fn(Found)) {
             let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
             let mut list = WATCHES.lock().unwrap();
             let picked = best_match(&file, &list).map(|w| w.watch.clone());
+            // Minecraft mods are single .jar files.
+            let jar = file.to_lowercase().ends_with(".jar");
             let archive = crate::service::is_archive(&path);
             match picked {
+                Some(w) if jar && crate::minecraft::is_minecraft(&w.key) => {
+                    list.retain(|x| !(x.watch.key == w.key && x.watch.source == w.source && x.watch.id == w.id));
+                    drop(list);
+                    found(Found::Matched(w, path));
+                }
                 Some(w) => {
                     list.retain(|x| !(x.watch.key == w.key && x.watch.source == w.source && x.watch.id == w.id));
                     drop(list);
@@ -143,7 +153,7 @@ mod tests {
     use super::*;
 
     fn watching(name: &str) -> Watching {
-        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), file: None, since: SystemTime::now() }, started: Instant::now() }
+        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), file: None, loadout: None, since: SystemTime::now() }, started: Instant::now() }
     }
 
     #[test]

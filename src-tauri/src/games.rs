@@ -300,7 +300,7 @@ pub const GAMES: &[Game] = &[
         needs_manual_install: true,
         loader: None,
         link_children: false,
-        sources: &[Source::Modrinth],
+        sources: &[Source::Modrinth, Source::CurseForge { game_id: crate::platforms::CF_MINECRAFT, version_type: 0 }],
         battlenet: None,
         exe: None,
         finder: Some(crate::minecraft::find_minecraft),
@@ -431,6 +431,7 @@ pub fn mod_sites(game: &Game) -> Vec<(String, String)> {
             Source::Nexus(domain) => format!("https://www.nexusmods.com/{domain}"),
             Source::Thunderstore(community) => format!("https://thunderstore.io/c/{community}/"),
             Source::CurseForge { game_id: 1, .. } => "https://www.curseforge.com/wow/addons".into(),
+            Source::CurseForge { game_id: crate::platforms::CF_MINECRAFT, .. } => "https://www.curseforge.com/minecraft/search?class=mc-mods".into(),
             Source::CurseForge { .. } => "https://www.curseforge.com/".into(),
             Source::Modrinth => "https://modrinth.com/mods".into(),
         });

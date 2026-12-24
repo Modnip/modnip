@@ -226,11 +226,14 @@ pub async fn nexus_nxm(link: &crate::nxm::Link, api_key: &str) -> Result<NxmDown
 
 /// Stands for CurseForge's WoW Forever flavor, whose id is looked up by name.
 pub const CF_FOREVER: u32 = 0;
+/// CurseForge's game id for Minecraft. Its files are picked by Minecraft version and loader,
+/// not by a flavor.
+pub const CF_MINECRAFT: u32 = 432;
 
 /// CurseForge's id for a game flavor. Fixed ids pass through; CF_FOREVER is found in
 /// CurseForge's list of WoW flavors by name, so it keeps working if they renumber.
 pub async fn curseforge_flavor(game_id: u32, version_type: u32, key: &str) -> Result<u32, String> {
-    if version_type != CF_FOREVER {
+    if version_type != CF_FOREVER || game_id == CF_MINECRAFT {
         return Ok(version_type);
     }
     static FOUND: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -355,6 +358,112 @@ fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
         install_note,
         side: None,
     }
+}
+
+// CurseForge for Minecraft. Old files (like 1.7.10's) often don't name their loader: those
+// were made for Forge, the only loader then.
+
+/// CurseForge's number for a loader, used to filter searches.
+fn cf_loader_type(loader: &str) -> Option<u32> {
+    match loader { "forge" => Some(1), "fabric" => Some(4), "quilt" => Some(5), "neoforge" => Some(6), _ => None }
+}
+
+/// A file made for this Minecraft version and loader, going by the version names it lists.
+fn cf_file_fits(game_versions: &[String], target: &crate::minecraft::Target) -> bool {
+    let lower: Vec<String> = game_versions.iter().map(|v| v.to_lowercase()).collect();
+    if !lower.iter().any(|v| *v == target.version.to_lowercase()) {
+        return false;
+    }
+    let loaders = ["forge", "fabric", "quilt", "neoforge"];
+    let named: Vec<&String> = lower.iter().filter(|v| loaders.contains(&v.as_str())).collect();
+    if named.is_empty() { target.loader == "forge" } else { named.iter().any(|v| **v == target.loader) }
+}
+
+/// The newest file in a mod's own index for this target: (file id, file name).
+fn cf_mc_index(m: &Value, target: &crate::minecraft::Target) -> Option<(u64, String)> {
+    let want = cf_loader_type(&target.loader).map(u64::from);
+    m["latestFilesIndexes"].as_array()?.iter()
+        .filter(|f| f["gameVersion"].as_str() == Some(target.version.as_str()))
+        .find(|f| match f["modLoader"].as_u64() {
+            Some(l) if l > 0 => Some(l) == want,
+            _ => target.loader == "forge",
+        })
+        .map(|f| (f["fileId"].as_u64().unwrap_or_default(), s(&f["filename"])))
+}
+
+fn curseforge_mc_result(m: &Value, target: &crate::minecraft::Target) -> SearchResult {
+    let allowed = m["allowModDistribution"].as_bool() != Some(false);
+    let file = cf_mc_index(m, target);
+    let install_note = if !allowed {
+        Some("The author only allows downloads from CurseForge itself.".into())
+    } else if file.is_none() {
+        Some(format!("It has no version for Minecraft {} yet.", target.label()))
+    } else {
+        None
+    };
+    SearchResult {
+        source: "curseforge".into(),
+        // Just the mod: the file is picked for the Minecraft version when installing.
+        id: m["id"].as_u64().unwrap_or_default().to_string(),
+        name: s(&m["name"]),
+        author: m["authors"].get(0).map(|a| s(&a["name"])).unwrap_or_default(),
+        summary: s(&m["summary"]),
+        downloads: m["downloadCount"].as_f64().unwrap_or_default() as u64,
+        image: m["logo"]["thumbnailUrl"].as_str().map(str::to_string),
+        page_url: s(&m["links"]["websiteUrl"]),
+        version: file.as_ref().map(|f| f.1.clone()).unwrap_or_default(),
+        can_install: allowed && file.is_some(),
+        install_note,
+        side: None,
+    }
+}
+
+async fn curseforge_mc_search(query: &str, target: &crate::minecraft::Target, key: &str) -> Result<Vec<SearchResult>, String> {
+    // Forge files from before loaders were tagged would be left out by a loader filter.
+    let loader = match cf_loader_type(&target.loader) { Some(l) if target.loader != "forge" => format!("&modLoaderType={l}"), _ => String::new() };
+    let v = curseforge_get(
+        &format!(
+            "/v1/mods/search?gameId={CF_MINECRAFT}&classId=6&gameVersion={}{loader}&searchFilter={}&sortField=2&sortOrder=desc&pageSize=25",
+            url_encode(&target.version), url_encode(query)
+        ),
+        key,
+    ).await?;
+    Ok(v["data"].as_array().cloned().unwrap_or_default().iter().map(|m| curseforge_mc_result(m, target)).collect())
+}
+
+/// The newest CurseForge file of a Minecraft mod for this version and loader. Its `url` is
+/// empty when the author only allows downloads from CurseForge itself.
+pub async fn curseforge_mc_file(mod_id: &str, target: &crate::minecraft::Target, key: &str) -> Result<Option<ModrinthFile>, String> {
+    if !mod_id.chars().all(|c| c.is_ascii_digit()) || mod_id.is_empty() {
+        return Err("Unknown CurseForge mod.".into());
+    }
+    let v = curseforge_get(&format!("/v1/mods/{mod_id}/files?gameVersion={}&pageSize=50", url_encode(&target.version)), key).await?;
+    let mut files: Vec<Value> = v["data"].as_array().cloned().unwrap_or_default().into_iter()
+        .filter(|f| {
+            let gv: Vec<String> = f["gameVersions"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            cf_file_fits(&gv, target) && f["isAvailable"].as_bool() != Some(false)
+        })
+        .collect();
+    // Newest first; a full release (type 1) wins over betas and alphas.
+    files.sort_by_key(|f| std::cmp::Reverse((f["releaseType"].as_u64() == Some(1), f["id"].as_u64().unwrap_or_default())));
+    let Some(f) = files.first() else { return Ok(None) };
+    let requires = f["dependencies"].as_array().cloned().unwrap_or_default().iter()
+        .filter(|d| d["relationType"].as_u64() == Some(3))
+        .filter_map(|d| d["modId"].as_u64().map(|i| i.to_string()))
+        .collect();
+    let version = s(&f["displayName"]).trim_end_matches(".jar").to_string();
+    Ok(Some(ModrinthFile {
+        url: f["downloadUrl"].as_str().unwrap_or_default().to_string(),
+        filename: s(&f["fileName"]),
+        version: if version.is_empty() { s(&f["fileName"]) } else { version },
+        requires,
+    }))
+}
+
+/// Name a CurseForge mod by its number, for messages about the mods another one needs.
+pub async fn curseforge_mod_name(mod_id: &str, key: &str) -> Option<String> {
+    let v = curseforge_get(&format!("/v1/mods/{mod_id}"), key).await.ok()?;
+    v["data"]["name"].as_str().map(str::to_string)
 }
 
 async fn curseforge_download_url(id: &str, key: &str) -> Result<String, String> {
@@ -695,6 +804,7 @@ fn url_encode(text: &str) -> String {
         .collect()
 }
 
+#[derive(Default)]
 pub struct KeyInfo {
     pub nexus: Option<String>,
     pub nexus_premium: bool,
@@ -708,6 +818,9 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         Source::Nexus(domain) => nexus_search(domain, query, keys.nexus.is_some() && keys.nexus_premium).await,
         Source::CurseForge { game_id, version_type } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
+            if game_id == CF_MINECRAFT {
+                return curseforge_mc_search(query, need_target(keys)?, key).await;
+            }
             let found = match curseforge_flavor(game_id, version_type, key).await {
                 Ok(version_type) => curseforge_search(game_id, version_type, query, key).await,
                 Err(e) => Err(e),
@@ -732,6 +845,21 @@ pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<H
         }
         Source::CurseForge { game_id, version_type } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to look up CurseForge mods.")?;
+            if game_id == CF_MINECRAFT {
+                let target = need_target(keys)?;
+                for r in refs {
+                    let v = if r.chars().all(|c| c.is_ascii_digit()) {
+                        Some(curseforge_get(&format!("/v1/mods/{r}"), key).await?["data"].clone())
+                    } else {
+                        let v = curseforge_get(&format!("/v1/mods/search?gameId={CF_MINECRAFT}&classId=6&slug={}&pageSize=10", url_encode(r)), key).await?;
+                        v["data"].as_array().and_then(|a| a.iter().find(|m| m["slug"].as_str() == Some(r.as_str())).cloned())
+                    };
+                    if let Some(m) = v.filter(|m| m["gameId"].as_u64() == Some(CF_MINECRAFT as u64)) {
+                        found.insert(r.clone(), curseforge_mc_result(&m, target));
+                    }
+                }
+                return Ok(found);
+            }
             let version_type = curseforge_flavor(game_id, version_type, key).await?;
             for slug in refs {
                 let r = if slug.chars().all(|c| c.is_ascii_digit()) {
@@ -784,6 +912,15 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
         }
         Source::CurseForge { .. } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings.")?;
+            if !id.contains(':') {
+                // A Minecraft mod: its file for the chosen version.
+                let target = need_target(keys)?;
+                return match curseforge_mc_file(id, target, key).await? {
+                    Some(f) if !f.url.is_empty() => Ok(f.url),
+                    Some(_) => Err("The author only allows downloads from CurseForge itself.".into()),
+                    None => Err(format!("It has no version for Minecraft {} yet.", target.label())),
+                };
+            }
             curseforge_download_url(id, key).await
         }
         Source::Thunderstore(community) => thunderstore_download_url(community, id).await,
@@ -810,6 +947,42 @@ pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_minecraft_files_by_version_and_loader() {
+        let forge = crate::minecraft::Target::parse("1.7.10-forge").unwrap();
+        let fabric = crate::minecraft::Target::parse("1.21.4-fabric").unwrap();
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(cf_file_fits(&v(&["1.7.10"]), &forge), "old files without a loader are Forge's");
+        assert!(cf_file_fits(&v(&["1.7.10", "Forge"]), &forge));
+        assert!(!cf_file_fits(&v(&["1.7.2"]), &forge));
+        assert!(!cf_file_fits(&v(&["1.21.4"]), &fabric), "untagged isn't Fabric");
+        assert!(cf_file_fits(&v(&["1.21.4", "Fabric", "Quilt"]), &fabric));
+        assert!(!cf_file_fits(&v(&["1.21.4", "NeoForge"]), &fabric));
+    }
+
+    /// Looks DogCraft's mods up on CurseForge with the saved key. Run by hand.
+    #[tokio::test]
+    #[ignore]
+    async fn curseforge_minecraft_live() {
+        let keys = crate::keys::load(&crate::state::app_dir().join("keys.dat"));
+        let Some(key) = keys.get("curseforge").cloned() else { panic!("no CurseForge key saved") };
+        let target = crate::minecraft::Target::parse("1.7.10-forge").unwrap();
+        let names = std::env::var("CF_NAMES").unwrap_or_else(|_| "Doggy Talents".into());
+        for q in names.split('|') {
+            let found = curseforge_mc_search(q, &target, &key).await.unwrap();
+            let top: Vec<String> = found.iter().take(4).map(|r| format!("{} [{}] {} {}", r.name, r.page_url.rsplit('/').next().unwrap_or(""), if r.can_install { "ok" } else { "NO" }, r.version)).collect();
+            println!("{q} => {}", top.join(" ; "));
+        }
+        let slugs: Vec<String> = std::env::var("CF_SLUGS").unwrap_or_default().split('|').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        let keys = KeyInfo { curseforge: Some(key.clone()), minecraft: Some(target.clone()), ..Default::default() };
+        let found = lookup(Source::CurseForge { game_id: CF_MINECRAFT, version_type: 0 }, &slugs, &keys).await.unwrap();
+        for slug in &slugs {
+            let Some(r) = found.get(slug) else { println!("{slug}: NOT FOUND"); continue };
+            let file = curseforge_mc_file(&r.id, &target, &key).await.unwrap();
+            println!("{slug} ({}): {:?}", r.id, file.map(|f| (f.filename, f.requires, !f.url.is_empty())));
+        }
+    }
 
     #[test]
     fn spots_ids_pasted_as_curseforge_keys() {

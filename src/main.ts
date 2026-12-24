@@ -1836,11 +1836,18 @@ type Video = { id: string; url: string; title: string; channel: string; channelU
 type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
-  thumbnail: string; summary: string; added: string; mods: { url: string; name: string; group: string; note: string }[];
+  thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
 };
 type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
 type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
-type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean };
+type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string };
+
+/// "1.7.10-forge" → { version: "1.7.10", loader: "forge" }.
+function parseMcTarget(id?: string): { version: string; loader: string } | null {
+  const i = id?.lastIndexOf("-") ?? -1;
+  return id && i > 0 ? { version: id.slice(0, i), loader: id.slice(i + 1) } : null;
+}
+const MC_LOADER_NAMES: Record<string, string> = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge" };
 
 const CREATOR_REPO = "https://github.com/Modnip/creator-loadouts";
 let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
@@ -1926,10 +1933,18 @@ function creatorPage(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
   );
 }
 
+/// Says which Minecraft version a creator loadout is for, and that installing switches to it.
+function mcNote(id?: string): HTMLElement | null {
+  const mc = parseMcTarget(id);
+  if (!mc) return null;
+  const label = `Minecraft ${mc.version} · ${MC_LOADER_NAMES[mc.loader] ?? mc.loader}`;
+  return el("p", { class: "note small" }, `This loadout is for ${label}. Installing it switches Modnip to that version, and the launcher needs a ${label} installation to play it.`);
+}
+
 function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
   const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
   img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
-  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true };
+  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true, minecraft: e.minecraft };
   const open = () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id }));
   // The whole card opens the loadout; its own buttons still do their own thing.
   return el("li", {
@@ -2078,7 +2093,7 @@ async function openForDownload(game: Game, source: string, id: string, name: str
     if (c === "never" || c === "always") localStorage.setItem("watchDownloads", c);
     watch = c === "yes" || c === "always";
   }
-  if (watch && await call("watch_download", { key: game.key, source, id, name, file: null }) !== undefined) toast(`Watching Downloads for ${name}`);
+  if (watch && await call("watch_download", { key: game.key, source, id, name, file: null, loadout: null }) !== undefined) toast(`Watching Downloads for ${name}`);
   call("open_page", { url: pageUrl });
 }
 
@@ -2132,9 +2147,9 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     const kept = mods.filter((m) => have(m)).length;
     save.lastChild!.textContent = todo ? `Install ${plural(todo, "mod")} and save` : "Save loadout";
     (save as HTMLButtonElement).disabled = !name.value.trim() || (todo === 0 && kept === 0);
-    const manual = mods.filter((m) => !have(m) && !ready(m)).length;
+    const manual = mods.filter((m) => !have(m) && !ready(m) && m.result).length;
     if (!status.dataset.busy) status.textContent = manual
-      ? `${plural(manual, "mod")} can't be installed by Modnip. Download them from their site, add them with Add zip, then add them to the loadout with Edit loadout.`
+      ? `${plural(manual, "mod")} can't be downloaded by Modnip. After saving, Modnip offers to open their pages and adds each one to the loadout once you've downloaded it.`
       : "";
   };
   name.addEventListener("input", update);
@@ -2144,6 +2159,13 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     (save as HTMLButtonElement).disabled = true;
     status.dataset.busy = "1";
     const todo = [...chosen].filter((i) => !have(mods![i]));
+    // A Minecraft loadout made for one version: switch to it first, so the right files come.
+    const mc = parseMcTarget(info.minecraft);
+    if (mc) {
+      const c = await call<Changed>("set_minecraft_target", mc);
+      if (!c) { delete status.dataset.busy; update(); return; }
+      detail = c.detail;
+    }
     let done = 0, failed = 0;
     for (const i of todo) {
       const r = mods[i].result!;
@@ -2167,8 +2189,26 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
       detail = r.detail;
       close();
       toast(`Saved the loadout “${name.value.trim()}” with ${plural(names.length, "mod")}${failed ? `; ${failed} failed to install` : ""}.`);
+      await offerManualDownloads(name.value.trim());
     }
     renderMain();
+  }
+
+  /** Mods Modnip can't download: open their pages, and add each to the loadout once downloaded. */
+  async function offerManualDownloads(loadout: string) {
+    const manual = (mods ?? []).filter((m) => m.result && !have(m) && !ready(m));
+    if (!manual.length) return;
+    const list = manual.map((m) => m.result!.name).join(", ");
+    const c = await choiceDialog(`Download ${plural(manual.length, "mod")} by hand?`,
+      `Modnip can't download ${list} itself. It can open ${manual.length === 1 ? "its page" : "their pages"} and watch your Downloads folder for 30 minutes, adding each one to “${loadout}” as soon as you've downloaded it.`,
+      [["no", "Not now"], ["yes", "Open and watch"]]);
+    if (c !== "yes") return;
+    for (const m of manual) {
+      const r = m.result!;
+      await call("watch_download", { key: game.key, source: r.source, id: r.id, name: r.name, file: null, loadout });
+      await call("open_page", { url: r.pageUrl || m.link.url });
+    }
+    toast(`Watching Downloads for ${plural(manual.length, "mod")}`);
   }
 
   function suggest() {
@@ -2200,6 +2240,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     head,
     // A loadout from the shared list keeps its creator's name (the dialog's title).
     info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
+    mcNote(info.minecraft),
     rows,
     el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
     status,
@@ -3066,8 +3107,8 @@ async function downloadsChanged(key: string) {
   const d = await invoke<Detail>("get_detail", { key }).catch(() => undefined);
   if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
 }
-listen<{ key: string; name: string; mod: string; file: string }>("download-added", (e) => {
-  toast(`Added ${e.payload.mod} from your Downloads`); downloadsChanged(e.payload.key);
+listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null }>("download-added", (e) => {
+  toast(`Added ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
 }).catch(() => {});
 listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
 listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});

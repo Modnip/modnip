@@ -139,6 +139,10 @@ pub async fn check_game(
             Source::Nexus(domain) => nexus(game, domain, &mine, origins, mod_names, keys).await,
             Source::Thunderstore(community) => thunderstore(game, community, &mine, origins, mod_names).await,
             Source::Modrinth => modrinth(&mine, origins, mod_names, keys).await,
+            Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } => match keys.curseforge.as_deref() {
+                Some(key) => curseforge_mc(&mine, origins, mod_names, keys, key).await,
+                None => Err("Add a CurseForge API key in Settings to check CurseForge mods for updates.".into()),
+            },
             Source::CurseForge { game_id, version_type } => match keys.curseforge.as_deref() {
                 Some(key) => match crate::platforms::curseforge_flavor(game_id, version_type, key).await {
                     Ok(version_type) => curseforge(game, version_type, key, &mine, origins, mod_names).await,
@@ -205,6 +209,70 @@ async fn modrinth(
             update,
             update_id: update.then(|| id.clone()),
             update_note: file.is_none().then(|| format!("It has no version for Minecraft {} yet.", target.label())),
+            dependencies: deps,
+        });
+    }
+    Ok(out)
+}
+
+/// Minecraft mods from CurseForge, checked against their file for the chosen version.
+async fn curseforge_mc(
+    mine: &[(&String, &Origin)],
+    origins: &BTreeMap<String, Origin>,
+    mod_names: &[String],
+    keys: &KeyInfo,
+    key: &str,
+) -> Result<Vec<ModSiteInfo>, String> {
+    let target = keys.minecraft.as_ref().ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+    let ids: Vec<u64> = mine.iter().filter_map(|(_, o)| base_id("curseforge", &o.id).parse().ok()).collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mods = curseforge_post("/v1/mods", key, json!({ "modIds": ids })).await?;
+    let mods = mods["data"].as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for (name, origin) in mine {
+        let id = base_id("curseforge", &origin.id);
+        let Some(m) = mods.iter().find(|m| m["id"].as_u64().map(|i| i.to_string()) == Some(id.clone())) else { continue };
+        let file = platforms::curseforge_mc_file(&id, target, key).await?;
+        let installed = origin.versions.get(&target.id()).cloned().unwrap_or_default();
+        let latest = file.as_ref().map(|f| f.version.clone()).unwrap_or_default();
+        let update = file.as_ref().is_some_and(|f| !f.url.is_empty()) && !installed.is_empty() && latest != installed;
+        let requires = file.as_ref().map(|f| f.requires.clone()).unwrap_or_default();
+        let dep_ids: Vec<u64> = requires.iter().filter_map(|d| d.parse().ok()).collect();
+        let dep_mods = if dep_ids.is_empty() { Value::Null } else { curseforge_post("/v1/mods", key, json!({ "modIds": dep_ids })).await.unwrap_or(Value::Null) };
+        let deps = dep_mods["data"].as_array().cloned().unwrap_or_default().iter().map(|d| {
+            let (dep_id, title) = (d["id"].as_u64().unwrap_or_default().to_string(), s(&d["name"]));
+            Dependency {
+                installed: is_installed("curseforge", &dep_id, &title, origins, mod_names),
+                loader: false,
+                install_id: Some(dep_id),
+                name: title,
+                source: "curseforge".into(),
+                version: String::new(),
+                page_url: s(&d["links"]["websiteUrl"]),
+                required: true,
+            }
+        }).collect();
+        let page = s(&m["links"]["websiteUrl"]);
+        out.push(ModSiteInfo {
+            mod_name: (*name).clone(),
+            source: "curseforge".into(),
+            title: s(&m["name"]),
+            author: m["authors"].get(0).map(|a| s(&a["name"])).unwrap_or_default(),
+            summary: s(&m["summary"]),
+            files_url: format!("{page}/files"),
+            page_url: page,
+            image: m["logo"]["thumbnailUrl"].as_str().map(str::to_string),
+            installed_version: installed,
+            latest_version: latest,
+            update,
+            update_id: update.then(|| id.clone()),
+            update_note: match &file {
+                None => Some(format!("It has no version for Minecraft {} yet.", target.label())),
+                Some(f) if f.url.is_empty() => Some("The author only allows downloads from CurseForge itself.".into()),
+                _ => None,
+            },
             dependencies: deps,
         });
     }

@@ -1194,7 +1194,7 @@ fn source_for_link(game: &games::Game, l: &creator::ModLink) -> Result<Source, S
         .find(|s| match s {
             Source::Nexus(domain) => domain.eq_ignore_ascii_case(&l.site_game),
             Source::Thunderstore(community) => l.site_game.is_empty() || community.eq_ignore_ascii_case(&l.site_game),
-            Source::CurseForge { game_id, .. } => *game_id == 1 && l.site_game == "wow",
+            Source::CurseForge { game_id, .. } => (*game_id == 1 && l.site_game == "wow") || (*game_id == platforms::CF_MINECRAFT && l.site_game == "minecraft"),
             Source::Modrinth => l.site_game.is_empty() || l.site_game == "minecraft",
         })
         .ok_or_else(|| format!("This link is for another game ({}).", l.site_game))
@@ -1225,8 +1225,16 @@ async fn look_up_mod_page(key: String, url: String, app: TauriState<'_, AppState
 
 /// Look up each link on its mod site, asking each site once.
 async fn resolve_links(app: &AppState, key: &str, links: Vec<creator::ModLink>) -> CmdResult<Vec<CreatorMod>> {
+    resolve_links_for(app, key, links, None).await
+}
+
+/// Like `resolve_links`, for a given Minecraft version and loader instead of the chosen one.
+async fn resolve_links_for(app: &AppState, key: &str, links: Vec<creator::ModLink>, target: Option<minecraft::Target>) -> CmdResult<Vec<CreatorMod>> {
     let game = game_or_err(key)?;
-    let keys = key_info(app);
+    let mut keys = key_info(app);
+    if target.is_some() {
+        keys.minecraft = target;
+    }
     let mut groups: Vec<(Source, Vec<String>)> = Vec::new();
     let mut problems: Vec<Option<String>> = Vec::new();
     for l in &links {
@@ -1340,8 +1348,8 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
             game.sources.iter().find(|s| s.id() == o.source).map(|s| match s {
                 Source::Nexus(d) => d.to_string(),
                 Source::Thunderstore(c) => c.to_string(),
+                Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } | Source::Modrinth => "minecraft".to_string(),
                 Source::CurseForge { .. } => "wow".to_string(),
-                Source::Modrinth => "minecraft".to_string(),
             }).map(|sg| (o, sg))
         });
         match site_game {
@@ -1377,12 +1385,13 @@ fn save_loadout_file(key: String, name: String, path: String, app: TauriState<Ap
 
 /// Watch the Downloads folder for a mod being downloaded by hand, and add it when it's done.
 #[tauri::command]
-fn watch_download(key: String, source: String, id: String, name: String, file: Option<String>, app_handle: tauri::AppHandle) -> CmdResult<String> {
+fn watch_download(key: String, source: String, id: String, name: String, file: Option<String>, loadout: Option<String>, app_handle: tauri::AppHandle) -> CmdResult<String> {
     game_or_err(&key)?;
     let folder = downloads::folder().ok_or("Couldn't find your Downloads folder.")?;
     // Only a bare file name in the Downloads folder.
     let file = file.filter(|f| !f.is_empty() && !f.contains(['/', '\\']) && f != "." && f != "..");
-    if downloads::add(downloads::Watch { key, source, id, name, file, since: std::time::SystemTime::now() }) {
+    let loadout = loadout.filter(|l| !l.trim().is_empty());
+    if downloads::add(downloads::Watch { key, source, id, name, file, loadout, since: std::time::SystemTime::now() }) {
         std::thread::spawn(move || downloads::run(|found| downloaded(&app_handle, found)));
     }
     Ok(folder.to_string_lossy().to_string())
@@ -1397,16 +1406,23 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
             let app = handle.state::<AppState>();
             let added = {
                 let mut data = app.data.lock().unwrap();
-                service::add_mod_zip(&data, &w.key, &path, None).map_err(err).and_then(|added| {
+                let jar = minecraft::is_minecraft(&w.key) && file(&path).to_lowercase().ends_with(".jar");
+                let added = if jar { add_mc_jar(&mut data, &w, &path) } else {
+                    service::add_mod_zip(&data, &w.key, &path, None).map_err(err).map(|added| {
+                        data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
+                        added
+                    })
+                };
+                added.and_then(|added| {
                     service::set_enabled(&mut data, &w.key, &added, true);
-                    data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
+                    if let Some(l) = &w.loadout { add_to_loadout(&mut data, &w.key, l, &added); }
                     finish(&app, &mut data, &w.key, Vec::new()).map(|_| added)
                 })
             };
             match added {
                 Ok(name) => {
                     applog::info("downloads", &format!("Added {name} from {}", file(&path)));
-                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path) }));
+                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path), "loadout": w.loadout }));
                 }
                 Err(e) => {
                     applog::error("downloads", &e);
@@ -1420,6 +1436,40 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
         }
         downloads::Found::Unmatched(path) => {
             let _ = handle.emit("download-unmatched", serde_json::json!({ "file": file(&path) }));
+        }
+    }
+}
+
+/// Keep a Minecraft .jar from Downloads the way downloaded ones are: in
+/// `<mod>/<version>-<loader>/`, for the chosen version.
+fn add_mc_jar(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<String> {
+    let target = service::mc_target(data, &w.key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+    let filename = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let existing = data.game_ref(&w.key)
+        .and_then(|g| g.origins.iter().find(|(_, o)| o.source == w.source && o.id == w.id).map(|(n, _)| n.clone()));
+    let folder = existing.unwrap_or_else(|| {
+        let clean = clean_name(&w.name);
+        if clean.is_empty() { clean_name(filename.trim_end_matches(".jar")) } else { clean }
+    });
+    let keep = data.central_dir(&w.key).join(&folder).join(target.id());
+    let _ = std::fs::remove_dir_all(&keep);
+    std::fs::create_dir_all(&keep).map_err(err)?;
+    std::fs::copy(path, keep.join(&filename)).map_err(err)?;
+    let version = filename.trim_end_matches(".jar").to_string();
+    let origin = data.game(&w.key).origins.entry(folder.clone()).or_default();
+    origin.source = w.source.clone();
+    origin.id = w.id.clone();
+    origin.version = version.clone();
+    origin.versions.insert(target.id(), version);
+    Ok(folder)
+}
+
+/// Add a mod to a saved loadout, when that loadout exists.
+fn add_to_loadout(data: &mut state::State, key: &str, loadout: &str, name: &str) {
+    if let Some(p) = data.game(key).presets.iter_mut().find(|p| p.name == loadout) {
+        if !p.mods.iter().any(|m| m == name) {
+            p.mods.push(name.to_string());
+            p.updated = service::now();
         }
     }
 }
@@ -1438,7 +1488,8 @@ async fn creator_catalogue(key: String, force: Option<bool>) -> CmdResult<creato
 #[tauri::command]
 async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
     let entry = creator::catalogue(false).await?.loadouts.into_iter().find(|e| e.id == id && e.game == key).ok_or("That loadout isn't in the list any more.")?;
-    resolve_links(&app, &key, entry.mods.iter().filter_map(creator::EntryMod::link).collect()).await
+    let target = minecraft::is_minecraft(&key).then(|| minecraft::Target::parse(&entry.minecraft)).flatten();
+    resolve_links_for(&app, &key, entry.mods.iter().filter_map(creator::EntryMod::link).collect(), target).await
 }
 
 #[tauri::command]
@@ -1481,8 +1532,8 @@ async fn install_mod(
     version: String,
     app: TauriState<'_, AppState>,
 ) -> CmdResult<Changed> {
-    if source == "modrinth" {
-        return install_modrinth(&app, &key, &id, &name).await;
+    if key == minecraft::KEY && is_mc_source(&source) {
+        return install_mc(&app, &key, &source, &id, &name).await;
     }
     let src = source_for(&key, &source)?;
     let url = platforms::download_url(src, &id, &key_info(&app)).await?;
@@ -1499,8 +1550,24 @@ async fn install_mod(
 
 /// Download a Minecraft mod's newest file for the chosen version and loader into
 /// `<mod>/<version>-<loader>/`, turn it on, and do the same for the mods it needs.
+/// Minecraft mods come from Modrinth or CurseForge, with files picked for the chosen version.
+fn is_mc_source(source: &str) -> bool {
+    source == "modrinth" || source == "curseforge"
+}
+
+#[cfg(test)]
 async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) -> CmdResult<Changed> {
+    install_mc(app, key, "modrinth", project, name).await
+}
+
+async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name: &str) -> CmdResult<Changed> {
     let target = service::mc_target(&app.data.lock().unwrap(), key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+    let cf_key = if source == "curseforge" {
+        Some(key_info(app).curseforge.ok_or("Add a CurseForge API key in Settings to install CurseForge mods.")?)
+    } else {
+        None
+    };
+    let site = if source == "curseforge" { "CurseForge" } else { "Modrinth" };
     let mut queue: Vec<(String, String, Option<String>)> = vec![(project.to_string(), name.to_string(), None)];
     let mut seen = std::collections::BTreeSet::new();
     let (mut notes, mut warnings) = (Vec::new(), Vec::new());
@@ -1513,7 +1580,7 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
         let existing = {
             let data = app.data.lock().unwrap();
             let g = data.game_ref(key);
-            g.and_then(|g| g.origins.iter().find(|(_, o)| o.source == "modrinth" && o.id == id).map(|(n, _)| n.clone()))
+            g.and_then(|g| g.origins.iter().find(|(_, o)| o.source == source && o.id == id).map(|(n, _)| n.clone()))
         };
         if !first {
             if let Some(n) = &existing {
@@ -1524,14 +1591,24 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
                 }
             }
         }
-        let Some(file) = platforms::modrinth_file(&id, &target).await? else {
+        let file = match &cf_key {
+            Some(k) => platforms::curseforge_mc_file(&id, &target, k).await?,
+            None => platforms::modrinth_file(&id, &target).await?,
+        };
+        let Some(file) = file else {
             let msg = format!("{title} has no version for Minecraft {} yet.", target.label());
             if first { return Err(msg); }
             warnings.push(match &needed_by { Some(by) => format!("{msg} {by} needs it, so it may not work."), None => msg });
             continue;
         };
+        if file.url.is_empty() && cf_key.is_some() {
+            let msg = format!("{title}'s author only allows downloads from CurseForge itself, so download it from its page. Modnip can add it from your Downloads folder.");
+            if first { return Err(msg); }
+            warnings.push(match &needed_by { Some(by) => format!("{msg} {by} needs it."), None => msg });
+            continue;
+        }
         if !file.url.starts_with("https://") || !file.filename.to_lowercase().ends_with(".jar") || file.filename.contains(['/', '\\']) {
-            let msg = format!("{title}'s file on Modrinth isn't a .jar, so it was skipped.");
+            let msg = format!("{title}'s file on {site} isn't a .jar, so it was skipped.");
             if first { return Err(msg); }
             warnings.push(msg);
             continue;
@@ -1540,8 +1617,11 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
             let clean = clean_name(&title);
             if clean.is_empty() { id.clone() } else { clean }
         });
-        let side = platforms::modrinth_projects(std::slice::from_ref(&id)).await.ok()
-            .and_then(|v| v.first().map(platforms::modrinth_side)).unwrap_or_default();
+        // CurseForge doesn't say whether a mod is for players or servers.
+        let side = if cf_key.is_some() { String::new() } else {
+            platforms::modrinth_projects(std::slice::from_ref(&id)).await.ok()
+                .and_then(|v| v.first().map(platforms::modrinth_side)).unwrap_or_default()
+        };
         let central = app.data.lock().unwrap().central_dir(key);
         // Downloaded beside where it's kept, so moving it into place is instant.
         let temp = central.join(format!(".incoming-{}", file.filename));
@@ -1557,7 +1637,7 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
             let mut data = app.data.lock().unwrap();
             service::set_enabled(&mut data, key, &folder, true);
             let origin = data.game(key).origins.entry(folder.clone()).or_default();
-            origin.source = "modrinth".into();
+            origin.source = source.into();
             origin.id = id.clone();
             origin.version = file.version.clone();
             origin.versions.insert(target.id(), file.version.clone());
@@ -1567,10 +1647,17 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
         if let Some(by) = &needed_by {
             notes.push(format!("Also installed {folder}, which {by} needs."));
         }
-        let names = platforms::modrinth_projects(&file.requires).await.unwrap_or_default();
-        for dep in &file.requires {
-            let dep_title = names.iter().find(|p| platforms::s(&p["id"]) == *dep).map(|p| platforms::s(&p["title"])).unwrap_or_else(|| dep.clone());
-            queue.push((dep.clone(), dep_title, Some(folder.clone())));
+        if let Some(k) = &cf_key {
+            for dep in &file.requires {
+                let dep_title = platforms::curseforge_mod_name(dep, k).await.unwrap_or_else(|| dep.clone());
+                queue.push((dep.clone(), dep_title, Some(folder.clone())));
+            }
+        } else {
+            let names = platforms::modrinth_projects(&file.requires).await.unwrap_or_default();
+            for dep in &file.requires {
+                let dep_title = names.iter().find(|p| platforms::s(&p["id"]) == *dep).map(|p| platforms::s(&p["title"])).unwrap_or_else(|| dep.clone());
+                queue.push((dep.clone(), dep_title, Some(folder.clone())));
+            }
         }
         first = false;
     }
@@ -1650,7 +1737,7 @@ async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInf
         let data = app.data.lock().unwrap();
         let central = data.central_dir(minecraft::KEY);
         data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
-            .filter(|n| g.origins.get(*n).is_some_and(|o| o.source == "modrinth"))
+            .filter(|n| g.origins.get(*n).is_some_and(|o| is_mc_source(&o.source)))
             .filter(|n| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
             .cloned().collect()).unwrap_or_default()
     };
@@ -1840,17 +1927,17 @@ async fn minecraft_get_missing(app: TauriState<'_, AppState>) -> CmdResult<Chang
 }
 
 async fn get_missing_mc(app: &AppState) -> CmdResult<Changed> {
-    let wanted: Vec<(String, String)> = {
+    let wanted: Vec<(String, String, String)> = {
         let data = app.data.lock().unwrap();
         let target = service::mc_target(&data, minecraft::KEY).ok_or("Choose a Minecraft version first.")?;
         let central = data.central_dir(minecraft::KEY);
         data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
-            .filter_map(|n| g.origins.get(n).filter(|o| o.source == "modrinth").map(|o| (n.clone(), o.id.clone())))
-            .filter(|(n, _)| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
+            .filter_map(|n| g.origins.get(n).filter(|o| is_mc_source(&o.source)).map(|o| (n.clone(), o.source.clone(), o.id.clone())))
+            .filter(|(n, _, _)| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
             .collect()).unwrap_or_default()
     };
     let (mut got, mut warnings, mut notes) = (0, Vec::new(), Vec::new());
-    for (name, id) in &wanted {
+    for (name, source, id) in &wanted {
         // A mod another one needed may have come in already.
         let have = {
             let data = app.data.lock().unwrap();
@@ -1861,12 +1948,12 @@ async fn get_missing_mc(app: &AppState) -> CmdResult<Changed> {
             got += 1;
             continue;
         }
-        match install_modrinth(app, minecraft::KEY, id, name).await {
+        match install_mc(app, minecraft::KEY, source, id, name).await {
             Ok(c) => {
                 got += 1;
                 warnings.extend(c.warnings);
                 // Only mods that weren't here before are news.
-                notes.extend(c.notes.into_iter().filter(|n| !wanted.iter().any(|(w, _)| n.contains(&format!("installed {w},")))));
+                notes.extend(c.notes.into_iter().filter(|n| !wanted.iter().any(|(w, _, _)| n.contains(&format!("installed {w},")))));
             }
             Err(e) => warnings.push(e),
         }
@@ -1988,9 +2075,9 @@ async fn update_one(app: &AppState, key: String, name: String) -> CmdResult<Chan
     let game = game_or_err(&key)?;
     let (origins, names) = origins_and_names(&app, &key);
     let origin = origins.get(&name).cloned().ok_or("Modnip doesn't know where this mod came from, so it can't update it.")?;
-    if origin.source == "modrinth" {
+    if key == minecraft::KEY && is_mc_source(&origin.source) {
         // Gets the newest file for the chosen Minecraft version, in place of the one kept for it.
-        return install_modrinth(&app, &key, &origin.id, &name).await;
+        return install_mc(&app, &key, &origin.source, &origin.id, &name).await;
     }
     let one = std::collections::BTreeMap::from([(name.clone(), origin.clone())]);
     let keys = key_info(&app);
@@ -2505,6 +2592,73 @@ mod tests {
         let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn downloaded_minecraft_jars_join_their_loadout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut data = State::default();
+        data.central_root = tmp.path().join("store").to_string_lossy().into();
+        data.game(minecraft::KEY).mc_target = "1.7.10-forge".into();
+        data.game(minecraft::KEY).presets.push(state::Preset { name: "DogCraft".into(), mods: vec!["Chisel".into()], ..Default::default() });
+        let jar = tmp.path().join("Decocraft-2.4.2_1.7.10.jar");
+        std::fs::write(&jar, "jar").unwrap();
+        let w = downloads::Watch { key: minecraft::KEY.into(), source: "curseforge".into(), id: "79616".into(), name: "Decocraft".into(), file: None, loadout: Some("DogCraft".into()), since: std::time::SystemTime::now() };
+        let name = add_mc_jar(&mut data, &w, &jar).unwrap();
+        assert_eq!(name, "Decocraft");
+        assert!(data.central_dir(minecraft::KEY).join("Decocraft/1.7.10-forge/Decocraft-2.4.2_1.7.10.jar").is_file());
+        let o = &data.game(minecraft::KEY).origins["Decocraft"];
+        assert_eq!((o.source.as_str(), o.id.as_str()), ("curseforge", "79616"));
+        assert_eq!(o.versions["1.7.10-forge"], "Decocraft-2.4.2_1.7.10");
+        add_to_loadout(&mut data, minecraft::KEY, "DogCraft", &name);
+        add_to_loadout(&mut data, minecraft::KEY, "DogCraft", &name);
+        add_to_loadout(&mut data, minecraft::KEY, "Missing", &name);
+        assert_eq!(data.game(minecraft::KEY).presets[0].mods, vec!["Chisel", "Decocraft"]);
+    }
+
+    /// Installs real 1.7.10 Forge mods from CurseForge with the saved key. Run by hand.
+    #[tokio::test]
+    #[ignore]
+    async fn minecraft_curseforge_live() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mc = tmp.path().join(".minecraft");
+        std::fs::create_dir_all(mc.join("mods")).unwrap();
+        std::fs::write(mc.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+        let mut data = State::default();
+        data.central_root = tmp.path().join("store").to_string_lossy().into();
+        data.game(minecraft::KEY).install_dir = mc.to_string_lossy().into();
+        data.game(minecraft::KEY).mc_target = "1.7.10-forge".into();
+        let keys = crate::keys::load(&state::app_dir().join("keys.dat"));
+        let app = AppState {
+            path: tmp.path().join("state.json"),
+            keys_path: tmp.path().join("keys.dat"),
+            data: Mutex::new(data),
+            keys: Mutex::new(keys),
+            nexus_premium: Mutex::new(false),
+            syncing: std::sync::atomic::AtomicBool::new(false),
+            pending_link: Mutex::new(None),
+            pending_update: Mutex::new(None),
+        };
+        // NotEnoughItems needs CodeChickenCore, so both come in.
+        let c = install_mc(&app, minecraft::KEY, "curseforge", "222211", "NotEnoughItems").await.unwrap();
+        println!("notes: {:?} warnings: {:?}", c.notes, c.warnings);
+        let store = app.data.lock().unwrap().central_dir(minecraft::KEY);
+        for m in ["NotEnoughItems", "CodeChickenCore"] {
+            let files = minecraft::files_for(&store.join(m), minecraft::Target::parse("1.7.10-forge").as_ref());
+            println!("{m}: {:?}", files.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>());
+            assert_eq!(files.len(), 1);
+        }
+        let jars: Vec<String> = std::fs::read_dir(mc.join("mods")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        println!("in game: {jars:?}");
+        assert_eq!(jars.len(), 2);
+        // Decocraft's author only allows CurseForge's own downloads.
+        let e = install_mc(&app, minecraft::KEY, "curseforge", "79616", "Decocraft").await.err().expect("Decocraft should be refused");
+        println!("decocraft: {e}");
+        assert!(e.contains("only allows downloads from CurseForge"));
+        let (origins, names) = origins_and_names(&app, minecraft::KEY);
+        let (info, problems) = modinfo::check_game(game_or_err(minecraft::KEY).unwrap(), &origins, &names, &key_info(&app)).await;
+        println!("updates: {:?} problems: {problems:?}", info.iter().map(|i| (i.mod_name.clone(), i.installed_version.clone(), i.latest_version.clone(), i.update)).collect::<Vec<_>>());
+        assert!(info.iter().all(|i| !i.update));
     }
 
     /// Installs real Minecraft mods from Modrinth into a practice .minecraft folder.
