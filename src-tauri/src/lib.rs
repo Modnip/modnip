@@ -794,7 +794,7 @@ fn save_preset_of(key: String, name: String, mods: Vec<String>, app: TauriState<
 fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let missing = service::use_preset(&mut data, &key, &name)?;
-    let warnings = missing.iter().map(|m| format!("{m} is in this preset but no longer installed.")).collect();
+    let warnings = missing.iter().map(|m| format!("{m} is in this loadout but no longer installed.")).collect();
     finish(&app, &mut data, &key, warnings)
 }
 
@@ -1265,7 +1265,7 @@ async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
     let mut data = app.data.lock().unwrap();
     match sync::merge_presets(&mut data, &root) {
         Ok(n) => report.presets_in = n,
-        Err(e) => report.errors.push(format!("Presets: {e}")),
+        Err(e) => report.errors.push(format!("Loadouts: {e}")),
     }
     data.last_sync = service::now();
     save(app, &data)?;

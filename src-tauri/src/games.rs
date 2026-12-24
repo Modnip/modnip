@@ -85,7 +85,7 @@ pub const GAMES: &[Game] = &[
     },
     Game {
         key: "wow-forever",
-        name: "World of Warcraft Forever",
+        name: "World of Warcraft: Forever",
         steam_appid: None,
         mods_subdir: r"_forever_\Interface\AddOns",
         documents_subdir: None,

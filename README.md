@@ -4,7 +4,7 @@ One app for managing mods across Steam games, World of Warcraft addons and Fligh
 
 Modnip is in **beta**: it works, but expect rough edges. Please use **Report a problem** in the app when something goes wrong.
 
-![Modnip showing World of Warcraft Forever](docs/screenshot.png)
+![Modnip showing World of Warcraft: Forever](docs/screenshot.png)
 
 ## Games
 
@@ -19,7 +19,7 @@ Modnip is in **beta**: it works, but expect rough edges. Please use **Report a p
 | Flight Simulator 2020 | Steam | | `Community` |
 | Flight Simulator 2024 | Steam | | `Community` |
 | World of Warcraft | Battle.net | | `_retail_\Interface\AddOns` |
-| World of Warcraft Forever | Battle.net | | `_forever_\Interface\AddOns` |
+| World of Warcraft: Forever | Battle.net | | `_forever_\Interface\AddOns` |
 | Halo: Combat Evolved (2003 PC, beta) | PC disc | HaloCEVR (can be installed for you, from GitHub) | the game folder |
 | Freelancer (beta) | PC disc | Freelancer Mod Manager (FLMM 1.31) activates mods | FLMM's `mods` folder |
 
@@ -34,9 +34,9 @@ Any game's mods folder can be changed in that game's settings.
 - Keeps each game's mods in one folder. Add mods from a .zip or .7z file or a folder (Add zip opens in your Downloads folder), drag them onto the window, or search and install them from the Browse mods tab.
 - Nexus's **Mod Manager Download** button can install straight into Modnip, for free and Premium accounts alike. Turn it on in Settings → Mod sites; it needs your Nexus API key. Only one app can own these links, so Modnip remembers the app that had them (such as Vortex) and gives them back when you turn it off or uninstall.
 - Turning a mod on links it into the game's mods folder with a folder junction, so each mod lives in one place. Turning it off removes only the link. WoW addon downloads with several addon folders get one link per folder.
-- Presets: save the mods that are on under a name, and switch between presets in one click. The pencil next to a preset renames it and changes which mods it turns on.
+- Loadouts (called presets before 0.11): save the mods that are on under a name, and switch between loadouts in one click. The pencil next to a loadout renames it and changes which mods it turns on.
 - Top mods: each game's most popular mods on each site, without searching.
-- Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a preset.
+- Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a loadout.
 - Remembers where each installed mod came from and its version, and shows the version in the mod list.
 - Click a mod's name for its details: the site's title, author, picture and summary, installed and newest version, when it was added, its files and size, and buttons to open its folder or its page.
 - Dependencies: the details show what a mod needs and whether you have it. Missing mods can be installed in one click (or opened on their site), and a mod that's missing something gets a **needs** tag in the list.
@@ -59,7 +59,7 @@ Any game's mods folder can be changed in that game's settings.
 - Notices changes made outside the app (a loader installed, mods copied in) within a few seconds.
 - **Mod site** opens the game's page on its mod site, with a menu to pick the site when a game has more than one.
 - Each game's page shows its store (Steam or Battle.net), linking to its store page.
-- Backup folder: copies mods, presets and custom artwork to a folder you choose, on this PC or on a network share Modnip signs in to itself, and brings in what other PCs added. See below.
+- Backup folder: copies mods, loadouts and custom artwork to a folder you choose, on this PC or on a network share Modnip signs in to itself, and brings in what other PCs added. See below.
 - Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons, or made wider or narrower by dragging its edge (double-click the edge to reset).
 - Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group. Click a group's heading (Favorites, Installed) to fold it; the app remembers which are folded.
 - The window opens at the size and place it had last time (or maximized), as long as that's still on a connected screen.
@@ -82,7 +82,7 @@ Modnip is free and open source (GPL-3.0), and every feature is free. If it saves
 | CurseForge | World of Warcraft, WoW Forever (CurseForge's Forever flavor) | Required (free, from console.curseforge.com) | When the author allows it |
 | Thunderstore | Silksong, Valheim | None | Yes |
 
-World of Warcraft Forever has no mod site yet; add its addons by zip or folder.
+World of Warcraft: Forever gets its addons from CurseForge (Forever flavor), or by zip or folder.
 
 Keys are entered in Settings, checked with the site, and stored encrypted with Windows DPAPI in the app's data folder.
 
@@ -93,11 +93,11 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 | Path | Contents |
 |---|---|
 | `<Game name>\\<mod>\\` | One folder per game, named so it's easy to browse |
-| `.modnip\\presets.json` | Every game's presets |
+| `.modnip\\presets.json` | Every game's loadouts |
 | `.modnip\\art\\` | Custom artwork |
 
 - **Sync now** copies mods that are only on one side to the other. When a mod is on both sides with different files, the copy that changed most recently wins. Nothing is ever deleted from either side.
-- Presets merge by name; the most recently saved copy wins.
+- Loadouts merge by name; the most recently saved copy wins.
 - The app checks the folder when its window comes to the front and once a minute, and shows a banner on a game's page when the folder has mods this PC doesn't (or the other way round).
 - **Network share…** (in Settings and on the welcome screen) uses a folder on a NAS or home server: enter its address (like `\\server\share\Modnip`), a username and a password. Modnip signs in to the share itself, with no drive letter and nothing to set up in File Explorer, and signs in again whenever it needs the folder. Folders inside the share that don't exist yet are created.
 - The username and password are kept in Windows Credential Manager, tied to your Windows account, never in Modnip's settings file or the backup. Choosing another backup folder (or Stop using it) signs out and removes them. Windows allows one sign-in per server per Windows account, so if File Explorer is already signed in to that server as someone else, Modnip says so.
@@ -149,7 +149,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/keys.rs` | Encrypted API key storage |
 | `src-tauri/src/icons.rs` | Sidebar icons: finds a game's main .exe and saves its icon as a PNG |
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
-| `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets |
+| `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge loadouts |
 | `src-tauri/src/netshare.rs` | Signing in to a network share for the backup folder, and keeping that sign-in in Windows Credential Manager |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
 | `src-tauri/src/access.rs` | Program Files folders: checking whether Modnip can write there, and asking Windows for permission |
@@ -194,7 +194,7 @@ Soon:
 - Baldur's Gate 3: Nexus mods, which are .pak files in BG3's Mods folder that also need an entry (with the mod's ID read from inside the .pak) in its modsettings.lsx load order, plus Script Extender detection and updates.
 - Themes from a GitHub repo: new and updated themes are published there, and Settings → Themes lists them to install and picks up their updates, without an app update. Later, make your own theme in the app (pick colours, see a preview) and export it.
 - Freelancer without FLMM, in stages: (1) a clean copy of every game file a mod changes, restored when it's turned off, so file-only mods work without FLMM, plus separate copies of Freelancer for big total conversions (Discovery, Crossfire, HD Edition), each its own sidebar entry; (2) FLMM script.xml .ini edits (append and section append), applied in mod order and undone cleanly, including a mod's options; (3) the in-game text (infocard) DLLs FLMM generates. Tested against real FLMM mods.
-- Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
+- Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a loadout. Paste a YouTube, Gist or GitHub link to turn its mod links into a loadout, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
 - Game definitions in the same catalogue, so new games arrive without an app update.
 - Catalogue lists for sites without an API, starting with Freelancer (The Starport and ModDB): each mod's name, author, description, version and page link. A catalogue tab lists and searches them; **Get** opens the mod's page so it's downloaded the normal way, and the sites and authors keep their visits and credit. Mod files aren't copied to GitHub. Mods whose authors host them on GitHub, or allow it, get direct downloads.
 - Downloads folder pickup: when a file matching a mod you clicked Get on arrives in Downloads, Modnip offers to add it to the right game with its catalogue details, so update checks and sharing work. Useful for any game whose mods are only on sites without an API.
@@ -208,7 +208,7 @@ Soon:
 - Artwork for games added by hand.
 - New custom 16-bit game icons, hand-made where the generated ones don't read well (Farming Simulator, Flight Simulator).
 - Merge mods when moving a game's own folder back into the global mods folder, asking before replacing a mod that's in both.
-- Share a mod list with a friend: export a preset with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
+- Share a mod list with a friend: export a loadout with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
 
 Later:
 - Mod ratings that other Modnip users can see. Needs sign-in and somewhere shared to store them; a start could use reactions on the GitHub catalogue's entries.

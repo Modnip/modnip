@@ -1044,7 +1044,7 @@ function syncBanner(game: Game): HTMLElement | null {
   const pieces: string[] = [];
   if (g?.toPull.length) pieces.push(`${plural(g.toPull.length, "mod")} in your backup folder ${g.toPull.length === 1 ? "isn't" : "aren't"} on this PC`);
   if (g?.toPush.length) pieces.push(`${plural(g.toPush.length, "mod")} here ${g.toPush.length === 1 ? "isn't" : "aren't"} backed up yet`);
-  if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "preset")} changed on another PC`);
+  if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "loadout")} changed on another PC`);
   if (!pieces.length) return null;
   const names = [...(g?.toPull ?? []).map((n) => `↓ ${n}`), ...(g?.toPush ?? []).map((n) => `↑ ${n}`)].join("\n");
   return el("div", { class: "sync-banner", title: names }, icon(ICONS.sync),
@@ -1110,7 +1110,7 @@ async function runSync(): Promise<boolean> {
       r.pulled && `${plural(r.pulled, "mod")} brought in`,
       r.pushed && `${plural(r.pushed, "mod")} backed up`,
       r.updated && `${plural(r.updated, "mod")} updated`,
-      r.presetsIn && `${plural(r.presetsIn, "preset")} brought in`,
+      r.presetsIn && `${plural(r.presetsIn, "loadout")} brought in`,
       r.art && `${plural(r.art, "picture")} copied`,
     ].filter(Boolean);
     toast(done.length ? `Synced: ${done.join(", ")}` : "Everything's already in sync");
@@ -1126,7 +1126,7 @@ async function runSync(): Promise<boolean> {
 function editPresetDialog(game: Game, d: Detail, name: string) {
   const preset = d.presets.find((p) => p.name === name);
   if (!preset) return;
-  const input = el("input", { class: "text-input", type: "text", value: name, "aria-label": "Preset name", maxlength: "60" }) as HTMLInputElement;
+  const input = el("input", { class: "text-input", type: "text", value: name, "aria-label": "Loadout name", maxlength: "60" }) as HTMLInputElement;
   const inPreset = new Set(preset.mods);
   const boxes: [HTMLInputElement, string][] = [];
   const rows = el("div", { class: "import-list preset-mods" }, ...[...d.mods].sort((a, b) => a.name.localeCompare(b.name)).map((m) => {
@@ -1137,12 +1137,12 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
   }));
   const gone = preset.mods.filter((m) => !d.mods.some((x) => x.name === m));
   let close = () => {};
-  close = modal("Edit preset", [
+  close = modal("Edit loadout", [
     el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), input),
-    el("h3", { class: "section-title" }, "Mods in this preset"),
+    el("h3", { class: "section-title" }, "Mods in this loadout"),
     d.mods.length ? rows : el("p", { class: "muted small" }, "This game has no mods yet."),
     gone.length ? el("p", { class: "muted small" }, `Saving removes ${gone.length === 1 ? "a mod that's" : "mods that are"} no longer installed: ${gone.join(", ")}.`) : null,
-    d.activePreset === name ? el("p", { class: "muted small" }, "This is the preset in use, so saving also turns its mods on or off to match.") : null,
+    d.activePreset === name ? el("p", { class: "muted small" }, "This is the loadout in use, so saving also turns its mods on or off to match.") : null,
   ], [
     button("Cancel", null, () => close(), "button subtle"),
     button("Save", null, async () => {
@@ -1158,8 +1158,8 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 }
 
 function presetBar(game: Game, d: Detail): HTMLElement {
-  const select = el("select", { class: "select", "aria-label": "Preset" },
-    el("option", { value: "" }, d.presets.length ? "No preset" : "No presets yet"),
+  const select = el("select", { class: "select", "aria-label": "Loadout" },
+    el("option", { value: "" }, d.presets.length ? "No loadout" : "No loadouts yet"),
     ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name} (${p.count})`)),
   );
   select.disabled = d.presets.length === 0;
@@ -1176,23 +1176,23 @@ function presetBar(game: Game, d: Detail): HTMLElement {
       if (r) { applyChange(r); toast(`Updated ${active}`); }
     }, "button small"));
   }
-  actions.push(button("Save as preset", null, async () => {
-    const name = await promptDialog("Save preset", "Name", "", "Save");
+  actions.push(button("Save as loadout", null, async () => {
+    const name = await promptDialog("Save loadout", "Name", "", "Save");
     if (!name) return;
-    if (d.presets.some((p) => p.name === name) && !(await confirmDialog("Replace preset?", `A preset called “${name}” already exists. Replace it with the mods that are on now?`, "Replace"))) return;
+    if (d.presets.some((p) => p.name === name) && !(await confirmDialog("Replace loadout?", `A loadout called “${name}” already exists. Replace it with the mods that are on now?`, "Replace"))) return;
     const r = await call<Changed>("save_preset", { key: game.key, name });
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
-    actions.push(iconButton(`Edit preset ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
-    actions.push(iconButton(`Delete preset ${active}`, ICONS.trash, async () => {
-      if (!(await confirmDialog("Delete preset?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
+    actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
+    actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
+      if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
       const r = await call<Changed>("delete_preset", { key: game.key, name: active });
       if (r) applyChange(r);
     }, "icon-button subtle"));
   }
   return el("div", { class: "preset-bar" },
-    el("span", { class: "preset-label" }, "Preset"),
+    el("span", { class: "preset-label" }, "Loadout"),
     select,
     d.presetChanged ? el("span", { class: "changed-badge" }, "changed") : null,
     el("div", { class: "toolbar-spacer" }),
@@ -1515,9 +1515,9 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean) {
     status.textContent = failed ? `Installed ${done}; ${failed} failed.` : `Installed ${plural(done, "mod")}.`;
     renderMain();
     const names = mods.map((m) => installedAs(c.source, m.id, m.name)?.name).filter((n): n is string => !!n);
-    if (names.length && await confirmDialog("Save as a preset?", `Turn on just this collection's ${plural(names.length, "mod")} and save them as the preset “${c.name}”? Your other mods stay installed, just off.`, "Save preset")) {
+    if (names.length && await confirmDialog("Save as a loadout?", `Turn on just this collection's ${plural(names.length, "mod")} and save them as the loadout “${c.name}”? Your other mods stay installed, just off.`, "Save loadout")) {
       const r = await call<Changed>("save_preset_of", { key: game.key, name: c.name, mods: names });
-      if (r) { applyChange(r); toast(`Preset “${c.name}” saved and turned on`); }
+      if (r) { applyChange(r); toast(`Loadout “${c.name}” saved and turned on`); }
     }
   }
 }
@@ -1607,7 +1607,7 @@ async function openSettings() {
     settings = s;
     renderSync(s);
     await checkSync();
-    if (await confirmDialog("Sync now?", "Copy your mods, presets and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
+    if (await confirmDialog("Sync now?", "Copy your mods, loadouts and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
       await runSync();
       const after = await call<Settings>("get_settings");
       if (after) renderSync(after);
@@ -1644,7 +1644,7 @@ async function openSettings() {
     syncPath,
     el("div", { class: "row-buttons" }, chooseSync, shareSync, removeSync, syncNow),
     syncNote,
-    el("p", { class: "muted small" }, "Choose a folder on this PC, or a network share (a NAS or home server): Modnip signs in to the share with its username and password, without mapping a drive. Mods, presets and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
+    el("p", { class: "muted small" }, "Choose a folder on this PC, or a network share (a NAS or home server): Modnip signs in to the share with its username and password, without mapping a drive. Mods, loadouts and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
     )],
     about: ["About", el("div", { class: "settings-pane" },
       el("div", { class: "about-card" },
@@ -1722,7 +1722,7 @@ async function openSettings() {
     settings = s;
     renderSync(s);
     await checkSync();
-    if (path && await confirmDialog("Sync now?", "Copy your mods, presets and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
+    if (path && await confirmDialog("Sync now?", "Copy your mods, loadouts and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
       await runSync();
       const after = await call<Settings>("get_settings");
       if (after) renderSync(after);
@@ -2046,7 +2046,7 @@ function welcome(settings: Settings, again = false) {
       if (typeof picked === "string") { root = picked; path.textContent = picked; }
     }, "button small")),
     el("h3", { class: "section-title" }, "Backup folder (optional)"),
-    el("p", { class: "muted small" }, "Already keep mods in a backup folder, maybe from another PC? Choose it to bring your mods, presets and artwork in. You can set this up later in Settings."),
+    el("p", { class: "muted small" }, "Already keep mods in a backup folder, maybe from another PC? Choose it to bring your mods, loadouts and artwork in. You can set this up later in Settings."),
     backupPath,
     el("div", { class: "row-buttons" }, button("Choose backup folder…", ICONS.folder, async () => {
       const picked = await open({ directory: true, title: "Choose a backup folder" });
@@ -2126,7 +2126,7 @@ async function addMod(game: Game, folder: boolean) {
 }
 
 async function removeMod(game: Game, mod: Mod) {
-  if (!(await confirmDialog(`Remove ${mod.name}?`, "It's turned off in the game and its folder is deleted from your mods folder. Presets that use it will skip it.", "Remove", true))) return;
+  if (!(await confirmDialog(`Remove ${mod.name}?`, "It's turned off in the game and its folder is deleted from your mods folder. Loadouts that use it will skip it.", "Remove", true))) return;
   const r = await call<Changed>("remove_mod", { key: game.key, name: mod.name });
   if (r) { applyChange(r); toast(`${mod.name} removed`); }
 }
@@ -2135,7 +2135,7 @@ async function removeSelected(game: Game) {
   const names = [...selected];
   if (!names.length) return;
   const what = names.length === 1 ? names[0] : `${names.length} mods`;
-  if (!(await confirmDialog(`Remove ${what}?`, "They're turned off in the game and their folders are deleted from your mods folder. Presets that use them will skip them.", "Remove", true))) return;
+  if (!(await confirmDialog(`Remove ${what}?`, "They're turned off in the game and their folders are deleted from your mods folder. Loadouts that use them will skip them.", "Remove", true))) return;
   const r = await call<Changed>("remove_mods", { key: game.key, names });
   if (r) { selected.clear(); applyChange(r); toast(`Removed ${what}`); }
 }

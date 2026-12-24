@@ -555,7 +555,7 @@ pub fn now() -> u64 {
 pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Give the preset a name.".into());
+        return Err("Give the loadout a name.".into());
     }
     let game = state.game(key);
     let mods = game.enabled.clone();
@@ -574,15 +574,15 @@ pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), Strin
 pub fn edit_preset(state: &mut State, key: &str, old: &str, name: &str, mods: Vec<String>) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Give the preset a name.".into());
+        return Err("Give the loadout a name.".into());
     }
     let available: BTreeSet<String> = mod_names(state, key).into_iter().collect();
     let game = state.game(key);
     if name != old && game.presets.iter().any(|p| p.name == name) {
-        return Err(format!("A preset called “{name}” already exists."));
+        return Err(format!("A loadout called “{name}” already exists."));
     }
     let mods: Vec<String> = mods.into_iter().filter(|m| available.contains(m)).collect();
-    let preset = game.presets.iter_mut().find(|p| p.name == old).ok_or("That preset doesn't exist.")?;
+    let preset = game.presets.iter_mut().find(|p| p.name == old).ok_or("That loadout doesn't exist.")?;
     preset.name = name.into();
     preset.mods = mods.clone();
     preset.updated = now();
@@ -597,7 +597,7 @@ pub fn edit_preset(state: &mut State, key: &str, old: &str, name: &str, mods: Ve
 pub fn use_preset(state: &mut State, key: &str, name: &str) -> Result<Vec<String>, String> {
     let available: BTreeSet<String> = mod_names(state, key).into_iter().collect();
     let game = state.game(key);
-    let preset = game.presets.iter().find(|p| p.name == name).ok_or("That preset doesn't exist.")?.clone();
+    let preset = game.presets.iter().find(|p| p.name == name).ok_or("That loadout doesn't exist.")?.clone();
     let (present, missing): (Vec<String>, Vec<String>) = preset.mods.into_iter().partition(|m| available.contains(m));
     game.enabled = present;
     game.active_preset = name.into();
