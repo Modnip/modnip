@@ -758,10 +758,14 @@ async function minecraftGetMissing() {
 
 async function installMinecraftLoader(t: McTarget) {
   const loader = mcLoaderName(t.loader);
+  const forgeLike = t.loader === "forge" || t.loader === "neoforge";
   const ok = await confirmDialog(`Install ${loader} for ${t.version}?`,
-    `Modnip adds ${loader} to the Minecraft Launcher the way ${loader}'s own installer does: a new installation called “${loader} ${t.version}”. The launcher downloads Minecraft ${t.version} itself the first time you play it. Close the Minecraft Launcher first.`,
+    forgeLike
+      ? `Modnip downloads ${loader}'s installer and runs it for you, adding a new installation called “${loader} ${t.version}” to the Minecraft Launcher. Newer versions take a minute or two, because the installer downloads Minecraft ${t.version} and builds ${loader}'s files. Close the Minecraft Launcher first.`
+      : `Modnip adds ${loader} to the Minecraft Launcher the way ${loader}'s own installer does: a new installation called “${loader} ${t.version}”. The launcher downloads Minecraft ${t.version} itself the first time you play it. Close the Minecraft Launcher first.`,
     "Install");
   if (!ok) return;
+  if (forgeLike) toast(`Installing ${loader} ${t.version}… this can take a minute or two.`);
   const r = await call<string>("install_minecraft_loader");
   if (r) { toast(`${r} added to the Minecraft Launcher`); await loadMinecraft(true); }
 }

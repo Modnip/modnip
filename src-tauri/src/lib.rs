@@ -2616,6 +2616,35 @@ mod tests {
         assert_eq!(data.game(minecraft::KEY).presets[0].mods, vec!["Chisel", "Decocraft"]);
     }
 
+    /// Installs real Forge and NeoForge into practice launcher folders. Run by hand; the newer
+    /// ones need the Java the Minecraft Launcher downloaded.
+    #[tokio::test]
+    #[ignore]
+    async fn forge_installs_live() {
+        let which = std::env::var("FORGE_TARGETS").unwrap_or_else(|_| "1.7.10-forge".into());
+        for t in which.split(',') {
+            let tmp = tempfile::tempdir().unwrap();
+            let mc = tmp.path().join(".minecraft");
+            std::fs::create_dir_all(&mc).unwrap();
+            std::fs::write(mc.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+            let target = minecraft::Target::parse(t).unwrap();
+            let started = std::time::Instant::now();
+            let id = minecraft::install_loader(&mc, &target).await.unwrap_or_else(|e| panic!("{t}: {e}"));
+            println!("{t}: {id} in {:?}", started.elapsed());
+            assert_eq!(minecraft::profile_for(&mc, &target).map(|p| p.id), Some(id.clone()), "{t}");
+            let profiles = std::fs::read_to_string(mc.join("launcher_profiles.json")).unwrap();
+            assert!(profiles.contains(&id), "{t}");
+            let doc: serde_json::Value = serde_json::from_str(&profiles).unwrap();
+            assert_eq!(doc["profiles"].as_object().unwrap().len(), 1, "{t}: only Modnip's entry: {profiles}");
+            let libs = walkdir_count(&mc.join("libraries"));
+            println!("{t}: {libs} library files");
+        }
+    }
+
+    fn walkdir_count(p: &Path) -> usize {
+        std::fs::read_dir(p).map(|d| d.flatten().map(|e| if e.path().is_dir() { walkdir_count(&e.path()) } else { 1 }).sum()).unwrap_or(0)
+    }
+
     /// Installs real 1.7.10 Forge mods from CurseForge with the saved key. Run by hand.
     #[tokio::test]
     #[ignore]

@@ -141,7 +141,7 @@ pub fn default_target(dir: Option<&Path>) -> Option<Target> {
 /// Fabric and Quilt publish ready-made launcher versions, so Modnip can install them itself.
 /// NeoForge and Forge need their own installers.
 pub fn can_install_loader(loader: &str) -> bool {
-    matches!(loader, "fabric" | "quilt")
+    matches!(loader, "fabric" | "quilt" | "forge" | "neoforge")
 }
 
 /// Where to get a loader by hand.
@@ -169,6 +169,11 @@ pub async fn install_loader(dir: &Path, target: &Target) -> Result<String, Strin
     if launcher_running() {
         return Err("Close the Minecraft Launcher first, so it doesn't undo the new installation when it closes.".into());
     }
+    if matches!(target.loader.as_str(), "forge" | "neoforge") {
+        let id = install_forge(dir, target).await?;
+        add_launcher_installation(dir, target, &id)?;
+        return Ok(id);
+    }
     let meta = if target.loader == "fabric" { "https://meta.fabricmc.net/v2" } else { "https://meta.quiltmc.org/v3" };
     let list: Value = get_json(&format!("{meta}/versions/loader/{}", target.version)).await?;
     let loaders = list.as_array().cloned().unwrap_or_default();
@@ -194,6 +199,210 @@ pub async fn install_loader(dir: &Path, target: &Target) -> Result<String, Strin
     }
     add_launcher_installation(dir, target, &id)?;
     Ok(id)
+}
+
+// Forge and NeoForge come with their own installers. Old Forge (before 1.13) is only a
+// launcher profile and a few files, so Modnip sets it up itself. Newer versions have to build
+// the game's files, so their installer runs, with the Java the Minecraft Launcher brought.
+
+/// The installer to use: (its download link, a name for messages).
+async fn forge_installer(target: &Target) -> Result<String, String> {
+    let mc = &target.version;
+    if target.loader == "neoforge" {
+        // NeoForge numbers follow Minecraft's: 1.21.4 → 21.4.x, 26.4.1 → 26.4.1.x.
+        let prefix = match mc.strip_prefix("1.") {
+            Some(rest) if rest.contains('.') => format!("{rest}."),
+            Some(rest) => format!("{rest}.0."),
+            None => format!("{mc}."),
+        };
+        let xml = get_text("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml").await?;
+        let versions: Vec<&str> = xml.split("<version>").skip(1).filter_map(|v| v.split('<').next()).filter(|v| v.starts_with(&prefix)).collect();
+        let pick = versions.iter().rev().find(|v| !v.contains("beta")).or(versions.last())
+            .ok_or_else(|| format!("NeoForge isn't available for Minecraft {mc} yet."))?;
+        return Ok(format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{pick}/neoforge-{pick}-installer.jar"));
+    }
+    let promos = get_json("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json").await?;
+    let forge = promos["promos"][format!("{mc}-recommended")].as_str().or_else(|| promos["promos"][format!("{mc}-latest")].as_str())
+        .ok_or_else(|| format!("Forge isn't available for Minecraft {mc}."))?;
+    // Older builds carry the Minecraft version twice in their name.
+    for v in [format!("{mc}-{forge}"), format!("{mc}-{forge}-{mc}")] {
+        let url = format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{v}/forge-{v}-installer.jar");
+        let ok = crate::platforms::client().head(&url).send().await.is_ok_and(|r| r.status().is_success());
+        if ok {
+            return Ok(url);
+        }
+    }
+    Err(format!("Forge's installer for Minecraft {mc} wasn't found."))
+}
+
+async fn get_text(url: &str) -> Result<String, String> {
+    let resp = crate::platforms::client().get(url).send().await.map_err(crate::platforms::err)?;
+    if !resp.status().is_success() {
+        return Err(format!("{} answered {}.", url.split('/').nth(2).unwrap_or("The site"), resp.status()));
+    }
+    resp.text().await.map_err(crate::platforms::err)
+}
+
+/// "group:name:version" → "group/path/name/version/name-version.jar"
+fn maven_path(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split(':').collect();
+    let [group, artifact, version] = parts[..] else { return None };
+    if [group, artifact, version].iter().any(|p| p.is_empty() || p.contains("..") || p.contains(['/', '\\'])) {
+        return None;
+    }
+    Some(format!("{}/{artifact}/{version}/{artifact}-{version}.jar", group.replace('.', "/")))
+}
+
+fn read_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = zip.by_name(name).ok()?;
+    let mut out = Vec::new();
+    f.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+async fn install_forge(dir: &Path, target: &Target) -> Result<String, String> {
+    let url = forge_installer(target).await?;
+    let work = std::env::temp_dir().join(format!("modnip-{}-{}", target.loader, std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let jar = work.join("installer.jar");
+    let result = async {
+        crate::platforms::download(&url, &jar).await?;
+        let mut zip = zip::ZipArchive::new(fs::File::open(&jar).map_err(|e| e.to_string())?).map_err(|_| "The installer download was damaged. Try again.".to_string())?;
+        let profile: Value = read_entry(&mut zip, "install_profile.json").and_then(|b| serde_json::from_slice(&b).ok())
+            .ok_or("The installer didn't look as expected.")?;
+        if profile["versionInfo"].is_object() {
+            install_old_forge(dir, &mut zip, &profile).await
+        } else {
+            let id = read_entry(&mut zip, "version.json").and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["id"].as_str().map(str::to_string)).ok_or("The installer didn't look as expected.")?;
+            drop(zip);
+            let before = profile_keys(dir);
+            run_installer(dir, &work, &jar).await?;
+            // The installer adds its own launcher entry; Modnip adds one named like its others.
+            drop_new_profiles(dir, &before, &id);
+            if !dir.join("versions").join(&id).join(format!("{id}.json")).is_file() {
+                return Err(format!("{}'s installer finished, but the new version isn't in the launcher's folder.", loader_name(&target.loader)));
+            }
+            Ok(id)
+        }
+    }.await;
+    let _ = fs::remove_dir_all(&work);
+    result
+}
+
+/// Forge before Minecraft 1.13: the launcher profile, Forge's own file, and the libraries it lists.
+async fn install_old_forge(dir: &Path, zip: &mut zip::ZipArchive<std::fs::File>, profile: &Value) -> Result<String, String> {
+    let info = &profile["versionInfo"];
+    let id = info["id"].as_str().filter(|i| !i.is_empty() && !i.contains(['/', '\\']) && !i.contains("..")).ok_or("The installer didn't look as expected.")?.to_string();
+    let forge_name = profile["install"]["path"].as_str().unwrap_or_default();
+    let forge_file = profile["install"]["filePath"].as_str().unwrap_or_default();
+    let libs = dir.join("libraries");
+    // Forge itself comes inside the installer.
+    let forge_path = maven_path(forge_name).ok_or("The installer didn't look as expected.")?;
+    let bytes = read_entry(zip, forge_file).ok_or("The installer didn't look as expected.")?;
+    let dest = libs.join(&forge_path);
+    fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+    // The libraries it marks as needed by players, from where it says (the launcher gets the rest).
+    for lib in info["libraries"].as_array().cloned().unwrap_or_default() {
+        let name = lib["name"].as_str().unwrap_or_default();
+        if name == forge_name || lib["clientreq"].as_bool() != Some(true) {
+            continue;
+        }
+        let Some(path) = maven_path(name) else { continue };
+        let dest = libs.join(&path);
+        if dest.is_file() {
+            continue;
+        }
+        let base = lib["url"].as_str().unwrap_or("https://libraries.minecraft.net/").replace("http://files.minecraftforge.net/maven/", "https://maven.minecraftforge.net/");
+        fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+        crate::platforms::download(&format!("{}/{path}", base.trim_end_matches('/')), &dest).await
+            .map_err(|e| format!("Couldn't download {name}, which Forge needs: {e}"))?;
+    }
+    let version_dir = dir.join("versions").join(&id);
+    fs::create_dir_all(&version_dir).map_err(|e| e.to_string())?;
+    fs::write(version_dir.join(format!("{id}.json")), serde_json::to_vec_pretty(info).unwrap()).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// The Java to run an installer with: the newest one the Minecraft Launcher downloaded, else
+/// one on this PC.
+pub fn find_java(dir: &Path) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "java.exe" } else { "java" };
+    let mut roots = vec![dir.join("runtime")];
+    if let Some(local) = dirs::data_local_dir() {
+        // The Microsoft Store version of the launcher keeps its Java here.
+        roots.push(local.join("Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/runtime"));
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let Ok(runtimes) = fs::read_dir(&root) else { continue };
+        for rt in runtimes.flatten() {
+            // runtime/<name>/<platform>/<name>/bin/java
+            let Ok(platforms) = fs::read_dir(rt.path()) else { continue };
+            for p in platforms.flatten() {
+                let java = p.path().join(rt.file_name()).join("bin").join(exe);
+                if java.is_file() {
+                    found.push(java);
+                }
+            }
+        }
+    }
+    // java-runtime-epsilon is newer than -delta and so on; jre-legacy (Java 8) only as a last resort.
+    let rank = |p: &PathBuf| p.components().rev().nth(2).map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+    found.sort_by_key(|p| { let r = rank(p); (!r.starts_with("jre-legacy"), r) });
+    if let Some(best) = found.pop() {
+        return Some(best);
+    }
+    if let Some(home) = std::env::var_os("JAVA_HOME") {
+        let java = PathBuf::from(home).join("bin").join(exe);
+        if java.is_file() {
+            return Some(java);
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(exe)).find(|p| p.is_file()))
+}
+
+fn profile_keys(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("launcher_profiles.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|d| d["profiles"].as_object().map(|o| o.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+fn drop_new_profiles(dir: &Path, before: &[String], id: &str) {
+    let file = dir.join("launcher_profiles.json");
+    let Some(mut doc) = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
+    let Some(profiles) = doc["profiles"].as_object_mut() else { return };
+    let len = profiles.len();
+    profiles.retain(|k, p| before.contains(k) || p["lastVersionId"].as_str() != Some(id));
+    if profiles.len() != len {
+        let _ = fs::write(&file, serde_json::to_vec_pretty(&doc).unwrap());
+    }
+}
+
+async fn run_installer(dir: &Path, work: &Path, jar: &Path) -> Result<(), String> {
+    let java = find_java(dir).ok_or("Installing this needs Java. Play any Minecraft version once from the launcher (it downloads its own Java), then try again.")?;
+    let (dir, work, jar) = (dir.to_path_buf(), work.to_path_buf(), jar.to_path_buf());
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(java);
+        cmd.arg("-jar").arg(&jar).arg("--installClient").arg(&dir).current_dir(&work);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // no console window
+        }
+        cmd.output()
+    }).await.map_err(|e| e.to_string())?.map_err(|e| format!("Couldn't start Java: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).rev().take(3).collect();
+    crate::applog::error("minecraft", &format!("installer failed: {}", text.lines().rev().take(20).collect::<Vec<_>>().join(" | ")));
+    Err(format!("The installer stopped with an error: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" ")))
 }
 
 /// Add (or point at the new version) an installation called like "Fabric 1.21.4" in the launcher.
