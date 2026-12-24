@@ -38,9 +38,19 @@ pub fn file_version(path: &Path) -> Option<String> {
     }
 }
 
+/// Elsewhere, read the version straight from the file: Windows .exe and .dll files keep a
+/// VS_FIXEDFILEINFO block that starts with the signature 0xFEEF04BD.
 #[cfg(not(windows))]
-pub fn file_version(_path: &Path) -> Option<String> {
-    None
+pub fn file_version(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let sig = [0xBD, 0x04, 0xEF, 0xFE];
+    let at = bytes.windows(4).position(|w| w == sig)?;
+    let word = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(bytes.get(at + o..at + o + 4)?.try_into().ok()?)) };
+    let (ms, ls) = (word(8)?, word(12)?);
+    if ms == 0 && ls == 0 {
+        return None;
+    }
+    Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff))
 }
 
 #[cfg(all(test, windows))]

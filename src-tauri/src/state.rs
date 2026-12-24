@@ -203,6 +203,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn per_game_mods_folder_overrides_default() {
         let mut state = State { central_root: r"C:\Mods".into(), ..State::default() };
         assert_eq!(state.central_dir("stardew"), PathBuf::from(r"C:\Mods\stardew"));

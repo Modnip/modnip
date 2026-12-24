@@ -500,7 +500,7 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod move_tests {
     use super::*;
 
@@ -604,7 +604,7 @@ fn is_chimera_dll(path: &Path) -> bool {
         || fs::read(path).is_ok_and(|b| b.windows(7).any(|w| w == b"chimera"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod backup_tests {
     #[test]
     fn keeps_halos_own_strings_dll() {

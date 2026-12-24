@@ -121,7 +121,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         (Some(loader), Some(dir)) => {
             let off_file = dir.join(crate::halo::VR_OFF_FILE);
             let off = game.key == "halo-ce" && !dir.join(loader.version_file).exists() && off_file.exists();
-            let version = dir.join(loader.file).exists().then(|| {
+            let version = games::loader_present(dir, loader.file).then(|| {
                 let version_file = if off { off_file.clone() } else { dir.join(loader.version_file) };
                 fileinfo::file_version(&version_file)
                     .or_else(|| {

@@ -442,8 +442,11 @@ pub fn by_key(key: &str) -> Option<&'static Game> {
 static CUSTOM: std::sync::RwLock<Vec<&'static Game>> = std::sync::RwLock::new(Vec::new());
 
 /// Built-in games followed by the ones added by hand.
+/// Games that only run on Windows (Battle.net, a 2003 disc game, Freelancer with FLMM).
+pub const WINDOWS_ONLY: [&str; 4] = ["wow-retail", "wow-forever", "halo-ce", "freelancer"];
+
 pub fn all() -> Vec<&'static Game> {
-    GAMES.iter().chain(CUSTOM.read().unwrap().iter().copied()).collect()
+    GAMES.iter().filter(|g| cfg!(windows) || !WINDOWS_ONLY.contains(&g.key)).chain(CUSTOM.read().unwrap().iter().copied()).collect()
 }
 
 /// Turn the saved custom games into game definitions. The few bytes each takes are
@@ -494,11 +497,31 @@ pub fn custom_key(name: &str, taken: &[String]) -> String {
     key
 }
 
+/// On Linux, a Windows game run through Proton keeps "Documents" inside its own prefix:
+/// steamapps/compatdata/<appid>/pfx/drive_c/users/steamuser/Documents.
+fn proton_documents(game: &Game, install_dir: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let steamapps = install_dir.parent()?.parent()?;
+    let docs = steamapps.join("compatdata").join(game.steam_appid?.to_string())
+        .join("pfx/drive_c/users/steamuser/Documents");
+    docs.is_dir().then_some(docs)
+}
+
+/// Whether a loader's main file is there. Native Linux builds drop the ".exe"
+/// (SMAPI installs "StardewModdingAPI" next to the game).
+pub fn loader_present(dir: &Path, file: &str) -> bool {
+    dir.join(file).exists() || (!cfg!(windows) && file.ends_with(".exe") && dir.join(&file[..file.len() - 4]).exists())
+}
+
 /// Folder the enabled mods are linked into.
 pub fn mods_target(game: &Game, install_dir: &Path) -> PathBuf {
     if let Some(sub) = game.documents_subdir {
-        let docs = dirs::document_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Documents"));
-        return docs.join(sub);
+        let docs = proton_documents(game, install_dir).unwrap_or_else(|| {
+            dirs::document_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Documents"))
+        });
+        return sub.split('\\').fold(docs, |p, part| p.join(part));
     }
     if game.mods_subdir.is_empty() {
         install_dir.to_path_buf()
@@ -526,9 +549,10 @@ mod tests {
         }]);
         let game = by_key("custom-test-game").unwrap();
         assert_eq!(game.name, "Test Game");
+        #[cfg(windows)]
         assert_eq!(mods_target(game, Path::new(r"C:\Games\Test")), PathBuf::from(r"D:\TestMods"), "a full mods path wins");
         assert_eq!(store(game), "Other");
-        assert!(by_key("halo-ce").is_some(), "built-in games are still there");
+        assert!(by_key("stardew").is_some(), "built-in games are still there");
     }
 
     #[test]
@@ -551,6 +575,6 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("Freelancer Mod Manager")).unwrap();
         // A registered FLMM install wins; otherwise the folder next to Freelancer is used.
         let found = target_for(by_key("freelancer").unwrap(), &fl).unwrap();
-        assert!(found.ends_with(r"Freelancer Mod Manager\mods"), "{found:?}");
+        assert!(found.ends_with(Path::new("Freelancer Mod Manager").join("mods")), "{found:?}");
     }
 }

@@ -247,8 +247,8 @@ mod tests {
     fn puts_the_pack_next_to_the_exe_and_keeps_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let game = tmp.path();
-        fs::create_dir_all(game.join(r"BepInEx\config")).unwrap();
-        fs::write(game.join(r"BepInEx\config\BepInEx.cfg"), "mine").unwrap();
+        fs::create_dir_all(game.join("BepInEx/config")).unwrap();
+        fs::write(game.join("BepInEx/config/BepInEx.cfg"), "mine").unwrap();
         let zip = pack(&[
             ("BepInExPack_Valheim/winhttp.dll", "dll"),
             ("BepInExPack_Valheim/BepInEx/core/BepInEx.dll", "core"),
@@ -258,8 +258,8 @@ mod tests {
         ]);
         assert_eq!(install_pack(&zip, game).unwrap(), 2);
         assert!(game.join("winhttp.dll").is_file());
-        assert!(game.join(r"BepInEx\core\BepInEx.dll").is_file());
-        assert_eq!(fs::read_to_string(game.join(r"BepInEx\config\BepInEx.cfg")).unwrap(), "mine");
+        assert!(game.join("BepInEx/core/BepInEx.dll").is_file());
+        assert_eq!(fs::read_to_string(game.join("BepInEx/config/BepInEx.cfg")).unwrap(), "mine");
         assert!(!game.join("icon.png").exists());
     }
 

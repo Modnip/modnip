@@ -79,7 +79,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("World of Warcraft");
         std::fs::create_dir_all(root.join("_retail_")).unwrap();
-        std::fs::write(root.join(r"_retail_\Wow.exe"), b"").unwrap();
+        std::fs::write(root.join("_retail_").join("Wow.exe"), b"").unwrap();
         let candidates = vec![tmp.path().join("missing"), root.clone()];
         assert_eq!(find_in(&candidates, "_retail_"), Some(root));
         assert_eq!(find_in(&candidates, "_forever_"), None);

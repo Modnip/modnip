@@ -1,3 +1,6 @@
+// Some helpers (Battle.net, Halo, Windows APIs) are only used on Windows.
+#![cfg_attr(not(windows), allow(dead_code, unused_mut))]
+
 mod battlenet;
 mod fileinfo;
 mod access;
