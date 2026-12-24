@@ -29,6 +29,8 @@ pub enum Source {
     CurseForge { game_id: u32, version_type: u32 },
     /// Thunderstore, by community name.
     Thunderstore(&'static str),
+    /// Modrinth, for Minecraft mods. Searches and downloads follow the Minecraft version and loader chosen.
+    Modrinth,
 }
 
 impl Source {
@@ -37,6 +39,7 @@ impl Source {
             Source::Nexus(_) => "nexus",
             Source::CurseForge { .. } => "curseforge",
             Source::Thunderstore(_) => "thunderstore",
+            Source::Modrinth => "modrinth",
         }
     }
 }
@@ -286,6 +289,22 @@ pub const GAMES: &[Game] = &[
         exe: Some(r"EXE\Freelancer.exe"),
         finder: Some(find_freelancer),
     },
+    Game {
+        key: crate::minecraft::KEY,
+        name: "Minecraft: Java Edition",
+        steam_appid: None,
+        // Mods are .jar files for one Minecraft version and loader; see minecraft.rs.
+        mods_subdir: "mods",
+        documents_subdir: None,
+        mod_site: "https://modrinth.com/mods",
+        needs_manual_install: true,
+        loader: None,
+        link_children: false,
+        sources: &[Source::Modrinth],
+        battlenet: None,
+        exe: None,
+        finder: Some(crate::minecraft::find_minecraft),
+    },
 ];
 
 /// The 2003 PC edition of Halo records its folder in the registry ("EXE Path").
@@ -379,7 +398,7 @@ fn extra_sites(key: &str) -> &'static [&'static str] {
 }
 
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce", "freelancer"];
+pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {
@@ -387,6 +406,8 @@ pub fn store(game: &Game) -> &'static str {
         "Steam"
     } else if game.battlenet.is_some() {
         "Battle.net"
+    } else if crate::minecraft::is_minecraft(game.key) {
+        "Minecraft Launcher"
     } else if game.finder.is_some() {
         // Halo's 2003 PC edition came on disc.
         "Disc"
@@ -411,6 +432,7 @@ pub fn mod_sites(game: &Game) -> Vec<(String, String)> {
             Source::Thunderstore(community) => format!("https://thunderstore.io/c/{community}/"),
             Source::CurseForge { game_id: 1, .. } => "https://www.curseforge.com/wow/addons".into(),
             Source::CurseForge { .. } => "https://www.curseforge.com/".into(),
+            Source::Modrinth => "https://modrinth.com/mods".into(),
         });
     }
     for url in extra_sites(game.key) {

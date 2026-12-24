@@ -1,4 +1,4 @@
-//! Searching and downloading from mod sites: Nexus Mods, CurseForge and Thunderstore.
+//! Searching and downloading from mod sites: Nexus Mods, CurseForge, Thunderstore and Modrinth.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,6 +32,15 @@ pub struct SearchResult {
 
 pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(30)).build().unwrap()
+}
+
+/// Modrinth asks apps to name themselves and where they come from.
+pub(crate) fn modrinth_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("Modnip/modnip/", env!("CARGO_PKG_VERSION"), " (github.com/Modnip/modnip)"))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap()
 }
 
 pub(crate) fn s(v: &Value) -> String {
@@ -549,7 +558,7 @@ pub async fn collections(source: Source) -> Result<Vec<CollectionInfo>, String> 
     match source {
         Source::Nexus(domain) => nexus_collections(domain).await,
         Source::Thunderstore(community) => thunderstore_collections(community).await,
-        Source::CurseForge { .. } => Ok(Vec::new()),
+        Source::CurseForge { .. } | Source::Modrinth => Ok(Vec::new()),
     }
 }
 
@@ -557,8 +566,109 @@ pub async fn collection_mods(source: Source, id: &str) -> Result<Vec<CollectionM
     match source {
         Source::Nexus(domain) => nexus_collection_mods(domain, id).await,
         Source::Thunderstore(community) => thunderstore_collection_mods(community, id).await,
-        Source::CurseForge { .. } => Ok(Vec::new()),
+        Source::CurseForge { .. } | Source::Modrinth => Ok(Vec::new()),
     }
+}
+
+// Modrinth
+
+const MODRINTH: &str = "https://api.modrinth.com/v2";
+
+pub(crate) async fn modrinth_get(path: &str) -> Result<Value, String> {
+    let resp = modrinth_client().get(format!("{MODRINTH}{path}")).send().await.map_err(err)?;
+    match resp.status().as_u16() {
+        200 => resp.json().await.map_err(err),
+        404 => Err("Modrinth doesn't have that mod.".into()),
+        429 => Err("Modrinth is limiting requests right now. Try again in a minute.".into()),
+        code => Err(format!("Modrinth answered {code}.")),
+    }
+}
+
+fn need_target(keys: &KeyInfo) -> Result<&crate::minecraft::Target, String> {
+    keys.minecraft.as_ref().ok_or_else(|| "Choose a Minecraft version first, at the top of the Minecraft page.".to_string())
+}
+
+fn modrinth_hit(h: &Value) -> SearchResult {
+    SearchResult {
+        source: "modrinth".into(),
+        id: s(&h["project_id"]),
+        name: s(&h["title"]),
+        author: s(&h["author"]),
+        summary: s(&h["description"]),
+        downloads: h["downloads"].as_u64().unwrap_or(0),
+        image: h["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
+        page_url: format!("https://modrinth.com/mod/{}", s(&h["slug"])),
+        version: String::new(),
+        can_install: true,
+        install_note: None,
+    }
+}
+
+/// Mods for the chosen Minecraft version and loader: a search, or the most downloaded.
+async fn modrinth_search(query: &str, target: &crate::minecraft::Target) -> Result<Vec<SearchResult>, String> {
+    let facets = json!([["project_type:mod"], [format!("versions:{}", target.version)], [format!("categories:{}", target.loader)]]).to_string();
+    let index = if query.trim().is_empty() { "downloads" } else { "relevance" };
+    let v = modrinth_get(&format!("/search?limit=30&index={index}&query={}&facets={}", url_encode(query.trim()), url_encode(&facets))).await?;
+    Ok(v["hits"].as_array().cloned().unwrap_or_default().iter().map(modrinth_hit).collect())
+}
+
+/// Modrinth projects by id or slug, as search results.
+pub(crate) async fn modrinth_projects(refs: &[String]) -> Result<Vec<Value>, String> {
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = json!(refs).to_string();
+    let v = modrinth_get(&format!("/projects?ids={}", url_encode(&ids))).await?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+fn modrinth_project_result(p: &Value) -> SearchResult {
+    let slug = s(&p["slug"]);
+    let kind = p["project_type"].as_str().unwrap_or("mod");
+    SearchResult {
+        source: "modrinth".into(),
+        id: s(&p["id"]),
+        name: s(&p["title"]),
+        author: String::new(),
+        summary: s(&p["description"]),
+        downloads: p["downloads"].as_u64().unwrap_or(0),
+        image: p["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
+        page_url: format!("https://modrinth.com/{kind}/{slug}"),
+        version: String::new(),
+        can_install: kind == "mod",
+        install_note: (kind != "mod").then(|| "Modnip installs mods. This is another kind of Modrinth project, so get it from its page.".into()),
+    }
+}
+
+/// The newest file of a Modrinth mod for one Minecraft version and loader.
+#[derive(Debug, Clone)]
+pub struct ModrinthFile {
+    pub url: String,
+    pub filename: String,
+    pub version: String,
+    /// Mods it needs, by Modrinth project id.
+    pub requires: Vec<String>,
+}
+
+pub async fn modrinth_file(project: &str, target: &crate::minecraft::Target) -> Result<Option<ModrinthFile>, String> {
+    let loaders = json!([target.loader]).to_string();
+    let versions = json!([target.version]).to_string();
+    let v = modrinth_get(&format!("/project/{}/version?loaders={}&game_versions={}", url_encode(project), url_encode(&loaders), url_encode(&versions))).await?;
+    let list = v.as_array().cloned().unwrap_or_default();
+    // Newest first; prefer a full release over a beta when there is one.
+    let pick = list.iter().find(|x| x["version_type"].as_str() == Some("release")).or(list.first());
+    let Some(x) = pick else { return Ok(None) };
+    let files = x["files"].as_array().cloned().unwrap_or_default();
+    let Some(f) = files.iter().find(|f| f["primary"].as_bool() == Some(true)).or(files.first()) else { return Ok(None) };
+    let requires = x["dependencies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|d| d["dependency_type"].as_str() == Some("required"))
+        .filter_map(|d| d["project_id"].as_str().map(str::to_string))
+        .collect();
+    Ok(Some(ModrinthFile { url: s(&f["url"]), filename: s(&f["filename"]), version: s(&x["version_number"]), requires }))
 }
 
 // Shared
@@ -576,6 +686,8 @@ pub struct KeyInfo {
     pub nexus: Option<String>,
     pub nexus_premium: bool,
     pub curseforge: Option<String>,
+    /// Minecraft's chosen version and loader, which Modrinth searches and downloads follow.
+    pub minecraft: Option<crate::minecraft::Target>,
 }
 
 pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<SearchResult>, String> {
@@ -591,6 +703,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
             found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced, or it may not be allowed to search mods: paste it again in Settings → Mod sites, where Modnip checks it.") } else { e })
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
+        Source::Modrinth => modrinth_search(query, need_target(keys)?).await,
     }
 }
 
@@ -628,6 +741,24 @@ pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<H
                 }
             }
         }
+        Source::Modrinth => {
+            // Modrinth takes ids and slugs alike.
+            for p in modrinth_projects(refs).await? {
+                let (id, slug) = (s(&p["id"]), s(&p["slug"]));
+                if let Some(r) = refs.iter().find(|r| r.eq_ignore_ascii_case(&id) || r.eq_ignore_ascii_case(&slug)) {
+                    let mut res = modrinth_project_result(&p);
+                    if let Some(target) = keys.minecraft.as_ref() {
+                        let versions: Vec<&str> = p["game_versions"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                        let loaders: Vec<&str> = p["loaders"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                        if res.can_install && (!versions.contains(&target.version.as_str()) || !loaders.contains(&target.loader.as_str())) {
+                            res.can_install = false;
+                            res.install_note = Some(format!("It has no version for Minecraft {} yet.", target.label()));
+                        }
+                    }
+                    found.insert(r.clone(), res);
+                }
+            }
+        }
     }
     Ok(found)
 }
@@ -643,6 +774,10 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
             curseforge_download_url(id, key).await
         }
         Source::Thunderstore(community) => thunderstore_download_url(community, id).await,
+        Source::Modrinth => {
+            let target = need_target(keys)?;
+            modrinth_file(id, target).await?.map(|f| f.url).ok_or_else(|| format!("It has no version for Minecraft {} yet.", target.label()))
+        }
     }
 }
 
@@ -690,7 +825,28 @@ mod live {
     use super::*;
 
     fn no_keys() -> KeyInfo {
-        KeyInfo { nexus: None, nexus_premium: false, curseforge: None }
+        KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn modrinth_finds_mods_and_files_for_one_minecraft_version() {
+        let target = crate::minecraft::Target::parse("1.21.4-fabric").unwrap();
+        let keys = KeyInfo { minecraft: Some(target.clone()), ..no_keys() };
+        let top = search(Source::Modrinth, "", &keys).await.unwrap();
+        assert!(top.len() >= 10, "top mods");
+        assert!(top.iter().any(|r| r.name == "Fabric API"));
+        let found = search(Source::Modrinth, "sodium", &keys).await.unwrap();
+        let sodium = found.iter().find(|r| r.name == "Sodium").expect("Sodium");
+        let file = modrinth_file(&sodium.id, &target).await.unwrap().expect("a file for 1.21.4 Fabric");
+        assert!(file.filename.ends_with(".jar") && file.url.starts_with("https://cdn.modrinth.com/"));
+        // Mod Menu needs Fabric API.
+        let menu = modrinth_file("modmenu", &target).await.unwrap().unwrap();
+        assert!(menu.requires.contains(&"P7dR8mSH".to_string()), "{:?}", menu.requires);
+        let looked = lookup(Source::Modrinth, &["sodium".to_string(), "P7dR8mSH".to_string()], &keys).await.unwrap();
+        assert!(looked["sodium"].can_install && looked["P7dR8mSH"].name == "Fabric API");
+        assert!(search(Source::Modrinth, "", &no_keys()).await.is_err(), "needs a version chosen");
+        assert!(!crate::minecraft::releases().await.unwrap().is_empty());
     }
 
     #[tokio::test]

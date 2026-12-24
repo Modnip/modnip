@@ -32,20 +32,27 @@ type Game = {
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
 type Origin = { source: string; id: string; version: string };
-type Mod = { name: string; enabled: boolean; origin: Origin | null };
+type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[] }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
   modsDirIsDefault: boolean;
   autoUpdate: boolean;
+  mcTarget: McTarget | null;
 };
-type Changed = { detail: Detail; warnings: string[] };
+type Changed = { detail: Detail; warnings: string[]; notes?: string[] };
+type McTarget = { version: string; loader: string };
+type McProfile = { id: string; version: string; loader: string; loaderVersion: string };
+type MinecraftInfo = {
+  target: McTarget; label: string; versions: string[]; installed: McProfile[]; profile: string | null;
+  canInstallLoader: boolean; loaderPage: string; missing: string[];
+};
 type Dependency = { name: string; source: string; installId: string | null; version: string; pageUrl: string; required: boolean; loader: boolean; installed: boolean };
 type ModSiteInfo = {
   modName: string; source: string; title: string; author: string; summary: string; pageUrl: string; image: string | null;
@@ -69,7 +76,10 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-retail": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-retail-hero.jpg" },
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
-const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore" };
+const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
+const MINECRAFT = "minecraft-java";
+const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
+const mcLoaderName = (id: string) => MC_LOADERS.find(([l]) => l === id)?.[1] ?? id;
 
 let games: Game[] = [];
 let appVersion = "";
@@ -544,6 +554,141 @@ function moveGameDialog(game: Game) {
 }
 
 /** "Get Halo ready for VR": each thing HaloCEVR needs, with a way to fix it. */
+// Minecraft: Java Edition. Mods are made for one Minecraft version and one loader, so the page
+// works on one of each at a time (the "target"); each mod keeps a file for every target used.
+let mcInfo: MinecraftInfo | null = null;
+let mcLoading: Promise<void> | null = null;
+
+function loadMinecraft(force = false): Promise<void> {
+  if (mcLoading && !force) return mcLoading;
+  mcLoading = (async () => {
+    const info = await invoke<MinecraftInfo>("minecraft_info").catch(async (e) => { await logError("minecraft", e); return null; });
+    if (info) {
+      mcInfo = info;
+      // The first time, Modnip chooses a version; take the detail that has it.
+      if (currentKey === MINECRAFT && !detail?.mcTarget) detail = (await invoke<Detail>("get_detail", { key: MINECRAFT }).catch(() => null)) ?? detail;
+    }
+    mcLoading = null;
+    if (currentKey === MINECRAFT && !document.querySelector(".overlay")) renderMain();
+  })();
+  return mcLoading;
+}
+
+function minecraftPill(game: Game): HTMLElement | null {
+  if (!game.found) return null;
+  const t = detail?.mcTarget ?? mcInfo?.target;
+  if (!t) return el("div", { class: "pill pill-off" }, el("span", { class: "dot" }), "Minecraft version…");
+  const ready = !!mcInfo?.profile;
+  return el("div", { class: `pill ${ready ? "pill-ok" : "pill-warn"} pill-update`, title: ready ? `${mcLoaderName(t.loader)} for ${t.version} is installed in the Minecraft Launcher` : `${mcLoaderName(t.loader)} for ${t.version} isn't installed in the Minecraft Launcher yet` },
+    el("span", { class: "dot" }), `${t.version} · ${mcLoaderName(t.loader)}`,
+    el("button", { class: "pill-link", type: "button", onClick: () => minecraftVersionDialog(game) }, "Change"));
+}
+
+function minecraftCard(): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const info = mcInfo;
+  const t = detail?.mcTarget ?? info?.target;
+  if (!info || !t) {
+    card.append(el("summary", { class: "setup-summary" }, el("span", { class: "dep-dot" }), el("strong", {}, "Minecraft"), el("span", { class: "muted" }, "Checking…")));
+    return card;
+  }
+  const loader = mcLoaderName(t.loader);
+  const name = `${loader} ${t.version}`;
+  const step = (ok: boolean, title: string, text: Node | string, action: HTMLElement | null = null) =>
+    el("li", { class: `setup-step${ok ? " done" : ""}` },
+      el("span", { class: `dep-dot${ok ? " ok" : ""}` }),
+      el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, title), el("div", { class: "muted" }, text)),
+      action ?? "");
+  const loaderAction = info.profile ? null : info.canInstallLoader
+    ? button(`Install ${loader}`, ICONS.download, () => installMinecraftLoader(t), "button small primary")
+    : button(`Get ${loader}`, ICONS.globe, () => call("open_page", { url: info.loaderPage }), "button small primary");
+  const missing = info.missing.length;
+  const fetch = missing ? button(`Download ${missing === 1 ? "it" : "them"}`, ICONS.download, () => minecraftGetMissing(), "button small primary") : null;
+  const ready = !!info.profile && !missing;
+  if (!ready) card.setAttribute("open", "");
+  card.append(
+    el("summary", { class: "setup-summary" },
+      el("span", { class: `dep-dot${ready ? " ok" : ""}` }),
+      el("strong", {}, `Playing Minecraft ${t.version} with ${loader}`),
+      el("span", { class: "muted" }, ready ? "Ready" : "Needs a step"),
+    ),
+    el("ul", { class: "setup-steps" },
+      step(!!info.profile, `${loader} in the Minecraft Launcher`, info.profile
+        ? `Installed, as ${info.profile}.`
+        : info.canInstallLoader
+          ? `Not installed for ${t.version} yet. Modnip can add it, the way ${loader}'s own installer does.`
+          : `Not installed for ${t.version} yet. ${loader} has its own installer: download it, run it, choose Install client, then come back.`,
+        loaderAction),
+      step(!missing, "Mods for this version", missing
+        ? `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${t.version} · ${loader} yet: ${info.missing.join(", ")}.`
+        : "Every mod that's on has a file for this version.",
+        fetch),
+      step(false, "To play", el("span", {}, "Press Play to open the Minecraft Launcher, choose the ", el("strong", {}, name), " installation, and play.")),
+    ),
+    el("p", { class: "muted setup-foot" }, "Mods are made for one Minecraft version and one loader. Modnip keeps each mod's file for every version you use, so switching back needs no downloads, and each loadout remembers its version."),
+  );
+  return card;
+}
+
+function minecraftVersionDialog(game: Game) {
+  const info = mcInfo;
+  const now = detail?.mcTarget ?? info?.target ?? { version: info?.versions[0] ?? "", loader: "fabric" };
+  const versions = info?.versions.length ? info.versions : [now.version];
+  const version = el("select", { class: "select", "aria-label": "Minecraft version" },
+    ...versions.map((v) => el("option", { value: v, selected: v === now.version }, v)));
+  const loader = el("select", { class: "select", "aria-label": "Mod loader" },
+    ...MC_LOADERS.map(([id, label]) => el("option", { value: id, selected: id === now.loader }, label)));
+  const quick = (info?.installed ?? []).filter((p, i, all) => all.findIndex((q) => q.loader === p.loader && q.version === p.version) === i).slice(0, 6);
+  let close = () => {};
+  close = modal("Minecraft version", [
+    el("p", {}, "Mods are made for one Minecraft version and one mod loader. Choose the ones you'll play: Browse mods, Top mods and installs follow them."),
+    quick.length ? el("div", { class: "form-field" }, el("span", { class: "field-label" }, "In your Minecraft Launcher"),
+      el("div", { class: "row-buttons" }, ...quick.map((p) => button(`${mcLoaderName(p.loader)} ${p.version}`, null, () => {
+        version.value = p.version; loader.value = p.loader;
+      }, "button small")))) : null,
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Minecraft version"), version),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Mod loader"), loader),
+    el("p", { class: "muted small" }, "Your mods keep the files they have for other versions, so switching back is instant."),
+  ], [
+    button("Cancel", null, () => close(), "button subtle"),
+    button("Switch", null, async () => {
+      close();
+      if (version.value === now.version && loader.value === now.loader) return;
+      const r = await call<Changed>("set_minecraft_target", { version: version.value, loader: loader.value });
+      if (r) { applyChange(r); toast(`Now playing ${version.value} · ${mcLoaderName(loader.value)}`); minecraftSwitched(game); }
+    }, "button primary"),
+  ]);
+}
+
+/** After the version changes: results are for the old one, and some mods may need files for the new one. */
+async function minecraftSwitched(game: Game) {
+  top.key = ""; search.key = "";
+  delete modChecks[game.key];
+  await loadMinecraft(true);
+  const missing = mcInfo?.missing.length ?? 0;
+  if (missing && await confirmDialog("Download mods for this version?",
+    `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${mcInfo!.label} yet. Modnip can download ${missing === 1 ? "its" : "their"} versions for it from Modrinth; mods without one yet stay off in the game.`, "Download")) {
+    await minecraftGetMissing();
+  }
+}
+
+async function minecraftGetMissing() {
+  toast("Downloading mods for this version…");
+  const r = await call<Changed>("minecraft_get_missing");
+  if (r) applyChange(r);
+  await loadMinecraft(true);
+}
+
+async function installMinecraftLoader(t: McTarget) {
+  const loader = mcLoaderName(t.loader);
+  const ok = await confirmDialog(`Install ${loader} for ${t.version}?`,
+    `Modnip adds ${loader} to the Minecraft Launcher the way ${loader}'s own installer does: a new installation called “${loader} ${t.version}”. The launcher downloads Minecraft ${t.version} itself the first time you play it. Close the Minecraft Launcher first.`,
+    "Install");
+  if (!ok) return;
+  const r = await call<string>("install_minecraft_loader");
+  if (r) { toast(`${r} added to the Minecraft Launcher`); await loadMinecraft(true); }
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
@@ -979,7 +1124,7 @@ function renderMain() {
       : "Not installed on this PC.";
   hero.append(
     el("div", { class: "hero-text" }, title(game), game.beta ? el("div", { class: "hero-tags" }, betaTag()) : null, el("p", { class: "hero-sub", title: subtitle }, subtitle)),
-    loaderPill(game) ?? "",
+    (game.key === MINECRAFT ? minecraftPill(game) : loaderPill(game)) ?? "",
   );
   const hint = launchHintNote(game);
   // placed below the hero further down
@@ -1106,6 +1251,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === MINECRAFT && game.found) parts.push(minecraftCard());
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
     el("div", { class: "row-buttons" }, game.flmmFound
@@ -1160,7 +1306,8 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           box,
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
-            missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null),
+            missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
+            mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
           upd,
           ver,
           iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
@@ -1301,13 +1448,19 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
     el("option", { value: "" }, d.presets.length ? "No loadout" : "No loadouts yet"),
-    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name} (${p.count})`)),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
     if (!select.value) return;
     const r = await call<Changed>("use_preset", { key: game.key, name: select.value });
-    if (r) { applyChange(r); toast(`Switched to ${select.value}`); }
+    if (r) {
+      const before = detail?.mcTarget;
+      applyChange(r);
+      toast(`Switched to ${select.value}`);
+      // A Minecraft loadout brings its version with it.
+      if (game.key === MINECRAFT && JSON.stringify(before) !== JSON.stringify(r.detail.mcTarget)) minecraftSwitched(game);
+    }
   });
   const active = d.activePreset;
   const actions: HTMLElement[] = [];
@@ -1360,6 +1513,7 @@ function toggle(game: Game, mod: Mod): HTMLElement {
 function applyChange(r: Changed) {
   detail = r.detail;
   r.warnings.forEach((w) => toast(w, "warn"));
+  r.notes?.forEach((n) => toast(n));
   renderMain();
   if (currentKey) refreshModCheck(currentKey, true);
 }
@@ -1523,7 +1677,7 @@ function settingsLink(error: string) {
 function renderTop(game: Game): HTMLElement[] {
   if (top.key !== game.key) { top = { key: game.key, source: game.sources[0], results: [], loading: false, error: "" }; loadTop(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}.`),
+    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
     sourceSwitch(game.sources, top.source, (s) => { top.source = s; top.results = []; loadTop(game); }),
   );
   let content: HTMLElement;
@@ -2032,7 +2186,7 @@ async function installResult(game: Game, r: Result) {
   busy.add(installKey); renderMain();
   const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
   busy.delete(installKey);
-  if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); }
+  if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); res.notes?.forEach((n) => toast(n)); }
   renderMain();
 }
 
@@ -2696,6 +2850,7 @@ async function selectGame(key: string) {
   renderMain();
   refreshModCheck(key);
   refreshLoaderUpdate(key);
+  if (key === MINECRAFT) loadMinecraft();
 }
 
 async function addPaths(game: Game, paths: string[]) {

@@ -347,13 +347,13 @@ mod tests {
     #[test]
     fn presets_merge_by_newest() {
         let (_tmp, mut state, root, _art) = setup();
-        state.game("stardew").presets.push(Preset { name: "Mine".into(), mods: vec!["A".into()], updated: 10 });
+        state.game("stardew").presets.push(Preset { name: "Mine".into(), mods: vec!["A".into()], updated: 10, ..Default::default() });
         assert_eq!(merge_presets(&mut state, &root).unwrap(), 0);
 
         // Another PC changes "Mine" later and adds "Theirs".
         let mut other = State::default();
-        other.game("stardew").presets.push(Preset { name: "Mine".into(), mods: vec!["B".into()], updated: 20 });
-        other.game("stardew").presets.push(Preset { name: "Theirs".into(), mods: vec![], updated: 5 });
+        other.game("stardew").presets.push(Preset { name: "Mine".into(), mods: vec!["B".into()], updated: 20, ..Default::default() });
+        other.game("stardew").presets.push(Preset { name: "Theirs".into(), mods: vec![], updated: 5, ..Default::default() });
         merge_presets(&mut other, &root).unwrap();
 
         assert_eq!(check(&state, &root).presets_to_pull, 2);

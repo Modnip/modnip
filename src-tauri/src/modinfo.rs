@@ -121,6 +121,7 @@ pub async fn check_game(
         let r = match *source {
             Source::Nexus(domain) => nexus(game, domain, &mine, origins, mod_names, keys).await,
             Source::Thunderstore(community) => thunderstore(game, community, &mine, origins, mod_names).await,
+            Source::Modrinth => modrinth(&mine, origins, mod_names, keys).await,
             Source::CurseForge { game_id, version_type } => match keys.curseforge.as_deref() {
                 Some(key) => match crate::platforms::curseforge_flavor(game_id, version_type, key).await {
                     Ok(version_type) => curseforge(game, version_type, key, &mine, origins, mod_names).await,
@@ -135,6 +136,62 @@ pub async fn check_game(
         }
     }
     (out, problems)
+}
+
+/// Minecraft mods from Modrinth, for the chosen Minecraft version and loader. A mod with no file
+/// kept for that version yet counts as having an update: getting it downloads the right file.
+async fn modrinth(
+    mine: &[(&String, &Origin)],
+    origins: &BTreeMap<String, Origin>,
+    mod_names: &[String],
+    keys: &KeyInfo,
+) -> Result<Vec<ModSiteInfo>, String> {
+    let target = keys.minecraft.as_ref().ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+    let ids: Vec<String> = mine.iter().map(|(_, o)| o.id.clone()).collect();
+    let projects = platforms::modrinth_projects(&ids).await?;
+    let mut out = Vec::new();
+    for (name, origin) in mine {
+        let Some(p) = projects.iter().find(|p| s(&p["id"]) == origin.id || s(&p["slug"]) == origin.id) else { continue };
+        let id = s(&p["id"]);
+        let file = platforms::modrinth_file(&id, target).await?;
+        let installed = origin.versions.get(&target.id()).cloned().unwrap_or_default();
+        // Installed from the site before: it has a version for some other Minecraft version.
+        let was_installed = !origin.version.is_empty() || !origin.versions.is_empty();
+        let latest = file.as_ref().map(|f| f.version.clone()).unwrap_or_default();
+        let update = file.is_some() && was_installed && (installed.is_empty() || is_newer(&latest, &installed));
+        let requires = file.as_ref().map(|f| f.requires.clone()).unwrap_or_default();
+        let deps = platforms::modrinth_projects(&requires).await.unwrap_or_default().iter().map(|d| {
+            let (dep_id, title) = (s(&d["id"]), s(&d["title"]));
+            Dependency {
+                installed: is_installed("modrinth", &dep_id, &title, origins, mod_names),
+                loader: false,
+                install_id: Some(dep_id),
+                name: title,
+                source: "modrinth".into(),
+                version: String::new(),
+                page_url: format!("https://modrinth.com/mod/{}", s(&d["slug"])),
+                required: true,
+            }
+        }).collect();
+        let page = format!("https://modrinth.com/mod/{}", s(&p["slug"]));
+        out.push(ModSiteInfo {
+            mod_name: (*name).clone(),
+            source: "modrinth".into(),
+            title: s(&p["title"]),
+            author: String::new(),
+            summary: s(&p["description"]),
+            files_url: format!("{page}/versions"),
+            page_url: page,
+            image: p["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
+            installed_version: installed,
+            latest_version: latest,
+            update,
+            update_id: update.then(|| id.clone()),
+            update_note: file.is_none().then(|| format!("It has no version for Minecraft {} yet.", target.label())),
+            dependencies: deps,
+        });
+    }
+    Ok(out)
 }
 
 async fn nexus(
@@ -402,9 +459,9 @@ mod tests {
     #[test]
     fn matches_dependencies_to_installed_mods() {
         let origins = BTreeMap::from([
-            ("ContentPatcher".to_string(), Origin { source: "nexus".into(), id: "1915".into(), version: "2.5.3".into() }),
-            ("Pack".to_string(), Origin { source: "thunderstore".into(), id: "Owner-Some_Mod-1.2.0".into(), version: "1.2.0".into() }),
-            ("Addon".to_string(), Origin { source: "curseforge".into(), id: "100:555".into(), version: "a.zip".into() }),
+            ("ContentPatcher".to_string(), Origin { source: "nexus".into(), id: "1915".into(), version: "2.5.3".into(), ..Default::default() }),
+            ("Pack".to_string(), Origin { source: "thunderstore".into(), id: "Owner-Some_Mod-1.2.0".into(), version: "1.2.0".into(), ..Default::default() }),
+            ("Addon".to_string(), Origin { source: "curseforge".into(), id: "100:555".into(), version: "a.zip".into(), ..Default::default() }),
         ]);
         let names = vec!["ContentPatcher".to_string(), "Pack".to_string(), "SpaceCore".to_string()];
         assert!(is_installed("nexus", "1915", "Content Patcher", &origins, &names));
@@ -420,13 +477,13 @@ mod live {
     //! Talks to the real sites. Run with: cargo test modinfo -- --ignored
     use super::*;
 
-    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: None } }
+    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None } }
 
     #[tokio::test]
     #[ignore]
     async fn finds_nexus_updates_and_requirements() {
         let game = crate::games::by_key("stardew").unwrap();
-        let origins = BTreeMap::from([("ContentPatcher".to_string(), Origin { source: "nexus".into(), id: "1915".into(), version: "1.0.0".into() })]);
+        let origins = BTreeMap::from([("ContentPatcher".to_string(), Origin { source: "nexus".into(), id: "1915".into(), version: "1.0.0".into(), ..Default::default() })]);
         let (mods, problems) = check_game(game, &origins, &["ContentPatcher".into()], &no_keys()).await;
         assert!(problems.is_empty(), "{problems:?}");
         let m = &mods[0];
@@ -450,7 +507,7 @@ mod live {
     #[ignore]
     async fn finds_thunderstore_updates_and_dependencies() {
         let game = crate::games::by_key("valheim").unwrap();
-        let origins = BTreeMap::from([("Jotunn".to_string(), Origin { source: "thunderstore".into(), id: "ValheimModding-Jotunn".into(), version: "1.0.0".into() })]);
+        let origins = BTreeMap::from([("Jotunn".to_string(), Origin { source: "thunderstore".into(), id: "ValheimModding-Jotunn".into(), version: "1.0.0".into(), ..Default::default() })]);
         let (mods, problems) = check_game(game, &origins, &["Jotunn".into()], &no_keys()).await;
         assert!(problems.is_empty(), "{problems:?}");
         let m = &mods[0];

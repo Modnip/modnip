@@ -18,6 +18,18 @@ pub fn game_running(install_dir: &Path) -> bool {
     processes().iter().any(|p| inside(p))
 }
 
+/// A program with one of these file names is running (case doesn't matter).
+pub fn named(names: &[&str]) -> bool {
+    let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    processes().iter().any(|p| {
+        let p = p.to_lowercase().replace('\\', "/");
+        // On Linux the list also holds command lines: take the program's name from the first word.
+        let program = p.split(' ').next().unwrap_or_default();
+        let file = program.rsplit('/').next().unwrap_or_default();
+        names.iter().any(|n| file == n)
+    })
+}
+
 /// Program paths (Windows) or program paths and command lines (Linux) of running processes.
 #[cfg(windows)]
 fn processes() -> Vec<String> {

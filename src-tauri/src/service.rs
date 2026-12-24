@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::fileinfo;
 use crate::games::{self, Game};
 use crate::linker;
+use crate::minecraft;
 use crate::state::{Origin, Preset, State};
 use crate::steam::Installed;
 
@@ -76,6 +77,8 @@ pub struct ModInfo {
     pub enabled: bool,
     /// Where it was installed from, when it came from a mod site.
     pub origin: Option<Origin>,
+    /// Minecraft: the mod has no file for the chosen version and loader, so it isn't in the game.
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,6 +87,8 @@ pub struct PresetInfo {
     pub name: String,
     pub count: usize,
     pub mods: Vec<String>,
+    /// Minecraft: the version and loader it's for, like "1.21.4 · Fabric".
+    pub target: Option<String>,
 }
 
 /// Everything the game page shows below the header.
@@ -99,6 +104,8 @@ pub struct GameDetail {
     pub mods_dir_is_default: bool,
     /// Mods update by themselves (a per-game setting, off by default).
     pub auto_update: bool,
+    /// Minecraft: the version and loader mods are chosen for.
+    pub mc_target: Option<minecraft::Target>,
 }
 
 fn install_dir_for(game: &Game, state: &State, installed: &HashMap<u32, Installed>) -> Option<PathBuf> {
@@ -166,7 +173,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         beta: games::BETA.contains(&game.key),
         store: games::store(game).into(),
         mod_sites: games::mod_sites(game),
-        can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some(),
+        can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some() || minecraft::is_minecraft(game.key),
         custom: games::is_custom(game.key),
         flmm_found: game.key == "freelancer" && target_dir.as_deref().and_then(games::flmm_exe).is_some(),
         launch_hint,
@@ -220,10 +227,25 @@ pub fn list_mods(state: &State, key: &str) -> Vec<ModInfo> {
     let enabled: BTreeSet<&str> =
         state.game_ref(key).map(|g| g.enabled.iter().map(String::as_str).collect()).unwrap_or_default();
     let origins = state.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
+    let target = mc_target(state, key);
+    let central = state.central_dir(key);
     mod_names(state, key)
         .into_iter()
-        .map(|name| ModInfo { enabled: enabled.contains(name.as_str()), origin: origins.get(&name).cloned(), name })
+        .map(|name| ModInfo {
+            enabled: enabled.contains(name.as_str()),
+            origin: origins.get(&name).cloned(),
+            unavailable: target.is_some() && minecraft::files_for(&central.join(&name), target.as_ref()).is_empty(),
+            name,
+        })
         .collect()
+}
+
+/// Minecraft's chosen version and loader, once it's been chosen.
+pub fn mc_target(state: &State, key: &str) -> Option<minecraft::Target> {
+    if !minecraft::is_minecraft(key) {
+        return None;
+    }
+    minecraft::Target::parse(&state.game_ref(key)?.mc_target)
 }
 
 fn same_set(a: &[String], b: &[String]) -> bool {
@@ -236,12 +258,18 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
     let active = game.presets.iter().find(|p| p.name == game.active_preset);
     let mods_dir = state.central_dir(key);
     GameDetail {
-        presets: game.presets.iter().map(|p| PresetInfo { name: p.name.clone(), count: p.mods.len(), mods: p.mods.clone() }).collect(),
+        presets: game.presets.iter().map(|p| PresetInfo {
+            name: p.name.clone(),
+            count: p.mods.len(),
+            mods: p.mods.clone(),
+            target: minecraft::Target::parse(&p.target).map(|t| t.label()),
+        }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
         mods_dir_is_default: mods_dir == state.default_dir(key),
         mods_dir: mods_dir.to_string_lossy().into(),
         auto_update: game.auto_update,
+        mc_target: mc_target(state, key),
         mods,
     }
 }
@@ -368,10 +396,23 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
     let dir = state.central_dir(key).join(name);
     let game = state.game(key);
     if !game.linked_dir.is_empty() {
-        let names = link_names_for(key, name, &dir);
+        let names = if minecraft::is_minecraft(key) {
+            // Every file this mod has for any version, in case some were put in the game.
+            let mut files = minecraft::files_for(&dir, None);
+            for t in minecraft::targets_of(&dir) {
+                files.extend(minecraft::files_for(&dir.join(t), None));
+            }
+            files.iter()
+                .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+                .filter(|f| game.placed.contains_key(f))
+                .collect()
+        } else {
+            link_names_for(key, name, &dir)
+        };
         let linked_dir = PathBuf::from(&game.linked_dir);
-        linker::remove_named(&linked_dir, &names);
-        game.links.retain(|l| !names.contains(l));
+        let kept = linker::remove_files(&linked_dir, &names, &game.placed);
+        game.links.retain(|l| !names.contains(l) || kept.contains(l));
+        game.placed.retain(|l, _| !names.contains(l) || kept.contains(l));
     }
     for preset in &mut state.game(key).presets {
         preset.mods.retain(|m| m != name);
@@ -427,6 +468,9 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
         return Ok(vec!["The folder the game loads mods from wasn't found, so nothing was linked.".into()]);
     };
     let key = status.key.as_str();
+    if minecraft::is_minecraft(key) {
+        return apply_files(state, key, Path::new(target));
+    }
     let central = state.central_dir(key);
     let mut warnings = Vec::new();
     let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -463,6 +507,38 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     Ok(warnings)
 }
 
+/// Minecraft: put the enabled mods' files for the chosen version and loader into its mods folder.
+fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<String>> {
+    let central = state.central_dir(key);
+    let chosen = mc_target(state, key);
+    let mut warnings = Vec::new();
+    let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
+    for name in &enabled {
+        for file in minecraft::files_for(&central.join(name), chosen.as_ref()) {
+            let file_name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            if entries.contains_key(&file_name) {
+                warnings.push(format!("{file_name} is in more than one mod, so only the first was used."));
+                continue;
+            }
+            entries.insert(file_name, file);
+        }
+    }
+    let game = state.game(key);
+    if !game.linked_dir.is_empty() && Path::new(&game.linked_dir) != target {
+        linker::remove_files(Path::new(&game.linked_dir), &game.links, &game.placed);
+        game.placed.clear();
+        game.links.clear();
+    }
+    let (present, more) = linker::sync_files(target, &entries, &game.placed.clone())?;
+    warnings.extend(more);
+    game.links = present.keys().cloned().collect();
+    game.placed = present;
+    game.linked_dir = target.to_string_lossy().into();
+    game.enabled = enabled;
+    Ok(warnings)
+}
+
 /// Remove every link this app made, in every game. Used by the uninstaller.
 /// Mods stay enabled in the saved state, so reinstalling restores them.
 pub fn remove_all_links(state: &mut State) -> Vec<String> {
@@ -471,8 +547,9 @@ pub fn remove_all_links(state: &mut State) -> Vec<String> {
         if game.linked_dir.is_empty() || game.links.is_empty() {
             continue;
         }
-        let kept = linker::remove_named(Path::new(&game.linked_dir), &game.links);
+        let kept = linker::remove_files(Path::new(&game.linked_dir), &game.links, &game.placed);
         problems.extend(kept.iter().map(|n| format!("{key}: {n}")));
+        game.placed.retain(|n, _| kept.contains(n));
         game.links = kept;
     }
     problems
@@ -512,7 +589,8 @@ pub fn move_mods_dir(state: &mut State, status: &GameStatus, new_dir: &Path) -> 
     }
     let game = state.game(key);
     if !game.linked_dir.is_empty() {
-        let kept = linker::remove_named(Path::new(&game.linked_dir), &game.links);
+        let kept = linker::remove_files(Path::new(&game.linked_dir), &game.links, &game.placed);
+        game.placed.retain(|n, _| kept.contains(n));
         game.links = kept;
     }
     fs::create_dir_all(new_dir)?;
@@ -604,12 +682,14 @@ pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), Strin
     }
     let game = state.game(key);
     let mods = game.enabled.clone();
+    let target = if minecraft::is_minecraft(key) { game.mc_target.clone() } else { String::new() };
     match game.presets.iter_mut().find(|p| p.name == name) {
         Some(existing) => {
             existing.mods = mods;
+            existing.target = target;
             existing.updated = now();
         }
-        None => game.presets.push(Preset { name: name.into(), mods, updated: now() }),
+        None => game.presets.push(Preset { name: name.into(), mods, updated: now(), target }),
     }
     game.active_preset = name.into();
     Ok(())
@@ -646,6 +726,10 @@ pub fn use_preset(state: &mut State, key: &str, name: &str) -> Result<Vec<String
     let (present, missing): (Vec<String>, Vec<String>) = preset.mods.into_iter().partition(|m| available.contains(m));
     game.enabled = present;
     game.active_preset = name.into();
+    // A Minecraft loadout brings its version and loader with it.
+    if minecraft::Target::parse(&preset.target).is_some() {
+        game.mc_target = preset.target.clone();
+    }
     Ok(missing)
 }
 

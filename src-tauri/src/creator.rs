@@ -73,6 +73,11 @@ pub fn parse_url(url: &str) -> Option<ModLink> {
         if path.len() >= 3 && path[0] == "package" {
             return Some(link("thunderstore", "", format!("{}-{}", path[1], path[2])));
         }
+    } else if host.ends_with("modrinth.com") {
+        // modrinth.com/mod/<slug> (Minecraft mods; resource packs and the like are other kinds)
+        if path.len() >= 2 && path[0] == "mod" {
+            return Some(link("modrinth", "minecraft", path[1].to_lowercase()));
+        }
     }
     None
 }
@@ -351,6 +356,9 @@ mod tests {
         assert_eq!((n.site_game.as_str(), n.id.as_str()), ("valheim", "387"));
         let t = parse_url("https://thunderstore.io/c/valheim/p/denikson/BepInExPack_Valheim/").unwrap();
         assert_eq!((t.site.as_str(), t.site_game.as_str(), t.id.as_str()), ("thunderstore", "valheim", "denikson-BepInExPack_Valheim"));
+        let m = parse_url("https://modrinth.com/mod/sodium/versions").unwrap();
+        assert_eq!((m.site.as_str(), m.site_game.as_str(), m.id.as_str()), ("modrinth", "minecraft", "sodium"));
+        assert!(parse_url("https://modrinth.com/user/someone").is_none());
         assert!(parse_url("https://www.nexusmods.com/stardewvalley/users/123").is_none());
         assert!(parse_url("https://www.curseforge.com/members/someone").is_none());
         assert!(parse_url("https://boot.dev/?promo=X").is_none());
