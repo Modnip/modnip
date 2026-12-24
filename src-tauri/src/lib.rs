@@ -6,6 +6,8 @@ mod halo;
 mod icons;
 mod import;
 mod pixel;
+mod winstate;
+mod netshare;
 mod keys;
 mod linker;
 mod loaders;
@@ -238,16 +240,34 @@ fn open_game_folder(key: String, app_handle: tauri::AppHandle, app: TauriState<A
 #[tauri::command]
 fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: TauriState<AppState>) -> CmdResult<()> {
     let game = game_or_err(&key)?;
-    if kind == "play" && game.steam_appid.is_none() && game.battlenet.is_none() {
+    if kind == "flmm" {
+        let status = current_status(&key, &app.data.lock().unwrap())?;
+        let exe = status.target_dir.as_deref().map(std::path::Path::new).and_then(games::flmm_exe)
+            .ok_or("Freelancer Mod Manager wasn't found next to its mods folder.")?;
+        let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
+        return Ok(());
+    }
+    let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
+    if (kind == "play" || vr.is_some()) && game.steam_appid.is_none() && game.battlenet.is_none() {
         let exe = game.exe.ok_or("Modnip doesn't know this game's .exe. Set it in the game's settings.")?;
         let status = current_status(&key, &app.data.lock().unwrap())?;
         let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+        if let Some(on) = vr {
+            if running("halo.exe") {
+                return Err("Halo is already running. Close it first to switch between VR and the monitor.".into());
+            }
+            halo::set_vr(&dir, on).map_err(|e| format!("Couldn't switch HaloCEVR {}: {e}", if on { "on" } else { "off" }))?;
+        }
         let exe = dir.join(exe);
         if !exe.is_file() || !exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
             return Err(format!("{} wasn't found.", exe.display()));
         }
         let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
-        std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't start the game: {e}"))?;
+        let child = std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't start the game: {e}"))?;
+        if vr == Some(true) {
+            halo::focus_when_ready(child.id());
+        }
         return Ok(());
     }
     let url = match kind.as_str() {
@@ -290,10 +310,10 @@ fn halo_setup(key: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<halo:
 /// Download Chimera's newest release and install it next to halo.exe, set up for HaloCEVR.
 /// When Chimera is already there, only its settings are fixed.
 #[tauri::command]
-async fn install_chimera(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+async fn install_chimera(key: String, update: Option<bool>, app: TauriState<'_, AppState>) -> CmdResult<String> {
     let status = current_status(&key, &app.data.lock().unwrap())?;
     let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
-    if halo::chimera_ready(&dir).0 {
+    if halo::chimera_ready(&dir).0 && !update.unwrap_or(false) {
         halo::set_up_chimera(&dir).map_err(err)?;
         return Ok("Chimera's settings are fixed for VR".into());
     }
@@ -314,6 +334,119 @@ async fn install_chimera(key: String, app: TauriState<'_, AppState>) -> CmdResul
     .map_err(err)?
     .map_err(|e| access::explain(e, &shown))?;
     Ok(format!("Chimera {tag} installed ({count} files)"))
+}
+
+/// Whether a VR headset looks ready, checked just before Play in VR.
+#[tauri::command]
+async fn vr_headset() -> CmdResult<halo::Headset> {
+    tauri::async_runtime::spawn_blocking(halo::headset).await.map_err(err)
+}
+
+/// A newer Chimera release than the one next to halo.exe, if there is one.
+#[tauri::command]
+async fn check_chimera_update(key: String, app: TauriState<'_, AppState>) -> CmdResult<Option<String>> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let Some(dir) = status.install_dir else { return Ok(None) };
+    let Some(have) = halo::chimera_version(std::path::Path::new(&dir)) else { return Ok(None) };
+    let (latest, _) = loaders::github_latest_asset(halo::CHIMERA_REPO, |n| n.ends_with(".7z") && !n.contains("windowsxp")).await?;
+    Ok((halo::chimera_build(&latest) > halo::chimera_build(&have)).then_some(latest))
+}
+
+/// Move Halo out of Program Files: copy it to `dest`, then (one admin prompt) point its
+/// registry entry and shortcuts there and delete the old folder. Modnip's links move too.
+#[tauri::command]
+async fn move_game(key: String, dest: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    if key != "halo-ce" {
+        return Err("Only Halo can be moved for now.".into());
+    }
+    let (from, skip) = {
+        let data = app.data.lock().unwrap();
+        let status = current_status(&key, &data)?;
+        let from = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+        (from, data.game_ref(&key).map(|g| g.links.clone()).unwrap_or_default())
+    };
+    let to = std::path::PathBuf::from(dest.trim());
+    if !to.is_absolute() || to.parent().is_none() {
+        return Err("Choose a full folder path, like C:\\Games\\Halo.".into());
+    }
+    if access::protected(&to) {
+        return Err("Choose a folder outside Program Files.".into());
+    }
+    if to.starts_with(&from) || from.starts_with(&to) {
+        return Err("The new folder can't be inside the old one, or the other way round.".into());
+    }
+    if to.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!("{} already has files in it. Choose an empty or new folder.", to.display()));
+    }
+    if !skip.is_empty() {
+        return Err("Turn Halo's mods off first (Turn all off), then move it. Turn them back on afterwards.".into());
+    }
+    if running("halo.exe") {
+        return Err("Close Halo first.".into());
+    }
+    let (f, t) = (from.clone(), to.clone());
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        halo::copy_game(&f, &t, &skip).map_err(|e| format!("Copying Halo failed: {e}"))?;
+        halo::finish_move(&f, &t)
+    })
+    .await
+    .map_err(err)?;
+    let removed = match result {
+        Ok(removed) => removed,
+        Err(e) => {
+            // Nothing was repointed, so the copy goes and Halo stays where it was.
+            let _ = std::fs::remove_dir_all(&to);
+            return Err(e);
+        }
+    };
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).install_dir = to.to_string_lossy().into();
+    let mut warnings = Vec::new();
+    if !removed {
+        warnings.push(format!("Halo moved, but some files in {} couldn't be deleted. Delete that folder yourself when nothing is using it.", from.display()));
+    }
+    finish(&app, &mut data, &key, warnings)
+}
+
+/// Whether a program with this .exe name is running.
+fn running(exe: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&exe.to_lowercase()))
+    }
+    #[cfg(not(windows))]
+    { let _ = exe; false }
+}
+
+/// Download Bungie's 1.0.10 patch, check it's the exact file, and run it (one admin prompt).
+/// The patch finds Halo itself and shows its own window; the file is deleted afterwards.
+#[tauri::command]
+async fn install_halo_patch(key: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let status = current_status(&key, &app.data.lock().unwrap())?;
+    let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+    let bytes = icons::download_large(halo::PATCH_URL).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+    if halo::sha1_hex(&bytes) != halo::PATCH_SHA1 {
+        return Err("The downloaded patch isn't the expected file, so Modnip didn't run it.".into());
+    }
+    let exe = state::app_dir().join("downloads").join("halopc-patch-1.0.10.exe");
+    let run = exe.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(run.parent().unwrap()).map_err(err)?;
+        std::fs::write(&run, &bytes).map_err(err)?;
+        let result = halo::run_patch(&run);
+        let _ = std::fs::remove_file(&run);
+        result
+    })
+    .await
+    .map_err(err)??;
+    let _ = exe;
+    let version = fileinfo::file_version(&dir.join("halo.exe")).unwrap_or_default();
+    Ok(if version.starts_with("1.0.10") { "Halo is patched to 1.0.10".into() } else { "The patch window closed. If Halo still shows the old version, run the patch again.".into() })
 }
 
 /// Ask Windows (one admin prompt) to let this account change the game's mods folder, when it's
@@ -370,6 +503,9 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
         .await
         .map_err(err)?
         .map_err(|e| access::explain(e, &target))?;
+        if key == "halo-ce" {
+            let _ = std::fs::remove_file(target.join(halo::VR_OFF_FILE));
+        }
         let mut data = app.data.lock().unwrap();
         let size = std::fs::metadata(target.join(loader.version_file)).map(|m| m.len()).unwrap_or_default();
         let saved = data.game(&key);
@@ -402,7 +538,29 @@ async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdR
     let game = game_or_err(&key)?;
     let Some(loader) = game.loader.as_ref() else { return Ok(None) };
     let status = current_status(&key, &app.data.lock().unwrap())?;
-    let Some(installed) = status.loader.and_then(|l| l.version).filter(|v| v != "installed") else { return Ok(None) };
+    let Some(installed) = status.loader.and_then(|l| l.version) else { return Ok(None) };
+    if installed == "installed" {
+        // A loader whose files carry no version, installed by hand (like HaloCEVR): it's the
+        // newest one if its main file matches the newest release's.
+        let (Some(repo), Some(dir)) = (loader.github, status.install_dir) else { return Ok(None) };
+        let (tag, url) = loaders::github_latest_zip(repo).await?;
+        let bytes = icons::download_large(&url).await.ok_or("The download didn't finish.")?;
+        let mut path = std::path::Path::new(&dir).join(loader.version_file);
+        if !path.exists() && key == "halo-ce" {
+            path = std::path::Path::new(&dir).join(halo::VR_OFF_FILE);
+        }
+        let same = loaders::zip_entry(&bytes, loader.version_file).is_some_and(|b| std::fs::read(&path).is_ok_and(|have| have == b));
+        if !same {
+            return Ok(Some(LoaderUpdate { latest: tag }));
+        }
+        let mut data = app.data.lock().unwrap();
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or_default();
+        let saved = data.game(&key);
+        saved.loader_version = tag;
+        saved.loader_size = size;
+        save(&app, &data)?;
+        return Ok(None);
+    }
     let latest = loaders::latest_version(loader).await?;
     Ok(modinfo::is_newer(&latest, &installed).then_some(LoaderUpdate { latest }))
 }
@@ -641,6 +799,13 @@ fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult
 }
 
 #[tauri::command]
+fn edit_preset(key: String, old: String, name: String, mods: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    service::edit_preset(&mut data, &key, &old, &name, mods)?;
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+#[tauri::command]
 fn delete_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     service::delete_preset(&mut data, &key, &name);
@@ -659,6 +824,8 @@ struct AppSettings {
     mods_in_root: usize,
     hidden_games: Vec<String>,
     sync_dir: String,
+    /// The username Modnip signs in to the backup folder's network share with, if it keeps one.
+    sync_share_user: Option<String>,
     last_sync: u64,
 }
 
@@ -672,6 +839,7 @@ fn get_settings(app: TauriState<AppState>) -> AppSettings {
         mods_in_root: service::mods_in_root(&data),
         hidden_games: data.hidden_games.clone(),
         sync_dir: data.sync_dir.clone(),
+        sync_share_user: netshare::saved_user(&data.sync_dir),
         last_sync: data.last_sync,
     }
 }
@@ -1023,14 +1191,38 @@ fn set_nxm_handler(enabled: bool) -> CmdResult<nxm::Handler> {
 #[tauri::command]
 fn set_sync_dir(path: Option<String>, app: TauriState<AppState>) -> CmdResult<AppSettings> {
     if let Some(p) = path.as_deref().filter(|p| !p.trim().is_empty()) {
-        // Cloud suggestions point at a "Modnip" folder that may not exist yet.
+        netshare::ensure(p.trim())?;
         std::fs::create_dir_all(p.trim()).map_err(|e| format!("Can't use that folder: {e}"))?;
     }
-    {
-        let mut data = app.data.lock().unwrap();
-        data.sync_dir = path.unwrap_or_default().trim().to_string();
-        save(&app, &data)?;
+    use_sync_dir(&app, path.unwrap_or_default().trim().to_string())?;
+    Ok(get_settings(app))
+}
+
+/// Make `dir` the backup folder. A sign-in kept for the old folder's share is removed,
+/// unless the new folder is on the same share.
+fn use_sync_dir(app: &AppState, dir: String) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    if netshare::share_root(&data.sync_dir) != netshare::share_root(&dir) {
+        netshare::forget(&data.sync_dir);
     }
+    data.sync_dir = dir;
+    save(app, &data)
+}
+
+/// Use a folder on a network share as the backup folder, signing in with a username and password
+/// that are kept in Windows Credential Manager. The share isn't mapped to a drive.
+#[tauri::command]
+async fn connect_share(path: String, user: String, password: String, app: TauriState<'_, AppState>) -> CmdResult<AppSettings> {
+    let dir = path.trim().replace('/', "\\").trim_end_matches('\\').to_string();
+    let check = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        netshare::connect_and_save(&check, &user, &password)?;
+        std::fs::create_dir_all(&check).map_err(|e| format!("Signed in, but can't use that folder: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(err)??;
+    use_sync_dir(&app, dir)?;
     Ok(get_settings(app))
 }
 
@@ -1042,12 +1234,7 @@ async fn sync_check(app: TauriState<'_, AppState>) -> CmdResult<Option<sync::Che
         return Ok(None);
     }
     let root = PathBuf::from(&data.sync_dir);
-    tauri::async_runtime::spawn_blocking(move || Some(sync::check(&data, &root))).await.map_err(err)
-}
-
-#[tauri::command]
-fn cloud_folders() -> Vec<sync::CloudFolder> {
-    sync::cloud_folders()
+    tauri::async_runtime::spawn_blocking(move || netshare::ensure(&data.sync_dir).ok().map(|_| sync::check(&data, &root))).await.map_err(err)
 }
 
 /// Copy mods and artwork both ways and merge presets.
@@ -1069,7 +1256,10 @@ async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
     }
     let root = PathBuf::from(&snapshot.sync_dir);
     let files_root = root.clone();
-    let mut report = tauri::async_runtime::spawn_blocking(move || sync::sync_files(&snapshot, &files_root, &sync::art_dir()))
+    let mut report = tauri::async_runtime::spawn_blocking(move || {
+        netshare::ensure(&snapshot.sync_dir)?;
+        sync::sync_files(&snapshot, &files_root, &sync::art_dir())
+    })
         .await
         .map_err(err)??;
     let mut data = app.data.lock().unwrap();
@@ -1128,7 +1318,21 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default(), pending_link: Mutex::new(pending_link) })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                use tauri::Manager;
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    winstate::save(&w);
+                }
+            }
+        })
         .setup(move |app| {
+            {
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window("main") {
+                    winstate::restore(&window);
+                }
+            }
             // Check the Nexus account type in the background, so search knows if downloads work.
             if let Some(key) = nexus_key {
                 let handle = app.handle().clone();
@@ -1146,6 +1350,10 @@ pub fn run() {
             halo_setup,
             allow_writing,
             install_chimera,
+            install_halo_patch,
+            check_chimera_update,
+            vr_headset,
+            move_game,
             set_mods_target,
             add_custom_game,
             remove_custom_game,
@@ -1175,6 +1383,7 @@ pub fn run() {
             save_preset,
             save_preset_of,
             use_preset,
+            edit_preset,
             delete_preset,
             get_settings,
             finish_setup,
@@ -1183,7 +1392,7 @@ pub fn run() {
             set_sync_dir,
             sync_check,
             sync_now,
-            cloud_folders,
+            connect_share,
             get_api_keys,
             set_api_key,
             delete_api_key,

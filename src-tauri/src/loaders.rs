@@ -66,6 +66,21 @@ pub async fn github_latest_asset(repo: &str, pick: fn(&str) -> bool) -> Result<(
     Ok((tag, url.to_string()))
 }
 
+/// One file's bytes from a .zip, by its path inside the zip (any slash direction, any case).
+pub fn zip_entry(zip_bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let want = name.replace('\\', "/").to_lowercase();
+    let mut archive = zip::ZipArchive::new(io::Cursor::new(zip_bytes)).ok()?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).ok()?;
+        if entry.enclosed_name().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().replace('\\', "/").to_lowercase() == want {
+            let mut out = Vec::new();
+            io::Read::read_to_end(&mut entry, &mut out).ok()?;
+            return Some(out);
+        }
+    }
+    None
+}
+
 /// Unpack a loader's .zip (like HaloCEVR) into the game folder, next to its .exe.
 /// Settings files that already exist are kept. Returns how many files were written.
 pub fn install_zip(zip_bytes: &[u8], game_dir: &Path) -> io::Result<usize> {

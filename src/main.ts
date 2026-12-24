@@ -8,7 +8,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 
-type Loader = { name: string; url: string; version: string | null; installable: boolean };
+type Loader = { name: string; url: string; version: string | null; installable: boolean; off: boolean };
 type Game = {
   key: string;
   name: string;
@@ -27,6 +27,7 @@ type Game = {
   modSites: [string, string][];
   canPlay: boolean;
   custom: boolean;
+  flmmFound: boolean;
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
@@ -37,7 +38,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number }[];
+  presets: { name: string; count: number; mods: string[] }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -53,7 +54,7 @@ type ModSiteInfo = {
 type ModCheck = { mods: ModSiteInfo[]; problems: string[] };
 type LocalMod = { path: string; added: number | null; files: number; bytes: number };
 type KeyStatus = { id: string; hint: string | null; note: string | null };
-type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; lastSync: number };
+type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number };
 type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number };
 type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: number; art: number; errors: string[] };
 type Result = {
@@ -123,7 +124,8 @@ const ICONS = {
   heart: "M10 16.5S3 12.4 3 7.6A3.6 3.6 0 0 1 10 6a3.6 3.6 0 0 1 7 1.6c0 4.8-7 8.9-7 8.9z",
   star: "M10 2.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z",
   starOn: "M10 2.8l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z",
-  bag: "M5 7h10l-1 10H6zM7.5 7a2.5 2.5 0 0 1 5 0",
+  store: "M3 8l1.6-4.5h10.8L17 8|M3 8a2.33 2.33 0 0 0 4.67 0a2.33 2.33 0 0 0 4.66 0A2.33 2.33 0 0 0 17 8|M4.5 9.8v6.7h11V9.8|M8.5 16.5v-3.5h3v3.5",
+  pencil: "M12.5 4.5l3 3L7.5 15.5h-3v-3l8-8|M11 6l3 3",
   play: "M7 4.5v11l9-5.5z",
   plus: "M10 4v12M4 10h12",
   globe: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z",
@@ -132,7 +134,7 @@ const ICONS = {
   folder: "M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l2 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z",
   zip: "M6 2.5h5.5L15 6v11.5H6zM11 2.5V6h4M9 7h1M9 9h1M9 11h1",
   arrow: "M7 13l6-6M8 7h5v5",
-  gear: "M10 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z|M16.2 11.6l1.3 1-1.5 2.6-1.6-.6a6 6 0 0 1-1.6.9l-.3 1.7h-3l-.3-1.7a6 6 0 0 1-1.6-.9l-1.6.6-1.5-2.6 1.3-1a6 6 0 0 1 0-1.8l-1.3-1 1.5-2.6 1.6.6a6 6 0 0 1 1.6-.9l.3-1.7h3l.3 1.7a6 6 0 0 1 1.6.9l1.6-.6 1.5 2.6-1.3 1a6 6 0 0 1 0 1.8z",
+  gear: "M8.58 4.27L8.93 2.48L11.07 2.48L11.42 4.27L13.04 4.95L14.56 3.92L16.08 5.44L15.05 6.96L15.73 8.58L17.52 8.93L17.52 11.07L15.73 11.42L15.05 13.04L16.08 14.56L14.56 16.08L13.04 15.05L11.42 15.73L11.07 17.52L8.93 17.52L8.58 15.73L6.96 15.05L5.44 16.08L3.92 14.56L4.95 13.04L4.27 11.42L2.48 11.07L2.48 8.93L4.27 8.58L4.95 6.96L3.92 5.44L5.44 3.92L6.96 4.95L8.58 4.27|M10 7.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5",
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
@@ -171,9 +173,9 @@ const fmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFract
 
 // Modals
 
-function modal(title: string, body: (Node | string | null)[], actions: HTMLElement[], opts: { wide?: boolean; dismissable?: boolean } = {}) {
+function modal(title: string, body: (Node | string | null)[], actions: HTMLElement[], opts: { wide?: boolean; dismissable?: boolean; onClose?: () => void } = {}) {
   const dismissable = opts.dismissable ?? true;
-  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); opts.onClose?.(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && dismissable) close(); };
   const dialog = el("div", { class: `modal${opts.wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
     el("div", { class: "modal-head" }, el("h2", {}, title), dismissable ? iconButton("Close", ICONS.close, () => close()) : null),
@@ -284,11 +286,10 @@ function toggleFavorite(key: string) {
 }
 
 function renderSidebar() {
-  const shown = games.filter((g) => !hidden.has(g.key));
+  // Games that aren't installed live in Add a game, so the sidebar only lists what you can play (and favorites).
   for (const [id, list] of [
-    ["favorites", shown.filter((g) => favorites.has(g.key))],
-    ["installed", shown.filter((g) => g.found && !favorites.has(g.key))],
-    ["missing", shown.filter((g) => !g.found && !favorites.has(g.key))],
+    ["favorites", games.filter((g) => favorites.has(g.key))],
+    ["installed", games.filter((g) => (g.found || g.custom) && !favorites.has(g.key))],
   ] as const) {
     const ul = $(id);
     ul.replaceChildren(
@@ -343,7 +344,7 @@ function applyAppearance() {
 applyAppearance();
 
 // Theme: the look used in light and dark. Modnip (warm clay), Lilac, Orbit (indigo, with its own type and corners), or Kettle (slate and blue, square and compact).
-const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"], ["kettle", "Kettle"]] as const;
+const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"], ["kettle", "Kettle"], ["buddy", "Buddy"], ["nudge", "Nudge"], ["lounge", "Lounge"]] as const;
 type Palette = (typeof PALETTES)[number][0];
 let palette: Palette = PALETTES.find(([id]) => id === localStorage.getItem("palette"))?.[0] ?? "modnip";
 function applyPalette() {
@@ -384,7 +385,7 @@ function storeTag(game: Game): HTMLElement {
   return el("button", {
     class: "store-tag", type: "button", title: `Open ${game.name} on ${game.store}`,
     onClick: () => call("open_link", { key: game.key, kind: "store" }),
-  }, icon(ICONS.bag), game.store);
+  }, icon(ICONS.store), game.store);
 }
 
 function loaderPill(game: Game): HTMLElement | null {
@@ -397,6 +398,10 @@ function loaderPill(game: Game): HTMLElement | null {
         el("span", { class: "dot" }), `${loader.name} ${loader.version}`,
         el("button", { class: "pill-link", type: "button", onClick: () => updateLoader(game, loader, newer) },
           icon(ICONS.download), `Update ${newer}`));
+    }
+    if (loader.off) {
+      return el("div", { class: "pill pill-off", title: `${loader.name} is installed but switched off, so the game starts on the monitor. Play in VR switches it back on.` },
+        el("span", { class: "dot" }), `${loader.name} ${loader.version} · VR off`);
     }
     return el("div", { class: "pill pill-ok", title: `${loader.name} is installed` },
       el("span", { class: "dot" }), `${loader.name} ${loader.version}`);
@@ -480,24 +485,104 @@ function allowWritingButton(game: Game): HTMLElement {
 
 type HaloStep = { id: string; title: string; ok: boolean; optional: boolean; detail: string };
 
+/** Newer Chimera releases found, by game key (checked when Halo's page opens). */
+const chimeraUpdates: Record<string, string> = {};
+let chimeraCheckedAt = 0;
+
+/** Copy Halo out of Program Files, then (one admin prompt) repoint it and remove the old folder. */
+function moveGameDialog(game: Game) {
+  const input = el("input", { type: "text", class: "text-input", value: "C:\\Games\\Halo", spellcheck: "false" }) as HTMLInputElement;
+  const browse = button("Browse…", ICONS.folder, async () => {
+    const picked = await open({ directory: true, title: "Choose where to put Halo" });
+    if (typeof picked === "string") input.value = /\\halo$/i.test(picked) ? picked : `${picked.replace(/\\$/, "")}\\Halo`;
+  }, "button small");
+  let close = () => {};
+  const go = button("Move", null, async () => {
+    go.setAttribute("disabled", "");
+    go.lastChild!.textContent = "Moving…";
+    toast("Copying Halo. Windows will ask for permission to finish.");
+    const r = await call<Changed>("move_game", { key: game.key, dest: input.value });
+    close();
+    if (r) { toast(`Halo moved to ${input.value}`); await refresh(true); }
+  }, "button primary");
+  close = modal("Move Halo out of Program Files", [
+    el("p", {}, "HaloCEVR works best with Halo outside Program Files, where Windows lets it save its settings. Modnip copies Halo to the new folder, then Windows asks for permission once so Modnip can:"),
+    el("ul", { class: "steps" },
+      el("li", {}, "point Halo's own registry entry at the new folder (the 1.0.10 patch and other tools use it)"),
+      el("li", {}, "update your Start menu and desktop shortcuts to Halo"),
+      el("li", {}, "delete the old copy in Program Files")),
+    el("p", { class: "muted small" }, "Your saved games and settings are in Documents\\My Games\\Halo and don't move. Close Halo first. If you cancel Windows' prompt, nothing changes."),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "New folder"), el("div", { class: "move-row" }, input, browse)),
+  ], [button("Cancel", null, () => close(), "button subtle"), go], { wide: true });
+}
+
 /** "Get Halo ready for VR": each thing HaloCEVR needs, with a way to fix it. */
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
     const steps = await call<HaloStep[]>("halo_setup", { key: game.key });
     if (!steps) return;
+    const chimera = steps.find((s) => s.id === "chimera");
+    if (chimera?.detail.startsWith("Version") && Date.now() - chimeraCheckedAt > 6 * 3600_000) {
+      chimeraCheckedAt = Date.now();
+      invoke<string | null>("check_chimera_update", { key: game.key }).then((newer) => {
+        if (newer) { chimeraUpdates[game.key] = newer; load(); }
+      }).catch(() => {});
+    }
     const ready = steps.every((s) => s.ok || s.optional);
     if (!ready) card.setAttribute("open", "");
     const action = (s: HaloStep): HTMLElement | string => {
-      if (s.ok && s.id !== "chimera") return "";
+      if (s.ok && s.id !== "chimera" && s.id !== "folder") return "";
       const page = (label: string, url: string) => button(label, ICONS.globe, () => call("open_page", { url }), "button small");
       switch (s.id) {
         case "game": return button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button small");
-        case "patch": return page("Get the 1.0.10 patch", "https://archive.org/details/halopc-patch-1.0.10");
-        case "folder": return allowWritingButton(game);
+        case "patch": {
+          const b = button("Install the 1.0.10 patch", ICONS.download, async () => {
+            const ok = await confirmDialog("Install the 1.0.10 patch?",
+              "Modnip downloads Bungie's official patch, checks it's the exact file, and starts it. Windows will ask for permission, then follow the patch's own window. Close Halo first.",
+              "Download and run");
+            if (!ok) return;
+            b.setAttribute("disabled", "");
+            toast("Downloading the patch…");
+            const r = await call<string>("install_halo_patch", { key: game.key });
+            b.removeAttribute("disabled");
+            if (r) { toast(r); await load(); }
+          }, "button small primary");
+          return b;
+        }
+        case "folder": {
+          const move = button("Move Halo…", ICONS.folder, () => moveGameDialog(game), s.ok ? "button small" : "button small primary");
+          return s.ok ? (s.detail.includes("Program Files") ? move : "") : el("div", { class: "row-buttons" }, allowWritingButton(game), move);
+        }
         case "steamvr": return page("SteamVR on Steam", "https://store.steampowered.com/app/250820/");
-        case "cevr": return game.loader ? button("Install HaloCEVR", null, () => loaderDialog(game, game.loader!), "button small primary") : "";
+        case "cevr": {
+          if (!game.loader) return "";
+          const b = button("Install HaloCEVR", ICONS.download, async () => {
+            const ok = await confirmDialog("Install HaloCEVR?",
+              "Modnip downloads the newest HaloCEVR from GitHub and puts its files next to halo.exe. They stay there if Modnip is uninstalled: to remove HaloCEVR, delete d3d9.dll, openvr_api.dll and the VR folder.",
+              "Install");
+            if (!ok) return;
+            b.setAttribute("disabled", "");
+            toast("Installing HaloCEVR…");
+            const r = await call<string>("install_loader", { key: game.key });
+            b.removeAttribute("disabled");
+            if (r) { toast("HaloCEVR installed. Start Halo with SteamVR running."); await refresh(true); refreshLoaderUpdate(game.key, true); await load(); }
+          }, "button small primary");
+          return b;
+        }
         case "chimera": {
+          const newer = chimeraUpdates[game.key];
+          if (s.ok && newer) {
+            const u = button(`Update to ${newer}`, ICONS.download, async () => {
+              const ok = await confirmDialog("Update Chimera?", `Modnip downloads Chimera ${newer} from GitHub and replaces its files next to halo.exe. Your Chimera settings are kept. Close Halo first.`, "Update");
+              if (!ok) return;
+              u.setAttribute("disabled", "");
+              const r = await call<string>("install_chimera", { key: game.key, update: true });
+              u.removeAttribute("disabled");
+              if (r) { delete chimeraUpdates[game.key]; toast(r); await load(); }
+            }, "button small primary");
+            return u;
+          }
           if (s.ok) return "";
           const fixOnly = s.detail.startsWith("Installed");
           const b = button(fixOnly ? "Fix its settings" : "Install Chimera", ICONS.download, async () => {
@@ -547,7 +632,9 @@ function githubLoaderDialog(game: Game, loader: Loader) {
   }, "button primary");
   close = modal(`Install ${loader.name}`, [
     el("p", {}, `${loader.name} turns ${game.name} into a VR game. It's files that sit next to halo.exe, so Modnip puts them straight into the game's folder.`),
-    inProgramFiles ? el("p", { class: "note warn-note" }, "The game is in Program Files. HaloCEVR's own instructions say to install Halo somewhere else (like C:\\Games\\Halo), because Windows stops it saving its settings there unless the game runs as administrator.") : null,
+    inProgramFiles ? el("div", { class: "note warn-note" },
+      el("p", {}, "The game is in Program Files. HaloCEVR's own instructions say to install Halo somewhere else (like C:\\Games\\Halo), because Windows stops it saving its settings there unless the game runs as administrator."),
+      button("Move Halo…", ICONS.folder, () => { close(); moveGameDialog(game); }, "button small")) : null,
     el("p", { class: "note warn-note" }, `The files stay in the game's folder when Modnip is uninstalled. To remove ${loader.name}, delete d3d9.dll, openvr_api.dll and the VR folder from the game's folder (or rename d3d9.dll).`),
     el("h3", { class: "section-title" }, "Or install it yourself"),
     steps,
@@ -558,8 +645,37 @@ function githubLoaderDialog(game: Game, loader: Loader) {
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
 
-/** Add a game Modnip doesn't know: its folder, where its mods go, and its .exe. */
+/** Every game Modnip supports, searchable. Installed ones are in the sidebar; the rest open their page here. */
 function addGameDialog() {
+  const search = el("input", { class: "text-input", type: "search", placeholder: "Search games", "aria-label": "Search games" }) as HTMLInputElement;
+  const list = el("div", { class: "add-game-list" });
+  let close = () => {};
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const shown = [...games].filter((g) => !g.custom && g.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    const rows: HTMLElement[] = shown.map((g) => el("button", {
+      class: "add-game-row", type: "button", title: g.found ? `Open ${g.name}` : `See what ${g.name} needs`,
+      onClick: async () => { close(); await selectGame(g.key); },
+    }, thumb(g, "game-thumb"), el("span", { class: "add-game-name" }, g.name), g.beta ? betaTag() : null,
+      el("span", { class: "muted small" }, g.found ? "In your sidebar" : g.store === "Disc" ? "Not installed · PC disc" : `Not installed · ${g.store}`)));
+    if (!rows.length) rows.push(el("p", { class: "muted small" }, "No games match. You can still add it by hand below."));
+    list.replaceChildren(...rows);
+  };
+  search.addEventListener("input", draw);
+  draw();
+  close = modal("Add a game", [
+    el("p", { class: "muted small" }, "Games Modnip supports. Installed games show up in the sidebar by themselves; pick one that isn't installed to see what it needs, or to point Modnip at its folder."),
+    search,
+    list,
+  ], [
+    button("Add a game by hand…", ICONS.plus, () => { close(); addCustomGameDialog(); }, "button subtle"),
+    button("Done", null, () => close(), "button primary"),
+  ], { wide: true });
+  search.focus();
+}
+
+/** Add a game Modnip doesn't know: its folder, where its mods go, and its .exe. */
+function addCustomGameDialog() {
   const name = el("input", { class: "text-input", type: "text", placeholder: "Game name", maxlength: "60" }) as HTMLInputElement;
   const picked = { install: "", mods: "", exe: "" };
   const shown = { install: el("code", { class: "path" }, "Not chosen"), mods: el("code", { class: "path" }, "Not chosen"), exe: el("code", { class: "path" }, "None (no Play button)") };
@@ -731,7 +847,11 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
+    if (game.key === "halo-ce" && game.loader?.version) {
+      toolbar.append(vrPlayButton(game));
+    } else {
+      toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
+    }
   } else if (!game.found) {
     toolbar.append(button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button primary"));
   }
@@ -761,6 +881,52 @@ function renderMain() {
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
   else body = renderInstalled(game, detail);
   main.replaceChildren(hero, toolbar, tabs, ...body);
+}
+
+/** Play with a menu beside it (like Steam's) for games that can start in VR or on the monitor.
+ *  The choice is remembered per game; picking one only changes the button, like Steam. */
+function vrPlayButton(game: Game): HTMLElement {
+  const saved = `playMode:${game.key}`;
+  const modes = {
+    vr: { label: "Play in VR", item: "In VR", note: "Starts HaloCEVR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
+    monitor: { label: "Play on monitor", item: "On the monitor", note: "Switches HaloCEVR off for this start, so Halo runs as the normal game.", kind: "play-flat" },
+  } as const;
+  type Mode = keyof typeof modes;
+  let mode: Mode = localStorage.getItem(saved) === "monitor" ? "monitor" : "vr";
+  const wrap = el("div", { class: "menu-wrap split-play" });
+  const main = button(modes[mode].label, ICONS.play, async () => {
+    if (mode === "vr") {
+      const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
+      const problem = !h ? null
+        : !h.found ? "Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or Halo will stop with \"Hmd Not Found\"."
+        : h.meta && !h.metaRunning ? "Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or Halo can't find the headset."
+        : null;
+      if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
+    }
+    const r = await call("open_link", { key: game.key, kind: modes[mode].kind });
+    if (r !== undefined) await refresh(true);
+  }, "button primary play split-main", !game.found);
+  const menu = el("div", { class: "menu menu-left", role: "menu" });
+  const draw = () => {
+    main.lastChild!.textContent = modes[mode].label;
+    menu.replaceChildren(...(Object.keys(modes) as Mode[]).map((m) =>
+      el("button", { class: `menu-item check-item${m === mode ? " checked" : ""}`, type: "button", role: "menuitemradio", "aria-checked": String(m === mode), onClick: () => {
+        mode = m; localStorage.setItem(saved, m); draw(); close();
+      } },
+        el("span", { class: "check-mark", "aria-hidden": "true" }, m === mode ? "✓" : ""),
+        el("span", { class: "check-text" }, el("span", {}, modes[m].item), el("span", { class: "muted small" }, modes[m].note)))));
+  };
+  const onDoc = (e: Event) => { if (!wrap.contains(e.target as Node)) close(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+  const close = () => { wrap.classList.remove("open"); document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
+  const caret = el("button", { class: "button primary split-caret", type: "button", "aria-haspopup": "menu", "aria-label": "Choose how to play", title: "Choose how to play", onClick: () => {
+    if (wrap.classList.toggle("open")) { document.addEventListener("mousedown", onDoc); document.addEventListener("keydown", onKey); (menu.querySelector(".checked") as HTMLElement | null)?.focus(); }
+    else close();
+  } }, icon(ICONS.chevron));
+  if (!game.found) caret.setAttribute("disabled", "");
+  draw();
+  wrap.append(main, caret, menu);
+  return wrap;
 }
 
 /** "Mod site": opens the site straight away, or offers a menu when the game has several. */
@@ -801,7 +967,9 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
-    el("div", { class: "row-buttons" }, button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
+    el("div", { class: "row-buttons" }, game.flmmFound
+      ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
+      : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
   const banner = syncBanner(game);
   if (banner) parts.push(banner);
   parts.push(presetBar(game, d));
@@ -884,13 +1052,42 @@ function syncBanner(game: Game): HTMLElement | null {
     button(syncing ? "Syncing…" : "Sync now", null, () => runSync(), "button small primary", syncing));
 }
 
-/// Buttons for cloud folders found on this PC (OneDrive, Dropbox, Google Drive).
-function cloudChoices(onPick: (path: string) => void): HTMLElement {
-  const box = el("div", { class: "row-buttons cloud-choices" });
-  call<{ service: string; path: string }[]>("cloud_folders").then((list) => {
-    for (const c of list ?? []) box.append(button(`Use ${c.service}`, ICONS.sync, () => onPick(c.path), "button small"));
+/** Network share: sign in to an SMB share with a username and password, without mapping a drive.
+ *  The sign-in is kept in Windows Credential Manager. Resolves with the new settings, or nothing if cancelled. */
+function shareDialog(current?: Settings): Promise<Settings | undefined> {
+  return new Promise((resolve) => {
+    const onShare = current?.syncDir.startsWith("\\\\") ? current.syncDir : "";
+    const address = el("input", { class: "text-input", type: "text", placeholder: "\\\\server\\share\\Modnip", spellcheck: "false", value: onShare }) as HTMLInputElement;
+    const user = el("input", { class: "text-input", type: "text", placeholder: "Username", autocomplete: "off", spellcheck: "false", value: current?.syncShareUser ?? "" }) as HTMLInputElement;
+    const pass = el("input", { class: "text-input", type: "password", placeholder: "Password", autocomplete: "off" }) as HTMLInputElement;
+    const error = el("p", { class: "key-error", role: "alert" }, "");
+    let done = false;
+    let close = () => {};
+    const finish = (s?: Settings) => { if (done) return; done = true; close(); resolve(s); };
+    const connect = button("Connect", ICONS.sync, async () => {
+      error.textContent = "";
+      if (!/^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(address.value.trim())) { error.textContent = "Enter the share's address, like \\\\server\\share or \\\\server\\share\\Modnip."; return; }
+      connect.disabled = true; connect.lastChild!.textContent = "Connecting…";
+      try {
+        const s = await invoke<Settings>("connect_share", { path: address.value, user: user.value, password: pass.value });
+        pass.value = "";
+        finish(s);
+      } catch (e) {
+        error.textContent = String(e);
+        connect.disabled = false; connect.lastChild!.textContent = "Connect";
+      }
+    }, "button primary");
+    close = modal("Network share", [
+      el("p", {}, "Modnip signs in to the share itself, so it doesn't need mapping to a drive or opening in File Explorer first. Folders inside the share that don't exist yet are created."),
+      el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Address"), address),
+      el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Username"), user),
+      el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Password"), pass),
+      error,
+      el("p", { class: "muted small" }, "The username and password are kept in Windows Credential Manager, tied to your Windows account, and never in Modnip's settings or backups. Choosing another backup folder signs out and removes them."),
+    ], [button("Cancel", null, () => finish(), "button subtle"), connect], { onClose: () => finish() });
+    pass.addEventListener("keydown", (e) => { if (e.key === "Enter") connect.click(); });
+    (onShare ? pass : address).focus();
   });
-  return box;
 }
 
 async function checkSync() {
@@ -925,6 +1122,41 @@ async function runSync(): Promise<boolean> {
   return !!r;
 }
 
+/** Rename a preset and choose which mods it turns on. */
+function editPresetDialog(game: Game, d: Detail, name: string) {
+  const preset = d.presets.find((p) => p.name === name);
+  if (!preset) return;
+  const input = el("input", { class: "text-input", type: "text", value: name, "aria-label": "Preset name", maxlength: "60" }) as HTMLInputElement;
+  const inPreset = new Set(preset.mods);
+  const boxes: [HTMLInputElement, string][] = [];
+  const rows = el("div", { class: "import-list preset-mods" }, ...[...d.mods].sort((a, b) => a.name.localeCompare(b.name)).map((m) => {
+    const box = el("input", { type: "checkbox" }) as HTMLInputElement;
+    box.checked = inPreset.has(m.name);
+    boxes.push([box, m.name]);
+    return el("label", { class: "import-row" }, box, el("span", { class: "import-name" }, m.name), el("span", {}));
+  }));
+  const gone = preset.mods.filter((m) => !d.mods.some((x) => x.name === m));
+  let close = () => {};
+  close = modal("Edit preset", [
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), input),
+    el("h3", { class: "section-title" }, "Mods in this preset"),
+    d.mods.length ? rows : el("p", { class: "muted small" }, "This game has no mods yet."),
+    gone.length ? el("p", { class: "muted small" }, `Saving removes ${gone.length === 1 ? "a mod that's" : "mods that are"} no longer installed: ${gone.join(", ")}.`) : null,
+    d.activePreset === name ? el("p", { class: "muted small" }, "This is the preset in use, so saving also turns its mods on or off to match.") : null,
+  ], [
+    button("Cancel", null, () => close(), "button subtle"),
+    button("Save", null, async () => {
+      const mods = boxes.filter(([b]) => b.checked).map(([, n]) => n);
+      const r = await call<Changed>("edit_preset", { key: game.key, old: name, name: input.value, mods });
+      if (!r) return;
+      close();
+      applyChange(r);
+      toast(`Saved ${input.value.trim()}`);
+    }, "button primary"),
+  ], { wide: true });
+  input.focus();
+}
+
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Preset" },
     el("option", { value: "" }, d.presets.length ? "No preset" : "No presets yet"),
@@ -952,6 +1184,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
+    actions.push(iconButton(`Edit preset ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete preset ${active}`, ICONS.trash, async () => {
       if (!(await confirmDialog("Delete preset?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
       const r = await call<Changed>("delete_preset", { key: game.key, name: active });
@@ -1357,8 +1590,9 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
 };
 
 async function openSettings() {
-  const [keys, settings] = await Promise.all([call<KeyStatus[]>("get_api_keys"), call<Settings>("get_settings")]);
-  if (!keys || !settings) return;
+  const [keys, loaded] = await Promise.all([call<KeyStatus[]>("get_api_keys"), call<Settings>("get_settings")]);
+  if (!keys || !loaded) return;
+  let settings = loaded;
   const list = el("div", { class: "key-list" });
   const rootPath = el("code", { class: "path" }, settings.modsRoot);
   const syncPath = el("code", { class: "path" }, "");
@@ -1366,6 +1600,18 @@ async function openSettings() {
   const chooseSync = button("Choose…", ICONS.folder, async () => {
     const picked = await open({ directory: true, title: "Choose a backup folder" });
     if (typeof picked === "string") await setSync(picked);
+  }, "button small");
+  const shareSync = button("Network share…", ICONS.sync, async () => {
+    const s = await shareDialog(settings);
+    if (!s) return;
+    settings = s;
+    renderSync(s);
+    await checkSync();
+    if (await confirmDialog("Sync now?", "Copy your mods, presets and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
+      await runSync();
+      const after = await call<Settings>("get_settings");
+      if (after) renderSync(after);
+    }
   }, "button small");
   const removeSync = button("Stop using it", null, () => setSync(null), "button small subtle");
   const syncNow = button("Sync now", ICONS.sync, async () => {
@@ -1375,27 +1621,14 @@ async function openSettings() {
   }, "button small");
   const render = (ks: KeyStatus[]) => list.replaceChildren(...ks.map((k) => keyCard(k, render)), thunderstoreCard());
   render(keys);
-  const gameToggles = el("div", { class: "game-picks" }, ...[...games].sort((a, b) => a.name.localeCompare(b.name)).map((g) => {
-    const box = el("input", { type: "checkbox", checked: !hidden.has(g.key), "aria-label": `Show ${g.name}` });
-    box.addEventListener("change", async () => {
-      if (await call("set_game_hidden", { key: g.key, hidden: !box.checked }) === undefined) return;
-      if (box.checked) hidden.delete(g.key); else hidden.add(g.key);
-      if (hidden.has(currentKey ?? "")) { const next = games.find((x) => !hidden.has(x.key)); if (next) await selectGame(next.key); }
-      renderSidebar();
-    });
-    return el("label", { class: "game-pick" }, box, thumb(g, "game-thumb"), el("span", {}, g.name), g.found ? null : el("span", { class: "muted small" }, "not installed"));
-  }));
   const panes: Record<string, [string, HTMLElement]> = {
-    games: ["Games", el("div", { class: "settings-pane" },
+    themes: ["Themes", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Appearance"),
     el("p", { class: "muted small" }, "System follows your Windows light or dark setting."),
     appearancePicker(),
     el("h3", { class: "section-title" }, "Theme"),
     el("p", { class: "muted small" }, "Each theme has a light and a dark version, picked by Appearance."),
     palettePicker(),
-    el("h3", { class: "section-title" }, "Games in the sidebar"),
-    el("p", { class: "muted small" }, "Untick games you don't play to hide them. Their mods and settings are kept."),
-    gameToggles,
     )],
     keys: ["Mod sites", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "API keys"),
@@ -1409,10 +1642,9 @@ async function openSettings() {
     el("p", { class: "muted small" }, "Every game's mods are kept here, each in its own subfolder, unless you've given a game its own folder in that game's settings."),
     el("h3", { class: "section-title" }, "Backup folder"),
     syncPath,
-    el("div", { class: "row-buttons" }, chooseSync, removeSync, syncNow),
-    cloudChoices((p) => setSync(p)),
+    el("div", { class: "row-buttons" }, chooseSync, shareSync, removeSync, syncNow),
     syncNote,
-    el("p", { class: "muted small" }, "Using OneDrive, Dropbox or Google Drive? Pick a folder inside its synced folder and its desktop app uploads everything for you. Mods, presets and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
+    el("p", { class: "muted small" }, "Choose a folder on this PC, or a network share (a NAS or home server): Modnip signs in to the share with its username and password, without mapping a drive. Mods, presets and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
     )],
     about: ["About", el("div", { class: "settings-pane" },
       el("div", { class: "about-card" },
@@ -1447,7 +1679,7 @@ async function openSettings() {
         button("modnip.app · coming soon", ICONS.globe, () => {}, "button small", true),
       ),
     el("h3", { class: "section-title" }, "Welcome screen"),
-    el("p", { class: "muted small" }, "See the first-launch screen again, with Parsnip and the folder choices."),
+    el("p", { class: "muted small" }, "See the first-launch screen again, with Parsnip, the theme and the folder choices."),
     el("div", { class: "row-buttons" }, button("Show welcome screen", null, async () => {
       closeSettings();
       const now = await call<Settings>("get_settings");
@@ -1457,7 +1689,7 @@ async function openSettings() {
     )],
   };
   // Always start at the top of the list, so moving through it reads downward.
-  let settingsTab = "games";
+  let settingsTab = "themes";
   const navButtons = Object.entries(panes).map(([id, [label]]) =>
     el("button", { class: "settings-tab", type: "button", "data-id": id, onClick: () => showPane(id) }, label));
   const holder = el("div", { class: "settings-content" });
@@ -1480,12 +1712,14 @@ async function openSettings() {
     syncPath.classList.toggle("muted", !s.syncDir);
     removeSync.hidden = !s.syncDir;
     syncNow.hidden = !s.syncDir;
-    syncNote.textContent = s.syncDir ? (s.lastSync ? `Last synced ${new Date(s.lastSync * 1000).toLocaleString()}.` : "Not synced yet.") : "";
+    const who = s.syncShareUser ? `Signed in as ${s.syncShareUser}. ` : "";
+    syncNote.textContent = s.syncDir ? who + (s.lastSync ? `Last synced ${new Date(s.lastSync * 1000).toLocaleString()}.` : "Not synced yet.") : "";
   }
   renderSync(settings);
   async function setSync(path: string | null) {
     const s = await call<Settings>("set_sync_dir", { path });
     if (!s) return;
+    settings = s;
     renderSync(s);
     await checkSync();
     if (path && await confirmDialog("Sync now?", "Copy your mods, presets and artwork to the backup folder and bring in anything that's there?", "Sync now")) {
@@ -1794,11 +2028,16 @@ function welcome(settings: Settings, again = false) {
   // Shown again from Settings: start from the current choices, and only change what's picked.
   let root = again ? settings.modsRoot : settings.defaultModsRoot;
   let backup = again ? settings.syncDir : "";
+  let viaShare = false;
   const path = el("code", { class: "path" }, root);
   const backupPath = el("code", { class: `path${backup ? "" : " muted"}` }, backup || "None");
   const close = modal("Welcome to Modnip", [
     parsnipHello(),
     el("p", {}, "Modnip keeps each game's mods in one folder. When you turn a mod on, it puts a link to it in the game's mods folder, so the game loads it while the mod itself stays put. Turning a mod off removes just the link, and your own files in game folders are never touched."),
+    el("h3", { class: "section-title" }, "Theme"),
+    el("p", { class: "muted small" }, "Pick how Modnip looks. It changes as you click, and you can switch any time in Settings → Themes."),
+    appearancePicker(),
+    el("div", { class: "welcome-theme" }, palettePicker()),
     el("h3", { class: "section-title" }, "Global mods folder"),
     path,
     el("p", { class: "muted small" }, "The default is inside the app's data folder, so uninstalling with “Delete the application data” leaves nothing behind. You can move any game's mods later from its settings."),
@@ -1813,13 +2052,16 @@ function welcome(settings: Settings, again = false) {
       const picked = await open({ directory: true, title: "Choose a backup folder" });
       if (typeof picked === "string") { backup = picked; backupPath.textContent = picked; backupPath.classList.remove("muted"); }
     }, "button small")),
-    cloudChoices((p) => { backup = p; backupPath.textContent = p; backupPath.classList.remove("muted"); }),
+    el("div", { class: "row-buttons" }, button("Network share…", ICONS.sync, async () => {
+      const s = await shareDialog(settings);
+      if (s) { backup = s.syncDir; viaShare = true; backupPath.textContent = s.syncDir; backupPath.classList.remove("muted"); }
+    }, "button small")),
   ], [
     button(again ? "Done" : "Get started", null, async () => {
       if (again) {
         close();
         if (root !== settings.modsRoot) await moveModsRoot(root);
-        if (backup && backup !== settings.syncDir && await call("set_sync_dir", { path: backup }) !== undefined) await runSync();
+        if (backup && (viaShare || backup !== settings.syncDir) && await call("set_sync_dir", { path: backup }) !== undefined) await runSync();
         return;
       }
       if (await call("finish_setup", { modsRoot: root }) === undefined) return;
@@ -1838,7 +2080,7 @@ async function refresh(quiet = false) {
   games = newGames;
   if (newDetail) detail = newDetail;
   if (!games.some((g) => g.key === currentKey)) {
-    currentKey = games.find((g) => g.found && !hidden.has(g.key))?.key ?? games.find((g) => !hidden.has(g.key))?.key ?? null;
+    currentKey = games.find((g) => g.found)?.key ?? games[0]?.key ?? null;
     if (currentKey) detail = await invoke<Detail>("get_detail", { key: currentKey });
   }
   if (changed || !quiet) {

@@ -23,6 +23,8 @@ pub struct LoaderStatus {
     pub version: Option<String>,
     /// The app can install it for you.
     pub installable: bool,
+    /// Installed but switched off for now (HaloCEVR when playing on the monitor).
+    pub off: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +55,8 @@ pub struct GameStatus {
     pub can_play: bool,
     /// Added by hand, so it can be removed.
     pub custom: bool,
+    /// Freelancer: Freelancer Mod Manager's program was found, so it can be opened.
+    pub flmm_found: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +73,7 @@ pub struct ModInfo {
 pub struct PresetInfo {
     pub name: String,
     pub count: usize,
+    pub mods: Vec<String>,
 }
 
 /// Everything the game page shows below the header.
@@ -114,8 +119,10 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
     let target_writable = target_dir.as_deref().is_none_or(crate::access::writable);
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
+            let off_file = dir.join(crate::halo::VR_OFF_FILE);
+            let off = game.key == "halo-ce" && !dir.join(loader.version_file).exists() && off_file.exists();
             let version = dir.join(loader.file).exists().then(|| {
-                let version_file = dir.join(loader.version_file);
+                let version_file = if off { off_file.clone() } else { dir.join(loader.version_file) };
                 fileinfo::file_version(&version_file)
                     .or_else(|| {
                         // Loaders whose files carry no version: the one Modnip installed, if it's still there.
@@ -126,7 +133,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
                     .unwrap_or_else(|| "installed".into())
             });
             let installable = loader.pack.is_some() || loader.github.is_some();
-            Some(LoaderStatus { name: loader.name.into(), url: loader.url.into(), version, installable })
+            Some(LoaderStatus { name: loader.name.into(), url: loader.url.into(), version, installable, off })
         }
         _ => None,
     };
@@ -136,7 +143,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         steam_appid: game.steam_appid,
         found: install_dir.is_some(),
         install_dir: install_dir.map(|p| p.to_string_lossy().to_string()),
-        target_dir: target_dir.map(|p| p.to_string_lossy().to_string()),
+        target_dir: target_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
         target_chosen,
         target_writable,
         mod_site: game.mod_site.into(),
@@ -148,6 +155,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         mod_sites: games::mod_sites(game),
         can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some(),
         custom: games::is_custom(game.key),
+        flmm_found: game.key == "freelancer" && target_dir.as_deref().and_then(games::flmm_exe).is_some(),
     }
 }
 
@@ -188,7 +196,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
     let active = game.presets.iter().find(|p| p.name == game.active_preset);
     let mods_dir = state.central_dir(key);
     GameDetail {
-        presets: game.presets.iter().map(|p| PresetInfo { name: p.name.clone(), count: p.mods.len() }).collect(),
+        presets: game.presets.iter().map(|p| PresetInfo { name: p.name.clone(), count: p.mods.len(), mods: p.mods.clone() }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
         mods_dir_is_default: mods_dir == state.default_dir(key),
@@ -562,6 +570,29 @@ pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// Rename a preset and choose its mods. If it's the active preset, its mods are turned on to match.
+pub fn edit_preset(state: &mut State, key: &str, old: &str, name: &str, mods: Vec<String>) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the preset a name.".into());
+    }
+    let available: BTreeSet<String> = mod_names(state, key).into_iter().collect();
+    let game = state.game(key);
+    if name != old && game.presets.iter().any(|p| p.name == name) {
+        return Err(format!("A preset called “{name}” already exists."));
+    }
+    let mods: Vec<String> = mods.into_iter().filter(|m| available.contains(m)).collect();
+    let preset = game.presets.iter_mut().find(|p| p.name == old).ok_or("That preset doesn't exist.")?;
+    preset.name = name.into();
+    preset.mods = mods.clone();
+    preset.updated = now();
+    if game.active_preset == old {
+        game.active_preset = name.into();
+        game.enabled = mods;
+    }
+    Ok(())
+}
+
 /// Turn on exactly the preset's mods. Returns mods the preset names that are no longer installed.
 pub fn use_preset(state: &mut State, key: &str, name: &str) -> Result<Vec<String>, String> {
     let available: BTreeSet<String> = mod_names(state, key).into_iter().collect();
@@ -887,5 +918,33 @@ mod tests {
         delete_preset(&mut state, "stardew", "Farming");
         assert_eq!(detail(&state, "stardew").active_preset, None);
         assert!(save_preset(&mut state, "stardew", "  ").is_err());
+    }
+
+    #[test]
+    fn edits_a_preset_name_and_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = temp_state(tmp.path());
+        for m in ["A", "B", "C"] {
+            fs::create_dir_all(state.central_dir("stardew").join(m)).unwrap();
+        }
+        set_enabled(&mut state, "stardew", "A", true);
+        save_preset(&mut state, "stardew", "One").unwrap();
+        save_preset(&mut state, "stardew", "Two").unwrap();
+
+        // Two is active: renaming it keeps it active and turns on its new mods; a gone mod is dropped.
+        edit_preset(&mut state, "stardew", "Two", " Big ", vec!["B".into(), "C".into(), "Gone".into()]).unwrap();
+        let d = detail(&state, "stardew");
+        assert_eq!(d.active_preset.as_deref(), Some("Big"));
+        assert!(!d.preset_changed);
+        assert_eq!(state.games["stardew"].enabled, vec!["B", "C"]);
+
+        // Editing an inactive preset leaves the mods that are on alone.
+        edit_preset(&mut state, "stardew", "One", "One", vec!["C".into()]).unwrap();
+        assert_eq!(state.games["stardew"].enabled, vec!["B", "C"]);
+        assert_eq!(state.games["stardew"].presets.iter().find(|p| p.name == "One").unwrap().mods, vec!["C"]);
+
+        assert!(edit_preset(&mut state, "stardew", "One", "Big", vec![]).is_err());
+        assert!(edit_preset(&mut state, "stardew", "One", "", vec![]).is_err());
+        assert!(edit_preset(&mut state, "stardew", "Nope", "X", vec![]).is_err());
     }
 }

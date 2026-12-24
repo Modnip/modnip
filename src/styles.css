@@ -152,7 +152,8 @@ button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
   border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border);
   overflow: hidden; isolation: isolate;
 }
-.hero.has-art { min-height: 176px; color: #fff; border-color: transparent; }
+/* Same artwork height in every theme */
+.hero.has-art { min-height: 208px; color: #fff; border-color: transparent; }
 .hero.has-art::before {
   content: ""; position: absolute; inset: 0; z-index: -2;
   background: var(--hero) center 30% / cover no-repeat;
@@ -587,17 +588,8 @@ body:has(.overlay) .kofi-link { display: none; }
 .brand { justify-content: flex-end; padding-bottom: 10px; }
 .app.collapsed .brand { justify-content: center; }
 
-/* Softer edge between the game artwork and the window */
-.hero.has-art { background: transparent; border-radius: 0; }
-.hero.has-art::before, .hero.has-art::after {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent),
-    linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 40px), transparent);
-  -webkit-mask-composite: source-in;
-  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent),
-    linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 40px), transparent);
-  mask-composite: intersect;
-}
-.hero.has-art .hero-text { padding-left: 14px; padding-bottom: 6px; }
+/* Game artwork: crisp edges, no fade */
+.hero.has-art { background: transparent; }
 
 /* Dialogs: the title and close button stay put; only the content scrolls, and fades at the edges */
 .modal { display: flex; flex-direction: column; overflow: hidden; }
@@ -794,6 +786,31 @@ body:has(.overlay) .kofi-link { display: none; }
 .sidebar-resize:hover, .app.resizing .sidebar-resize { background: var(--accent); opacity: 0.35; }
 .app.resizing { transition: none; user-select: none; }
 .app.collapsed .sidebar-resize { display: none; }
+.move-row { display: flex; gap: 8px; align-items: center; }
+.move-row .text-input { flex: 1; }
+.warn-note > p { margin: 0 0 8px; }
+.pill-off { padding-right: 12px; }
+.pill-off .dot { background: var(--muted); }
+
+/* Play with a menu beside it (Halo: VR or monitor), like Steam's split Play button */
+.split-play { display: inline-flex; gap: 2px; }
+.split-play .split-main { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+.split-play .split-caret { padding: 0 9px; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+.menu-wrap.split-play .button.split-caret svg { width: 15px; height: 15px; margin: 0; opacity: 1; }
+/* Add a game: every supported game, searchable */
+.add-game-list { display: flex; flex-direction: column; max-height: 360px; overflow-y: auto; margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.add-game-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+.add-game-row + .add-game-row { border-top: 1px solid var(--border); }
+.add-game-row:hover { background: var(--hover); }
+.add-game-name { flex: 1; min-width: 0; font-weight: 550; }
+.add-game-list > p { margin: 12px; }
+.preset-mods { max-height: 300px; }
+
+.menu.menu-left { left: 0; right: auto; min-width: 300px; }
+.check-item { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; }
+.check-mark { width: 14px; flex: none; color: var(--accent); font-weight: 700; }
+.check-text { display: flex; flex-direction: column; gap: 2px; white-space: normal; }
+.menu-wrap.split-play .button.split-main svg { width: 16px; height: 16px; margin-left: 0; opacity: 1; }
 
 /* Orbit theme: an indigo night sky with blurple light, broad capital headings and rounder corners.
    Unlike Lilac it changes type and shape too, so it sits last to win over the rules above.
@@ -951,7 +968,7 @@ body:has(.overlay) .kofi-link { display: none; }
 }
 [data-palette="kettle"] .hero { margin: -20px -28px 16px; padding: 20px 28px; border: 0; border-radius: 0; }
 [data-palette="kettle"] .hero:not(.has-art) { background: linear-gradient(to right, #1b2838, #2a475e); color: #ffffff; }
-[data-palette="kettle"] .hero.has-art { min-height: 224px; }
+[data-palette="kettle"] .hero.has-art { min-height: 208px; }
 [data-palette="kettle"] .hero.has-art .hero-text { padding: 0; }
 [data-palette="kettle"] .hero.has-art::before, [data-palette="kettle"] .hero.has-art::after {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), light-dark(#000, transparent)); -webkit-mask-composite: source-over;
@@ -967,7 +984,7 @@ body:has(.overlay) .kofi-link { display: none; }
 [data-palette="kettle"] .button.subtle:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 [data-palette="kettle"] .button.primary { background: var(--accent); color: var(--accent-text); }
 [data-palette="kettle"] .button.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--accent-text); }
-[data-palette="kettle"] .button.play { height: 40px; padding: 0 34px 0 28px; background: linear-gradient(to right, #4dc731, #19b14d) border-box; color: #0e141b; font-size: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+[data-palette="kettle"] .button.play { height: 34px; padding: 0 22px 0 18px; background: linear-gradient(to right, #4dc731, #19b14d) border-box; color: #0e141b; font-size: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 [data-palette="kettle"] .button.play:hover:not(:disabled) { background: linear-gradient(to right, #66d94b, #2cc661) border-box; color: #0e141b; }
 [data-palette="kettle"] .button.danger, [data-palette="kettle"] .button.danger:hover:not(:disabled) { background: #b83232; color: #ffffff; }
 [data-palette="kettle"] :is(.select, .sort-select) option { background: light-dark(#f5f8fa, #2d323d); color: var(--text); }
@@ -1003,3 +1020,236 @@ body:has(.overlay) .kofi-link { display: none; }
 [data-palette="kettle"] .toast-warn { background: #5c3d17; }
 [data-palette="kettle"] .toast-error { background: #7a2424; }
 [data-palette="kettle"] :focus-visible, [data-palette="kettle"] .switch input:focus-visible + .track { outline-color: light-dark(#0a5a9c, #ffffff); }
+
+/* Halo's split Play in Kettle: the arrow half matches the green Play beside it */
+[data-palette="kettle"] .split-play .button.split-caret { height: 34px; padding: 0 10px; background: #19b14d; color: #0e141b; }
+[data-palette="kettle"] .split-play .button.split-caret:hover:not(:disabled) { background: #2cc661; color: #0e141b; }
+
+/* Buddy theme: the airy, glossy instant-messenger look of around 2010. White and sky blue,
+   Windows 7 style gloss on buttons and selections, a sky gradient behind games without artwork,
+   and green "online" accents. Dark is the same idea at night. Sits last so it wins. */
+:root[data-palette="buddy"] {
+  --bg: light-dark(#f4f9fe, #0d1b2e);
+  --sidebar: light-dark(#e6f1fb, #0a1626);
+  --surface: light-dark(#ffffff, #142a45);
+  --border: light-dark(rgba(43, 104, 168, 0.16), rgba(140, 196, 255, 0.12));
+  --border-strong: light-dark(rgba(43, 104, 168, 0.28), rgba(140, 196, 255, 0.22));
+  --text: light-dark(#1e395b, #e7f2ff);
+  --muted: light-dark(#5b7593, #93acc9);
+  --hover: light-dark(rgba(61, 149, 232, 0.08), rgba(140, 196, 255, 0.08));
+  --selected: light-dark(rgba(61, 149, 232, 0.16), rgba(61, 149, 232, 0.24));
+  --accent: light-dark(#1d7ad1, #4aa8f5);
+  --accent-hover: light-dark(#1569b8, #6bbaf8);
+  --accent-text: light-dark(#ffffff, #0a1626);
+  --ok: light-dark(#3f9b1f, #7fd651);
+  --ok-bg: light-dark(rgba(80, 170, 40, 0.14), rgba(127, 214, 81, 0.16));
+  --track-off: light-dark(rgba(43, 104, 168, 0.25), rgba(140, 196, 255, 0.25));
+  --shadow: 0 1px 2px light-dark(rgba(30, 57, 91, 0.08), rgba(0, 0, 0, 0.4)), 0 6px 18px light-dark(rgba(30, 57, 91, 0.08), rgba(0, 0, 0, 0.3));
+  --radius: 8px;
+  --buddy-gloss: linear-gradient(light-dark(#ffffff, #24476f), light-dark(#f3f8fd, #1c3b5e) 49%, light-dark(#e4eefa, #15304f) 50%, light-dark(#d9e8f8, #183659));
+  --buddy-gloss-hover: linear-gradient(light-dark(#f4faff, #2d5585), light-dark(#e4f1fd, #244a74) 49%, light-dark(#cfe4fa, #1c3e64) 50%, light-dark(#bfdcf8, #20456e));
+  --buddy-blue: linear-gradient(#5db6f6, #2a8ce0 49%, #1473cf 50%, #1d84dc);
+  --buddy-blue-hover: linear-gradient(#78c4f8, #3b9ae8 49%, #1d80da 50%, #2a91e4);
+  --buddy-sky: linear-gradient(170deg, light-dark(#3d95e8, #0e2a55) 0%, light-dark(#7cc0f4, #164a84) 55%, light-dark(#d9effd, #2a6db0) 100%);
+}
+
+/* The window: a soft sky wash at the top */
+[data-palette="buddy"] body::before {
+  content: ""; position: fixed; inset: 0 0 auto; height: 260px; z-index: -1; pointer-events: none;
+  background: linear-gradient(light-dark(#cfe7fb, #163a63), light-dark(rgba(244, 249, 254, 0), rgba(13, 27, 46, 0)));
+}
+[data-palette="buddy"] .sidebar { background: linear-gradient(light-dark(#f5faff, #10233b), light-dark(#e3eff9, #0d1d32) 40%, light-dark(#dbeaf7, #0a1626)); }
+
+/* Glossy buttons, blue for the main action, green for Play */
+[data-palette="buddy"] .button { border-radius: 5px; border-color: light-dark(#a7c3e2, #2f5a8a); background: var(--buddy-gloss); box-shadow: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.08)); }
+[data-palette="buddy"] .button:hover:not(:disabled) { background: var(--buddy-gloss-hover); border-color: light-dark(#6fa7dd, #4c85c2); }
+[data-palette="buddy"] .button.primary { background: var(--buddy-blue); border-color: #1062b3; color: #ffffff; text-shadow: 0 1px 0 rgba(0, 40, 90, 0.35); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+[data-palette="buddy"] .button.primary:hover:not(:disabled) { background: var(--buddy-blue-hover); border-color: #1062b3; }
+[data-palette="buddy"] .button.play, [data-palette="buddy"] .split-play .button.split-caret { background: linear-gradient(#8fdc5c, #5cbf2a 49%, #46aa17 50%, #58b923); border-color: #3a8f12; color: #ffffff; text-shadow: 0 1px 0 rgba(30, 80, 0, 0.4); }
+[data-palette="buddy"] .button.play:hover:not(:disabled), [data-palette="buddy"] .split-play .button.split-caret:hover:not(:disabled) { background: linear-gradient(#a3e676, #6ccb38 49%, #55b822 50%, #66c52f); border-color: #3a8f12; }
+[data-palette="buddy"] :is(.select, .text-input, .search-field, .segmented, .icon-button, .path, .report-text, .menu, .palette-pick) { border-radius: 5px; }
+
+/* Sidebar rows: the pale blue selection of the era */
+[data-palette="buddy"] .game-item { border: 1px solid transparent; border-radius: 4px; }
+[data-palette="buddy"] .game-item:hover { background: linear-gradient(light-dark(#f2f8fe, rgba(140, 196, 255, 0.08)), light-dark(#e5f1fc, rgba(140, 196, 255, 0.08))); border-color: light-dark(#c4dcf5, #23456b); }
+[data-palette="buddy"] .game-item.selected { background: linear-gradient(light-dark(#e3f0fd, #21466f), light-dark(#c6e0fa, #1a3a5f)); border-color: light-dark(#86b5e6, #3c6fa6); color: var(--text); }
+
+/* Games without artwork get a sky; tabs and the beta tag in Buddy's blue and green */
+[data-palette="buddy"] .hero:not(.has-art) { background: var(--buddy-sky) border-box; border-color: transparent; color: #ffffff; text-shadow: 0 1px 2px rgba(0, 40, 90, 0.35); }
+[data-palette="buddy"] .hero.has-art::after { background: linear-gradient(to top, rgba(10, 40, 80, 0.8), rgba(10, 40, 80, 0.15) 60%, transparent); }
+[data-palette="buddy"] .pill { box-shadow: 0 1px 3px rgba(0, 40, 90, 0.25); }
+[data-palette="buddy"] .modal { border-radius: 8px; border-top: 3px solid #3d95e8; }
+[data-palette="buddy"] a, [data-palette="buddy"] .link-button { color: light-dark(#1569b8, #7cc0f4); }
+.swatch-buddy span:nth-child(1) { background: #f4f9fe; }
+.swatch-buddy span:nth-child(2) { background: #3d95e8; }
+.swatch-buddy span:nth-child(3) { background: #5cbf2a; }
+
+/* Nudge theme: full-on late-2000s desktop messenger. A teal-and-green swirl behind everything,
+   the sidebar and page as glass windows with white bodies, a glossy blue toolbar for the tabs,
+   blue group headings, green picture frames and glossy Vista-style buttons. Original artwork made
+   from gradients only. Dark mode is the same desk at night. Sits last so it wins. */
+:root[data-palette="nudge"] {
+  --bg: light-dark(#ffffff, #0f2034);
+  --sidebar: light-dark(#ffffff, #0f2034);
+  --surface: light-dark(#ffffff, #132841);
+  --border: light-dark(rgba(30, 80, 140, 0.14), rgba(150, 200, 255, 0.12));
+  --border-strong: light-dark(rgba(30, 80, 140, 0.26), rgba(150, 200, 255, 0.22));
+  --text: light-dark(#1b2f48, #e4efff);
+  --muted: light-dark(#667c96, #8fa7c4);
+  --hover: light-dark(rgba(60, 140, 230, 0.08), rgba(150, 200, 255, 0.08));
+  --selected: light-dark(rgba(60, 140, 230, 0.16), rgba(60, 140, 230, 0.26));
+  --accent: light-dark(#1e64b4, #5aaef2);
+  --accent-hover: light-dark(#174f90, #7cc0f6);
+  --accent-text: #ffffff;
+  --ok: light-dark(#3d9a16, #7fd651);
+  --ok-bg: light-dark(rgba(80, 170, 40, 0.14), rgba(127, 214, 81, 0.16));
+  --track-off: light-dark(rgba(30, 80, 140, 0.28), rgba(150, 200, 255, 0.28));
+  --shadow: 0 1px 2px light-dark(rgba(20, 50, 90, 0.1), rgba(0, 0, 0, 0.4));
+  --radius: 6px;
+  --nudge-glass: light-dark(rgba(205, 228, 248, 0.72), rgba(20, 45, 75, 0.78));
+  --nudge-glass-edge: light-dark(rgba(255, 255, 255, 0.85), rgba(160, 210, 255, 0.25));
+  --nudge-frame: light-dark(rgba(10, 50, 90, 0.45), rgba(0, 0, 0, 0.7));
+  --nudge-head-1: light-dark(#eaf4fc, #1b3a5c);
+  --nudge-head-2: light-dark(#ffffff, #0f2034);
+  --nudge-group: light-dark(#1e64b4, #7cc0f6);
+  --nudge-green-1: #a6e870;
+  --nudge-green-2: #5cbf2a;
+  --nudge-green-3: #3c8f15;
+  font-family: "Segoe UI", Tahoma, system-ui, sans-serif;
+  font-size: 13px;
+}
+
+/* The desk behind the windows: a teal and green swirl */
+[data-palette="nudge"] body { background: light-dark(#0c6e8f, #061a2c); }
+[data-palette="nudge"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(ellipse 120% 22% at 40% 72%, light-dark(rgba(255, 255, 255, 0.45), rgba(140, 230, 200, 0.16)), transparent 60%),
+    radial-gradient(ellipse 90% 16% at 70% 58%, light-dark(rgba(230, 255, 200, 0.5), rgba(120, 220, 120, 0.14)), transparent 60%),
+    radial-gradient(ellipse 55% 50% at 12% 92%, light-dark(#b7ee74, #2f7a2c), transparent 70%),
+    radial-gradient(ellipse 70% 45% at 62% 66%, light-dark(#3cc2ae, #0f5c63), transparent 70%),
+    radial-gradient(ellipse 80% 60% at 88% 8%, light-dark(#1678b4, #0a2f5a), transparent 70%),
+    linear-gradient(160deg, light-dark(#0b5f86, #05162a), light-dark(#2f9b7b, #0a3a3c) 58%, light-dark(#d4f09a, #18452a));
+}
+
+/* Two glass windows: the list of games, and the page */
+[data-palette="nudge"] .app { padding: 10px; gap: 10px; background: transparent; }
+[data-palette="nudge"] :is(.sidebar, .main) {
+  background: linear-gradient(var(--nudge-head-1), var(--nudge-head-2) 150px) padding-box, var(--nudge-glass) border-box;
+  border: 6px solid transparent; border-radius: 9px;
+  box-shadow: 0 0 0 1px var(--nudge-frame), inset 0 0 0 1px var(--nudge-glass-edge), 0 10px 30px rgba(0, 20, 40, 0.35);
+}
+[data-palette="nudge"] .sidebar { border-right: 6px solid transparent; }
+[data-palette="nudge"] .main { padding: 16px 22px 48px; }
+
+/* Group headings in blue, like a contact list */
+[data-palette="nudge"] .nav-label { color: var(--nudge-group); font-size: 13px; font-weight: 600; letter-spacing: 0; padding-top: 12px; }
+[data-palette="nudge"] button.nav-label:hover { color: var(--accent-hover); }
+
+/* Rows: Vista's pale blue hover and selection */
+[data-palette="nudge"] :is(.game-item, .add-game-row, .mod-row:not(.mod-head)) { border: 1px solid transparent; border-radius: 3px; }
+[data-palette="nudge"] :is(.game-item, .add-game-row, .mod-row:not(.mod-head)):hover { background: linear-gradient(light-dark(#f5faff, rgba(150, 200, 255, 0.1)), light-dark(#e3f0fd, rgba(150, 200, 255, 0.06))); border-color: light-dark(#b8d6fb, #2a4f78); }
+[data-palette="nudge"] .game-item.selected { background: linear-gradient(light-dark(#dcebfc, #24496f), light-dark(#c1dbfc, #1b3c60)); border-color: light-dark(#7da2ce, #4677ad); color: var(--text); }
+
+/* Pictures in glossy green frames */
+[data-palette="nudge"] .game-thumb { border-radius: 4px; box-shadow: 0 0 0 2px var(--nudge-green-2), 0 0 0 3px var(--nudge-green-3), 0 0 6px rgba(92, 191, 42, 0.5); }
+[data-palette="nudge"] .hero { border-radius: 8px; }
+[data-palette="nudge"] .hero.has-art { margin: 6px 6px 22px; box-shadow: 0 0 0 4px var(--nudge-green-1), 0 0 0 6px var(--nudge-green-2), 0 0 0 7px var(--nudge-green-3), 0 0 22px rgba(92, 191, 42, 0.55); }
+[data-palette="nudge"] .hero:not(.has-art) { background: linear-gradient(light-dark(#ffffff, #24476f), light-dark(#e8f3fc, #1a3a5d) 55%, light-dark(#d3e7f8, #15314f)) border-box; border: 1px solid light-dark(#a9c8e8, #33597f); color: var(--text); }
+[data-palette="nudge"] .hero:not(.has-art) h1 { color: var(--nudge-group); }
+
+/* The tabs become a glossy blue toolbar */
+[data-palette="nudge"] .tabs { padding: 4px 6px; border: 1px solid #154e95; border-radius: 4px; background: linear-gradient(#6aaee9, #3a86d6 48%, #2167bf 52%, #2f77cc); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+[data-palette="nudge"] .tab { padding: 5px 12px; color: rgba(255, 255, 255, 0.9); border: 1px solid transparent; border-radius: 3px; margin: 0; text-shadow: 0 1px 1px rgba(0, 40, 90, 0.5); }
+[data-palette="nudge"] .tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.16); border-color: rgba(255, 255, 255, 0.35); }
+[data-palette="nudge"] .tab.active { color: #ffffff; background: linear-gradient(rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.18) 50%, rgba(255, 255, 255, 0.08) 51%, rgba(255, 255, 255, 0.22)); border-color: rgba(255, 255, 255, 0.55); }
+[data-palette="nudge"] .tabs .store-tag { margin-bottom: 0; }
+
+/* Vista buttons: silver gloss that turns blue under the pointer; Play in green gloss */
+[data-palette="nudge"] .button { border-radius: 3px; border-color: light-dark(#8e8f8f, #3d5f86); color: var(--text); background: linear-gradient(light-dark(#f2f2f2, #2a4a70), light-dark(#ebebeb, #223f61) 50%, light-dark(#dddddd, #1a3352) 51%, light-dark(#cfcfcf, #1e3a5c)); box-shadow: inset 0 0 0 1px light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.06)); }
+[data-palette="nudge"] .button:hover:not(:disabled), [data-palette="nudge"] .button.primary { border-color: light-dark(#3c7fb1, #5a9ad6); background: linear-gradient(light-dark(#eaf6fd, #35679c), light-dark(#d9f0fc, #2c5a8b) 50%, light-dark(#bee6fd, #21497a) 51%, light-dark(#a7d9f5, #285488)); color: var(--text); }
+[data-palette="nudge"] .button.primary:hover:not(:disabled) { background: linear-gradient(light-dark(#e5f4fc, #3f75ad), light-dark(#c4e5f6, #33669c) 50%, light-dark(#98d1ef, #27548a) 51%, light-dark(#68b3db, #2f5f98)); border-color: light-dark(#2c628b, #6aaae0); }
+[data-palette="nudge"] .button.play, [data-palette="nudge"] .split-play .button.split-caret { border-color: var(--nudge-green-3); color: #ffffff; text-shadow: 0 1px 1px rgba(20, 70, 0, 0.5); background: linear-gradient(var(--nudge-green-1), #77d03d 48%, var(--nudge-green-2) 52%, #6ccb35); }
+[data-palette="nudge"] .button.play:hover:not(:disabled), [data-palette="nudge"] .split-play .button.split-caret:hover:not(:disabled) { background: linear-gradient(#bdf28f, #88dc4f 48%, #66c832 52%, #7ad444); border-color: var(--nudge-green-3); color: #ffffff; }
+[data-palette="nudge"] :is(.select, .text-input, .search-field, .icon-button, .path, .report-text, .menu, .palette-pick, .segmented, .card) { border-radius: 3px; }
+[data-palette="nudge"] .card { border-color: light-dark(#b5cde6, #2a4a6e); }
+
+/* Dialogs: a glass title bar */
+[data-palette="nudge"] .modal { border-radius: 9px; border: 6px solid transparent; background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--nudge-glass) border-box; box-shadow: 0 0 0 1px var(--nudge-frame), 0 14px 40px rgba(0, 20, 40, 0.45); }
+[data-palette="nudge"] .modal-head { background: linear-gradient(light-dark(#eaf4fc, #1b3a5c), light-dark(#d6e8f8, #15304f)); border-bottom: 1px solid light-dark(#b5cde6, #2a4a6e); padding-bottom: 12px; }
+[data-palette="nudge"] .modal-head h2 { color: var(--nudge-group); font-size: 15px; }
+[data-palette="nudge"] .pill { border-radius: 3px; }
+.swatch-nudge span:nth-child(1) { background: #1678b4; }
+.swatch-nudge span:nth-child(2) { background: #3cc2ae; }
+.swatch-nudge span:nth-child(3) { background: #5cbf2a; }
+
+/* Lounge theme: inspired by modern chat apps. Layered charcoal greys, a soft indigo accent,
+   round game icons like a list of servers with a pill marking the open one, quiet uppercase
+   group headings, flat pill tabs and solid buttons. Original colours; no logos or app fonts.
+   Light mode swaps the charcoal for soft greys and white. Sits last so it wins. */
+:root[data-palette="lounge"] {
+  --bg: light-dark(#ffffff, #303137);
+  --sidebar: light-dark(#eef0f3, #26272c);
+  --surface: light-dark(#f6f7f9, #393a41);
+  --border: light-dark(rgba(20, 24, 40, 0.09), rgba(255, 255, 255, 0.06));
+  --border-strong: light-dark(rgba(20, 24, 40, 0.16), rgba(255, 255, 255, 0.12));
+  --text: light-dark(#26282e, #eeeff2);
+  --muted: light-dark(#5e6270, #9b9ea8);
+  --hover: light-dark(rgba(80, 90, 120, 0.08), rgba(255, 255, 255, 0.05));
+  --selected: light-dark(rgba(80, 90, 120, 0.15), rgba(255, 255, 255, 0.1));
+  --accent: light-dark(#4f5ce0, #7682f5);
+  --accent-hover: light-dark(#4250c8, #8a94f7);
+  --accent-text: #ffffff;
+  --ok: light-dark(#1f9d57, #2fbf71);
+  --ok-bg: light-dark(rgba(31, 157, 87, 0.12), rgba(47, 191, 113, 0.16));
+  --track-off: light-dark(rgba(20, 24, 40, 0.24), rgba(255, 255, 255, 0.2));
+  --shadow: 0 1px 2px light-dark(rgba(20, 24, 40, 0.08), rgba(0, 0, 0, 0.35));
+  --radius: 8px;
+  --lounge-raised: light-dark(#e4e6ea, #232428);
+  --lounge-field: light-dark(#e6e8ec, #1f2024);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+[data-palette="lounge"] body { background: var(--bg); }
+
+/* The sidebar: quiet uppercase headings, round icons, a pill beside the open game */
+[data-palette="lounge"] .sidebar { border-right: 1px solid var(--border); }
+[data-palette="lounge"] .nav-label { font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+[data-palette="lounge"] button.nav-label:hover { color: var(--text); }
+[data-palette="lounge"] .game-item { position: relative; border-radius: 6px; color: var(--muted); }
+[data-palette="lounge"] .game-item:hover { color: var(--text); }
+[data-palette="lounge"] .game-item.selected { background: var(--selected); color: var(--text); font-weight: 600; }
+[data-palette="lounge"] .game-nav { margin-left: -10px; padding-left: 10px; }
+[data-palette="lounge"] .game-item.selected::before { content: ""; position: absolute; left: -10px; top: 50%; width: 4px; height: 20px; margin-top: -10px; border-radius: 0 4px 4px 0; background: var(--text); }
+[data-palette="lounge"] .game-thumb { border-radius: 50%; transition: border-radius 0.15s ease; }
+[data-palette="lounge"] :is(.game-item:hover, .game-item.selected) .game-thumb { border-radius: 30%; }
+
+/* Artwork as a profile banner; games without artwork get an indigo band */
+[data-palette="lounge"] .hero { border-radius: 8px; }
+[data-palette="lounge"] .hero:not(.has-art) { background: linear-gradient(135deg, light-dark(#5b67e6, #4a55c9), light-dark(#8a72e8, #6a4fc2)); color: #ffffff; }
+[data-palette="lounge"] .hero:not(.has-art) :is(h1, p) { color: #ffffff; }
+
+/* Flat pill tabs */
+[data-palette="lounge"] .tabs { border-bottom: 1px solid var(--border); gap: 4px; }
+[data-palette="lounge"] .tab { border-radius: 4px; padding: 4px 10px; margin-bottom: 6px; color: var(--muted); border-bottom: none; }
+[data-palette="lounge"] .tab:hover { color: var(--text); background: var(--hover); }
+[data-palette="lounge"] .tab.active { color: var(--text); background: var(--selected); box-shadow: none; }
+[data-palette="lounge"] .tab.active::after { display: none; }
+
+/* Solid buttons, sunken fields, raised cards */
+[data-palette="lounge"] .button { border-radius: 4px; border-color: transparent; background: var(--lounge-raised); color: var(--text); box-shadow: none; }
+[data-palette="lounge"] .button:hover:not(:disabled) { background: var(--selected); }
+[data-palette="lounge"] .button.primary { background: var(--accent); color: #ffffff; }
+[data-palette="lounge"] .button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+[data-palette="lounge"] .button.play, [data-palette="lounge"] .split-play .button.split-caret { background: var(--ok); border-color: transparent; color: #ffffff; }
+[data-palette="lounge"] .button.play:hover:not(:disabled), [data-palette="lounge"] .split-play .button.split-caret:hover:not(:disabled) { background: light-dark(#1a8a4c, #29a862); }
+[data-palette="lounge"] :is(.select, .text-input, .search-field, .path, .report-text) { background: var(--lounge-field); border-color: transparent; border-radius: 6px; }
+[data-palette="lounge"] .card { background: var(--lounge-raised); border-color: transparent; }
+[data-palette="lounge"] .pill { border-radius: 999px; }
+
+/* Dialogs float on a dark scrim with no border */
+[data-palette="lounge"] .overlay { background: rgba(0, 0, 0, 0.7); }
+[data-palette="lounge"] .modal { border: none; border-radius: 8px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.swatch-lounge span:nth-child(1) { background: #26272c; }
+.swatch-lounge span:nth-child(2) { background: #303137; }
+.swatch-lounge span:nth-child(3) { background: #7682f5; }
+.welcome-theme { margin-top: 10px; }

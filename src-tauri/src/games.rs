@@ -356,6 +356,12 @@ pub fn find_flmm_mods(freelancer: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|dir| dir.is_dir()).map(|dir| dir.join("mods"))
 }
 
+/// FLModManager.exe, found next to FLMM's mods folder.
+pub fn flmm_exe(mods_dir: &Path) -> Option<PathBuf> {
+    let exe = mods_dir.parent()?.join("FLModManager.exe");
+    exe.is_file().then_some(exe)
+}
+
 /// The folder a game loads mods from, or None when it can't be found (Freelancer without FLMM).
 pub fn target_for(game: &Game, install_dir: &Path) -> Option<PathBuf> {
     if game.key == "freelancer" {

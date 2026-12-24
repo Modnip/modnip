@@ -23,7 +23,7 @@ Modnip is in **beta**: it works, but expect rough edges. Please use **Report a p
 | Halo: Combat Evolved (2003 PC, beta) | PC disc | HaloCEVR (can be installed for you, from GitHub) | the game folder |
 | Freelancer (beta) | PC disc | Freelancer Mod Manager (FLMM 1.31) activates mods | FLMM's `mods` folder |
 
-Games that aren't listed can be added with **Add a game**.
+The sidebar lists the games you have installed. **Add a game** lists every supported game (with a search box), including ones that aren't installed, and lets you add any other game by hand.
 
 Any game's mods folder can be changed in that game's settings.
 
@@ -34,7 +34,7 @@ Any game's mods folder can be changed in that game's settings.
 - Keeps each game's mods in one folder. Add mods from a .zip or .7z file or a folder (Add zip opens in your Downloads folder), drag them onto the window, or search and install them from the Browse mods tab.
 - Nexus's **Mod Manager Download** button can install straight into Modnip, for free and Premium accounts alike. Turn it on in Settings → Mod sites; it needs your Nexus API key. Only one app can own these links, so Modnip remembers the app that had them (such as Vortex) and gives them back when you turn it off or uninstall.
 - Turning a mod on links it into the game's mods folder with a folder junction, so each mod lives in one place. Turning it off removes only the link. WoW addon downloads with several addon folders get one link per folder.
-- Presets: save the mods that are on under a name, and switch between presets in one click.
+- Presets: save the mods that are on under a name, and switch between presets in one click. The pencil next to a preset renames it and changes which mods it turns on.
 - Top mods: each game's most popular mods on each site, without searching.
 - Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a preset.
 - Remembers where each installed mod came from and its version, and shows the version in the mod list.
@@ -47,22 +47,27 @@ Any game's mods folder can be changed in that game's settings.
   - **From Vortex:** copies the mods in Vortex's staging folder (found automatically, or choose it), reading the Nexus mod id and version from each folder's name. Vortex isn't changed. If Vortex has mods deployed in the game, Modnip says to Purge them in Vortex first.
   - **From the game's folder:** mods the CurseForge app (or you) put straight into the game's mods folder. Modnip moves them into its own folder, links them back and turns them on, so the game sees the same files. The originals go to a backup folder in Modnip's data, not the bin. Where each came from is read from its files: a WoW addon's .toc (its CurseForge project, with all of a project's folders kept together), a Stardew mod's manifest.json (its Nexus update key), or a Thunderstore-style folder.
 - **Halo: Combat Evolved** shows a "Get Halo ready for VR" checklist: Halo PC found (not Custom Edition), the 1.0.10 patch, not installed in Program Files, SteamVR, HaloCEVR, and optionally Chimera. Each step that isn't done has a button to fix it. Modnip can install HaloCEVR and Chimera for you, and sets Chimera up the way HaloCEVR needs (font override off, recommended settings in `chimera_preferences.txt`). Modnip doesn't supply the game itself: it has to be the original 2003 PC edition.
+- **Play in VR** brings Halo's window to the front once it opens, since HaloCEVR's menus only take input while Halo is the active window on the desktop.
+- **Halo, one click at a time:** the checklist downloads and runs Bungie's official 1.0.10 patch (checked against the exact file first), installs HaloCEVR, and can move Halo out of Program Files to a folder like `C:\Games\Halo` (copying it, then repointing Halo's registry entry and shortcuts and removing the old copy, with one Windows prompt). HaloCEVR and Chimera show when a newer version is out, including a HaloCEVR you installed yourself.
+- **Play in VR or on the monitor:** once HaloCEVR is installed, Halo's page has both buttons. Play on monitor renames HaloCEVR's `d3d9.dll` (as its guide suggests) so Halo starts normally, Play in VR puts it back, and the HaloCEVR pill shows "VR off" in between. Installing Chimera keeps Halo's own `Strings.dll` as `strings-old.dll`, as Chimera's guide asks, so it can be uninstalled by renaming it back.
 - **Freelancer** mods are merged into the game by Freelancer Mod Manager, so Modnip keeps the mods and links the ones you turn on into FLMM's mods folder; you then activate them in FLMM. Browse mods searches Nexus, and the Mod site menu also opens The Starport and ModDB.
 - The folder a game loads mods from can be changed in its settings (and changed back to the one Modnip finds).
 - Games in Program Files (older disc games like Halo and Freelancer, and Freelancer Mod Manager) can't normally be written to. **Allow Modnip to write here** on the game's page asks Windows once (an admin prompt) to let your account change that folder, so Modnip can link mods and install loaders there.
-- **Add a game** (bottom of the sidebar) for games Modnip doesn't know: its folder, the folder it loads mods from, and optionally its .exe for Play. Games added this way can be removed in their settings; their mods are turned off and kept.
+- **Add a game** (bottom of the sidebar): every game Modnip supports, searchable, marked "In your sidebar" or "Not installed". Picking one that isn't installed opens its page to see what it needs or point Modnip at its folder. **Add a game by hand…** covers games Modnip doesn't know: its folder, the folder it loads mods from, and optionally its .exe for Play. Games added this way can be removed in their settings; their mods are turned off and kept.
 - Shows the mod loader at the top right: SMAPI for Stardew Valley, BepInEx for Silksong and Valheim, Unity Mod Manager for Railroader, with its version when found and a link to get it when it's missing. When a newer loader is out, the pill shows **Update** (BepInEx updates in place; SMAPI and Unity Mod Manager open their download page).
 - BepInEx can be installed for you: Modnip downloads the right pack from Thunderstore and puts it next to the game's .exe, keeping any BepInEx settings you already have. It warns first that these files stay in the game's folder after Modnip is uninstalled. Or follow the step-by-step instructions to install it yourself.
 - Notices changes made outside the app (a loader installed, mods copied in) within a few seconds.
 - **Mod site** opens the game's page on its mod site, with a menu to pick the site when a game has more than one.
 - Each game's page shows its store (Steam or Battle.net), linking to its store page.
-- Backup folder: copies mods, presets and custom artwork to a folder you choose (a network share or a OneDrive, Dropbox or Google Drive folder), and brings in what other PCs added. See below.
+- Backup folder: copies mods, presets and custom artwork to a folder you choose, on this PC or on a network share Modnip signs in to itself, and brings in what other PCs added. See below.
 - Sidebar icons are 16-bit pixel sprites made from each game's own icon (its .exe, Steam's icon, or Blizzard's for WoW), so every game has the same look. The sidebar can be collapsed to just icons, or made wider or narrower by dragging its edge (double-click the edge to reset).
-- Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group. Click a group's heading (Favorites, Installed, Not installed) to fold it; the app remembers which are folded.
-- Settings, top to bottom: **Games** (Appearance: System, Light or Dark; Theme: Modnip, Lilac, Orbit or Kettle; and which games show in the sidebar), **Mod sites** (API keys, each listing the games it's for; a key a site refuses shows the site's reason under it), **Folders** (the global mods folder and the backup folder) and **About** (version and update channel, Check for updates, Report a problem, Ko-fi, the welcome screen again).
+- Sort the sidebar by name or by recently opened, and star games to pin them to a Favorites group. Click a group's heading (Favorites, Installed) to fold it; the app remembers which are folded.
+- The window opens at the size and place it had last time (or maximized), as long as that's still on a connected screen.
+- Game artwork is the same height in every theme, with crisp edges.
+- Settings, top to bottom: **Themes** (Appearance: System, Light or Dark; Theme: Modnip, Lilac, Orbit, Kettle, Buddy (an airy sky-blue look with glossy buttons, in the style of instant messengers from around 2010), Nudge (glass windows on a teal swirl with green-framed artwork and a glossy blue toolbar, a bolder take on the same era) or Lounge (layered charcoal greys with a soft indigo accent and round game icons, in the style of modern chat apps)), **Mod sites** (API keys, each listing the games it's for; a key a site refuses shows the site's reason under it), **Folders** (the global mods folder and the backup folder) and **About** (version and update channel, Check for updates, Report a problem, Ko-fi, the welcome screen again).
 - Updates itself: new versions download in the background, a small **Update ready · Restart** button appears in the sidebar, and the update installs when you click it or close the app. Updates are signed, and the app only installs ones signed with Modnip's key.
 - **Report a problem** (bottom of the sidebar, and in About) opens a GitHub issue with the app version, Windows version and current game filled in.
-- Welcome screen: Parsnip, the app's mascot, greets you in a JRPG-style text box over a pixel-art field at night (waving grass, drifting clouds), with his head popping out over the top of the box. Click to go through his lines. Turning off animations in Windows shows a still version. Click Parsnip in About for a bounce and a chiptune "mrrp". See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
+- Welcome screen: Parsnip, the app's mascot, greets you in a JRPG-style text box over a pixel-art field at night (waving grass, drifting clouds), with his head popping out over the top of the box. Click to go through his lines. Below him you pick a theme (System, Light or Dark, and any of the themes), which changes as you click, then the global mods folder and an optional backup folder. Turning off animations in Windows shows a still version. Click Parsnip in About for a bounce and a chiptune "mrrp". See [docs/BRAND.md](docs/BRAND.md) for how he's drawn.
 - Folder paths and versions use JetBrains Mono, and the Orbit theme uses Archivo Black and DM Sans (all bundled under the SIL Open Font License).
 
 ## Support
@@ -94,8 +99,9 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 - **Sync now** copies mods that are only on one side to the other. When a mod is on both sides with different files, the copy that changed most recently wins. Nothing is ever deleted from either side.
 - Presets merge by name; the most recently saved copy wins.
 - The app checks the folder when its window comes to the front and once a minute, and shows a banner on a game's page when the folder has mods this PC doesn't (or the other way round).
-- OneDrive, Dropbox and Google Drive folders found on the PC are offered as one-click choices. Their desktop apps do the uploading.
-- A network share needs Windows to have its login saved. If it can't be reached, the banner says so.
+- **Network share…** (in Settings and on the welcome screen) uses a folder on a NAS or home server: enter its address (like `\\server\share\Modnip`), a username and a password. Modnip signs in to the share itself, with no drive letter and nothing to set up in File Explorer, and signs in again whenever it needs the folder. Folders inside the share that don't exist yet are created.
+- The username and password are kept in Windows Credential Manager, tied to your Windows account, never in Modnip's settings file or the backup. Choosing another backup folder (or Stop using it) signs out and removes them. Windows allows one sign-in per server per Windows account, so if File Explorer is already signed in to that server as someone else, Modnip says so.
+- A share Windows already has a saved login for also works through **Choose…**. If the folder can't be reached, the banner says so.
 - The folder starts empty in every install; the path you choose is saved only in your own settings file.
 
 ## Clean uninstall
@@ -143,7 +149,8 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/keys.rs` | Encrypted API key storage |
 | `src-tauri/src/icons.rs` | Sidebar icons: finds a game's main .exe and saves its icon as a PNG |
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
-| `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets, find cloud folders |
+| `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge presets |
+| `src-tauri/src/netshare.rs` | Signing in to a network share for the backup folder, and keeping that sign-in in Windows Credential Manager |
 | `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
 | `src-tauri/src/access.rs` | Program Files folders: checking whether Modnip can write there, and asking Windows for permission |
 | `src-tauri/src/halo.rs` | Halo's VR checklist, and installing and setting up Chimera |
@@ -163,7 +170,8 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 - Mods: `%APPDATA%\app.modnip\mods\<game key>\` by default; each game can use its own folder.
 - Keys: `%APPDATA%\app.modnip\keys.dat`, encrypted.
 - Sidebar icon sprites: `%APPDATA%\app.modnip\icons\`.
-- The window's own storage (favorites, sort order, collapsed sidebar): `%LOCALAPPDATA%\app.modnip`.
+- Window size and place: `%APPDATA%\app.modnip\window.json`.
+- The window's own storage (favorites, sort order, collapsed sidebar, theme): `%LOCALAPPDATA%\app.modnip`.
 
 ## Things to check before trusting it
 
@@ -179,8 +187,12 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 ## Roadmap
 
 Soon:
+- Modnip's Discord server: a Join the Discord link in the sidebar footer and About, and Report a problem offering the server's bugs channel alongside a GitHub issue. New GitHub issues can also be posted to that channel by GitHub itself, so no Discord webhook (which anyone could misuse) is built into the app.
 - Start with Windows, minimize to the system tray, and a choice of what closing the window does (quit, or keep running in the tray so update checks and sync carry on). Uses Tauri's autostart and tray plugins.
 - Halo: check that SteamVR is running before playing.
+- Hogwarts Legacy, with VR mods and Play in VR or on the monitor like Halo. VR for it usually comes from UEVR, a separate injector started alongside the game, so automating that comes first.
+- Baldur's Gate 3: Nexus mods, which are .pak files in BG3's Mods folder that also need an entry (with the mod's ID read from inside the .pak) in its modsettings.lsx load order, plus Script Extender detection and updates.
+- Themes from a GitHub repo: new and updated themes are published there, and Settings → Themes lists them to install and picks up their updates, without an app update. Later, make your own theme in the app (pick colours, see a preview) and export it.
 - Freelancer without FLMM, in stages: (1) a clean copy of every game file a mod changes, restored when it's turned off, so file-only mods work without FLMM, plus separate copies of Freelancer for big total conversions (Discovery, Crossfire, HD Edition), each its own sidebar entry; (2) FLMM script.xml .ini edits (append and section append), applied in mod order and undone cleanly, including a mod's options; (3) the in-game text (infocard) DLLs FLMM generates. Tested against real FLMM mods.
 - Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a preset. Paste a YouTube, Gist or GitHub link to turn its mod links into a preset, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
 - Game definitions in the same catalogue, so new games arrive without an app update.
@@ -210,7 +222,6 @@ Later:
 - A phone app (iOS and Android) to browse and control Modnip on the PC; a web page served by Modnip could come first.
 - See friends' and other people's mod lists (playlists) in the app. Needs a small sharing service; mod-list sharing by file or code comes first.
 - Browser extension to send downloads from sites other than Nexus to Modnip.
-- Sign in to Google Drive, OneDrive and Dropbox directly from the app, so the backup folder works without their desktop apps.
 - .rar archives (.zip and .7z work).
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
@@ -231,7 +242,7 @@ Later:
 - 0.7.0: 16-bit pixel icons for every game, store shown on each game's page, Parsnip on the welcome screen (hopping after a butterfly), Favorites and sorting in the sidebar, Settings split into categories, Show welcome screen, Ko-fi link, JetBrains Mono for paths and versions.
 - 0.6.0: Sidebar icons from each game's .exe (or Steam's icon), collapsible sidebar, Browse mods tab moved before Top mods and Collections, artwork no longer shifts when switching tabs.
 - 0.5.0: Top mods and Collections tabs (Nexus collections, Thunderstore modpacks, exact versions), mod versions in the list, select and remove several mods, Beta tag for the WoW games.
-- 0.4.0: Backup folder with two-way sync of mods, presets and artwork, one-click OneDrive, Dropbox and Google Drive folders, Railroader, choose which games show in the sidebar, change the global mods folder from Settings.
+- 0.4.0: Backup folder with two-way sync of mods, presets and artwork, Railroader, choose which games show in the sidebar, change the global mods folder from Settings.
 - 0.3.0: Clean uninstall, first-launch setup, per-game mods folder, presets, Settings with API keys, Browse mods (Nexus, CurseForge, Thunderstore), remove mods, Steam logos, Blizzard art for WoW, BepInEx check for Silksong, auto-refresh.
 - 0.2.0: Rewritten in Tauri (Rust and a web interface). New look, toggles that link straight away, drag and drop, Steam artwork, loader status pill, app icon, dark mode.
 - 0.1.1: Tested on Windows. FS22 no longer shows as found when it isn't installed. Stardew Valley warns when SMAPI is missing. Steam app IDs verified. Shows SMAPI's version.

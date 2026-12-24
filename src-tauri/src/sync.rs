@@ -275,55 +275,6 @@ pub fn merge_presets(state: &mut State, root: &Path) -> io::Result<usize> {
     Ok(came_in)
 }
 
-/// A cloud service's synced folder found on this PC.
-#[derive(Debug, Serialize)]
-pub struct CloudFolder {
-    pub service: String,
-    /// Suggested backup folder inside it.
-    pub path: String,
-}
-
-/// Find OneDrive, Dropbox and Google Drive folders that their desktop apps keep in sync.
-/// Choosing a folder inside one means the service uploads and downloads the backup for you.
-pub fn cloud_folders() -> Vec<CloudFolder> {
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    // OneDrive sets these for the signed-in personal and work accounts.
-    for (var, label) in [("OneDriveConsumer", "OneDrive"), ("OneDriveCommercial", "OneDrive (work)"), ("OneDrive", "OneDrive")] {
-        if let Some(p) = std::env::var_os(var).map(PathBuf::from) {
-            if !found.iter().any(|(_, q)| q == &p) {
-                found.push((label.into(), p));
-            }
-        }
-    }
-    // Dropbox writes its folder locations to info.json.
-    for base in [dirs::config_dir(), dirs::data_local_dir()].into_iter().flatten() {
-        let Ok(text) = fs::read_to_string(base.join("Dropbox").join("info.json")) else { continue };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
-        for (kind, label) in [("personal", "Dropbox"), ("business", "Dropbox (business)")] {
-            if let Some(p) = json[kind]["path"].as_str().map(PathBuf::from) {
-                if !found.iter().any(|(_, q)| q == &p) {
-                    found.push((label.into(), p));
-                }
-            }
-        }
-    }
-    // Google Drive for desktop shows up as a drive letter with a "My Drive" folder.
-    for letter in b'D'..=b'Z' {
-        let p = PathBuf::from(format!("{}:\\My Drive", letter as char));
-        if p.is_dir() {
-            found.push(("Google Drive".into(), p));
-        }
-    }
-    if let Some(p) = dirs::home_dir().map(|h| h.join("Google Drive")).filter(|p| p.is_dir()) {
-        found.push(("Google Drive".into(), p));
-    }
-    found
-        .into_iter()
-        .filter(|(_, p)| p.is_dir())
-        .map(|(service, p)| CloudFolder { service, path: p.join("Modnip").to_string_lossy().into() })
-        .collect()
-}
-
 /// Where custom artwork is kept on this PC.
 pub fn art_dir() -> PathBuf {
     state::app_dir().join("art")
