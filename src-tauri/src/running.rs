@@ -23,11 +23,16 @@ pub fn named(names: &[&str]) -> bool {
     let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
     processes().iter().any(|p| {
         let p = p.to_lowercase().replace('\\', "/");
-        // On Linux the list also holds command lines: take the program's name from the first word.
-        let program = p.split(' ').next().unwrap_or_default();
-        let file = program.rsplit('/').next().unwrap_or_default();
-        names.iter().any(|n| file == n)
+        names.iter().any(|n| file_name_matches(&p, n))
     })
+}
+
+/// The program at `path` is called `name`. A path can hold spaces (`C:/Program Files/...`), so the
+/// whole path is checked first; on Linux the list also holds command lines, so the first word is
+/// checked too.
+fn file_name_matches(path: &str, name: &str) -> bool {
+    let base = |s: &str| s.rsplit('/').next().unwrap_or_default().to_string();
+    base(path) == name || base(path.split(' ').next().unwrap_or_default()) == name
 }
 
 /// Program paths (Windows) or program paths and command lines (Linux) of running processes.
@@ -83,6 +88,13 @@ fn processes() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_names_with_spaces_in_their_path() {
+        assert!(file_name_matches("c:/program files/windowsapps/microsoft.4297127d64ec6_2.6.2.0_x64__8wekyb3d8bbwe/minecraft.exe", "minecraft.exe"));
+        assert!(file_name_matches("/usr/bin/minecraft-launcher --workDir /home/a b", "minecraft-launcher"));
+        assert!(!file_name_matches("c:/program files/minecraft.exe.bak", "minecraft.exe"));
+    }
 
     #[test]
     fn sees_this_test_running_in_its_own_folder() {
