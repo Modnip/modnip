@@ -61,3 +61,13 @@ function collectionPage(href) {
 
 /** Site names for people. */
 const SITE_NAMES = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
+
+/** Sites Modnip knows that have mods for more than one game, with no API: downloads go by the extension. */
+const BUILT_IN_SITES = [
+  { host: "flightsim.to", games: ["msfs2020", "msfs2024"], names: { msfs2020: "Flight Simulator 2020", msfs2024: "Flight Simulator 2024" }, builtIn: true },
+];
+
+/** A modnip:// link for a download from a site you added: one game, or several to choose from. */
+function siteDownloadLink(games, file, name, page) {
+  return `modnip://download?${new URLSearchParams({ game: games.join(","), file, name, url: page || "" })}`;
+}

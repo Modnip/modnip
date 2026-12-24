@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Modnip",
-  "version": "0.3.0",
-  "description": "See which mods you have in Modnip on Nexus Mods, CurseForge, Thunderstore and Modrinth, add mods to loadouts, and send downloads to the right game.",
+  "version": "0.4.0",
+  "description": "See which mods you have in Modnip on Nexus Mods, CurseForge, Thunderstore and Modrinth, add mods to loadouts, and send downloads to the right game, from those sites, flightsim.to and sites you add.",
   "homepage_url": "https://modnip.app",
   "icons": {
     "16": "icons/16.png",
@@ -21,14 +21,20 @@
   },
   "permissions": [
     "downloads",
-    "storage"
+    "storage",
+    "scripting"
   ],
   "host_permissions": [
     "https://*.nexusmods.com/*",
     "https://*.curseforge.com/*",
     "https://thunderstore.io/*",
     "https://modrinth.com/*",
+    "https://flightsim.to/*",
+    "https://*.flightsim.to/*",
     "http://127.0.0.1:47683/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -45,23 +51,54 @@
         "https://thunderstore.io/*",
         "https://modrinth.com/*"
       ],
-      "js": ["mods.js", "content.js", "badges.js"],
-      "css": ["content.css"],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": ["https://www.youtube.com/*"],
-      "js": ["mods.js", "youtube.js"],
-      "css": ["content.css"],
+      "js": [
+        "mods.js",
+        "content.js",
+        "badges.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle"
     },
     {
       "matches": [
-        "https://modnip.github.io/creator-loadouts/share/*",
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "mods.js",
+        "youtube.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://flightsim.to/*",
+        "https://*.flightsim.to/*"
+      ],
+      "js": [
+        "mods.js",
+        "sites.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "https://modnip.app/*"
       ],
-      "js": ["mods.js", "badges.js"],
-      "css": ["content.css"],
+      "js": [
+        "mods.js",
+        "badges.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle"
     }
   ],

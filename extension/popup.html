@@ -23,6 +23,8 @@
   .yours { display: flex; align-items: center; gap: 6px; padding: 3px 14px; }
   .yours span { flex: 1; }
   .yours small { color: #6e6b78; }
+  .version { display: flex; align-items: center; justify-content: space-between; padding: 2px 14px; font-size: 12px; color: #6e6b78; }
+  .version a { color: #6d5bd0; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -39,7 +41,9 @@
     <select id="newGame" aria-label="Game"><option value="">Open Modnip first</option></select>
     <button id="addSite" type="button">Add</button>
   </div>
-  <p class="hint">Mods you download from these sites go to the game you pick. Modnip can't check them for updates.</p>
+  <p class="hint">Mods you download from these sites go to the game you pick. For a site with mods for several games, add it again with each game: you'll be asked which one, unless the page says. Modnip can't check these mods for updates.</p>
+  <h2>Updates</h2>
+  <div class="version"><span id="version"></span><span id="update"></span></div>
   <p>Modnip needs to be installed. Badges and “Installed” only show while Modnip is open.</p>
   <script src="mods.js"></script>
   <script src="popup.js"></script>

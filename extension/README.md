@@ -9,7 +9,11 @@ For Chrome, Edge and Firefox. On Nexus Mods, CurseForge, Thunderstore and Modrin
 - **YouTube:** on a video whose description links to mods, **Open N mods as a loadout** reads the video in Modnip, the same as pasting its address under Creators.
 - **Downloads go to Modnip:** when you download a mod by hand from its page (Nexus's Manual download, or a CurseForge addon whose author only allows downloads from the site), the extension asks whether to send it to Modnip, which adds it to the right game. Choose **Always** or **Never** for each site; the toolbar button changes that later.
 
-- **Your sites:** add any other mod site (like flightsim.to) in the toolbar button's settings and pick a game. Mods you download from it go to that game in Modnip. (Modnip can't check those for updates.)
+- **flightsim.to, built in:** a download goes to Flight Simulator 2020 or 2024, going by the mod page's 2020 and 2024 badges. When it works with both, you're asked (Game, other game, Both), with **Remember for this mod**.
+
+- **Your sites:** add any other mod site in the toolbar button's settings and pick a game. Mods you download from it go to that game in Modnip. For a site with mods for several games, add it again with each game: the browser asks to let the extension work on that site, so it can ask on the page which game a download is for (otherwise Modnip asks). Modnip can't check these mods for updates.
+
+- **Updates:** the toolbar menu shows the extension's version, and **Update** when Modnip knows of a newer one. Until the extension is in the browsers' stores, download the zip from the latest release, replace the folder, and click the reload arrow on its card. Then refresh pages that were already open.
 
 The browser downloads the file as usual, and you click the site's own buttons: the extension never downloads anything itself or skips a site's wait. The first time, your browser asks whether the site may open Modnip.
 
@@ -40,13 +44,14 @@ It only talks to Modnip on your own PC: `modnip://` links it opens, and question
 | `badges.js` | The "In Modnip" badges next to links to mods you have. |
 | `youtube.js` | The button on YouTube videos with mod links. |
 | `background.js` | Asks Modnip's local service about mod pages, and matches a finished `.zip` or `.7z` download to the mod page it came from (the download's referrer, or the latest mod page on the same site), then opens `modnip://download?url=…&file=…&name=…`. |
-| `popup.html`, `popup.js` | The settings, per-site download choices, and whether Modnip is open. |
+| `sites.js` | On flightsim.to and sites you add with several games: reads which game a mod page says it works with, or asks which game a download is for. |
+| `popup.html`, `popup.js` | The settings, per-site download choices, your sites, the extension's version and updates, and whether Modnip is open. |
 
 ### Modnip's side
 
-- **Local service:** while Modnip runs it answers `POST http://127.0.0.1:47683/v1/lookup` with `{"urls": [...]}` (up to 300 mod pages): for each, the games it belongs to, whether it's installed, its version, whether an update was found, and your loadouts. It only answers requests from browser extensions (by their `Origin`) addressed to `127.0.0.1` or `localhost`, and it can't change anything. `GET /v1/ping` says it's there, and `POST /v1/games` lists the games found on the PC (for your sites).
+- **Local service:** while Modnip runs it answers `POST http://127.0.0.1:47683/v1/lookup` with `{"urls": [...]}` (up to 300 mod pages): for each, the games it belongs to, whether it's installed, its version, whether an update was found, and your loadouts. It only answers requests from browser extensions (by their `Origin`) addressed to `127.0.0.1` or `localhost`, and it can't change anything. Each request carries the extension's version in `X-Modnip-Extension`, shown in Settings → Browser extension. `GET /v1/ping` says it's there and which extension version is newest (`extensionLatest`), and `POST /v1/games` lists the games found on the PC (for your sites).
 - **Links:**
   - `modnip://mod?url=<mod page>` shows the mod; add `&loadout=<name>&game=<key>` to add it to that loadout.
-  - `modnip://download?url=<mod page>&file=<file name>&name=<mod>` watches the Downloads folder for exactly that file. From one of your sites it's `modnip://download?game=<key>&file=…&name=…` instead.
+  - `modnip://download?url=<mod page>&file=<file name>&name=<mod>` watches the Downloads folder for exactly that file. From one of your sites it's `modnip://download?game=<key>&file=…&name=…` instead; `game` can list several (`msfs2020,msfs2024`), and Modnip asks which.
   - `modnip://collection?url=<collection or modpack page>&name=<name>` opens a Nexus collection or Modrinth modpack.
   - `modnip://video?url=<YouTube video>&mod=<one mod page from it>` reads the video as a loadout (the mod page tells Modnip which game).

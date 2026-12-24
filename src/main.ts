@@ -1916,7 +1916,6 @@ function parseMcTarget(id?: string): { version: string; loader: string } | null 
 }
 const MC_LOADER_NAMES: Record<string, string> = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge" };
 
-const CREATOR_REPO = "https://github.com/Modnip/creator-loadouts";
 let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
 
 /** Creators with loadouts for this game. Loadouts whose creator has no entry in the list get one made from their name. */
@@ -1941,8 +1940,7 @@ function avatar(cr: Creator, cls: string): HTMLElement {
 function renderCreators(game: Game): HTMLElement[] {
   if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}, kept up to date for everyone. Add one from a video link.`),
-    button("Add a loadout…", ICONS.plus, () => addLoadoutDialog(game), "button primary"),
+    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}, picked by Modnip and kept up to date. To make your own loadout from a video, use the + next to Loadout on the Installed tab.`),
   );
   let content: HTMLElement;
   const cat = creators.list;
@@ -1950,7 +1948,7 @@ function renderCreators(game: Game): HTMLElement[] {
   if (creators.loading || (!cat && !creators.error)) content = message("Loading…");
   else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
   else if (open) content = creatorPage(game, cat!, open);
-  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} in the shared list yet. Add one from a video, then suggest it for the list.`);
+  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} yet.`);
   else content = el("ul", { class: "results" }, ...creatorsOf(cat!).map((cr) => creatorCard(game, cat!, cr)));
   return [bar, content];
 }
@@ -2086,42 +2084,17 @@ function openDraft(game: Game, d: CreatorDraft, heading?: string) {
 }
 
 /** Paste a video link or its description to make a creator loadout. */
-function addLoadoutDialog(game: Game) {
-  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link or description",
-    placeholder: "https://www.youtube.com/watch?v=…\n\nor the video's description" }) as HTMLTextAreaElement;
-  const status = el("p", { class: "muted small" }, "");
-  const busy = (on: boolean, text = "") => {
-    (read as HTMLButtonElement).disabled = on;
-    status.className = "muted small"; status.textContent = text;
-  };
-  const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("creators", e); };
-  const read = button("Read mods", null, async () => {
-    busy(true, "Reading the mod links…");
-    try { const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value }); close(); openDraft(game, d); }
-    catch (e) { await fail(e); }
-  }, "button primary");
-  const close = modal("Add a loadout", [
-    el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
-    el("p", { class: "muted small" }, "Got a loadout from a friend? Add it with the + next to Loadout on the Installed tab."),
-    input, status,
-  ], [button("Cancel", null, () => close()), read]);
-  input.focus();
-}
-
 /** Add a loadout someone shared: paste its link, or open its file. It's saved for you only. */
 function sharedLoadoutDialog(game: Game) {
   const input = el("input", { class: "text-input", type: "text", spellcheck: "false", "aria-label": "Shared loadout link",
-    placeholder: "https://modnip.github.io/creator-loadouts/share/#…" }) as HTMLInputElement;
+    placeholder: "A shared loadout link, or a YouTube video" }) as HTMLInputElement;
   const status = el("p", { class: "muted small" }, "");
   const busy = (on: boolean, text = "") => {
     (read as HTMLButtonElement).disabled = on; (file as HTMLButtonElement).disabled = on;
     status.className = "muted small"; status.textContent = text;
   };
   const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("loadouts", e); };
-  const show = (d: CreatorDraft) => {
-    if (d.video || d.name === null) { busy(false); status.className = "note warn small"; status.textContent = "That's not a shared Modnip loadout. Video links go in the Creators tab."; return; }
-    close(); openDraft(game, d);
-  };
+  const show = (d: CreatorDraft) => { close(); openDraft(game, d); };
   const read = button("Open", null, async () => {
     busy(true, "Reading the loadout…");
     try { show(await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value })); }
@@ -2135,8 +2108,8 @@ function sharedLoadoutDialog(game: Game) {
     catch (e) { await fail(e); }
   }, "button subtle");
   input.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") (read as HTMLButtonElement).click(); });
-  const close = modal("Add a shared loadout", [
-    el("p", {}, "Paste the loadout link a friend sent you, or open the .modnip-loadout file. You'll see its mods before anything is installed, and it's saved as one of your own loadouts."),
+  const close = modal("Add a loadout from a link", [
+    el("p", {}, `Paste a loadout link a friend sent you, or open its .modnip-loadout file. Or paste a YouTube link, and Modnip reads the mod links in the video's description for ${game.name}. You'll see the mods before anything is installed, and it's saved as one of your own loadouts.`),
     input, status,
   ], [file, button("Cancel", null, () => close()), read]);
   input.focus();
@@ -2257,11 +2230,20 @@ async function openSiteLink(link: string) {
   const forKey = u.searchParams.get("game");
   // A download from a site you added in the extension: it names the game itself.
   if (kind === "download" && (!page || !page.keys.length) && forKey) {
-    const site = games.find((g) => g.key === forKey);
-    if (!site) { toast("That download is for a game Modnip doesn't know.", "warn"); return; }
+    // From a site you added in the extension: it names the game, or several (Flight Simulator 2020 and 2024).
+    let targets = forKey.split(",").map((k) => games.find((g) => g.key === k.trim())).filter((g): g is Game => !!g);
+    if (!targets.length) { toast("That download is for a game Modnip doesn't know.", "warn"); return; }
     const name = (u.searchParams.get("name") || u.searchParams.get("file") || "the mod").slice(0, 120);
-    if (await call("watch_download", { key: site.key, source: "", id: "", name, file: u.searchParams.get("file") ?? "", loadout: null }) !== undefined)
-      toast(`Adding ${name} to ${site.name} from Downloads`);
+    if (targets.length > 1) {
+      const c = await choiceDialog("Which game is it for?", `Add ${name} to one game, or to all of them.`,
+        [...targets.map((g) => [g.key, g.name] as [string, string]), ["all", targets.length === 2 ? "Both" : "All of them"]]);
+      if (c === null) return;
+      if (c !== "all") targets = targets.filter((g) => g.key === c);
+    }
+    const file = u.searchParams.get("file") ?? "";
+    const ok = [];
+    for (const g of targets) if (await call("watch_download", { key: g.key, source: "", id: "", name, file, loadout: null }) !== undefined) ok.push(g.name);
+    if (ok.length) toast(`Adding ${name} to ${ok.join(" and ")} from Downloads`);
     return;
   }
   if (!page || !page.keys.length) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
@@ -2303,9 +2285,6 @@ async function openForDownload(game: Game, source: string, id: string, name: str
   call("open_page", { url: pageUrl });
 }
 
-function creatorSlug(text: string) {
-  return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "loadout";
-}
 
 /** Review a creator's mod list: pick what to install, name it, and save it as a loadout. */
 function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]>) {
@@ -2418,19 +2397,6 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     toast(`Watching Downloads for ${plural(manual.length, "mod")}`);
   }
 
-  function suggest() {
-    if (!mods) return;
-    const today = new Date().toISOString().slice(0, 10);
-    const entry = {
-      id: creatorSlug(`${info.creator} ${name.value || info.title}`), name: name.value.trim() || info.title, game: game.key,
-      creator: info.creator, creatorUrl: info.creatorUrl, videoUrl: info.videoUrl, thumbnail: info.thumbnail, summary: "", added: today,
-      mods: mods.filter((m) => m.result).map((m) => ({ url: m.link.url, name: m.result?.name || m.link.label, group: m.link.group, note: m.link.note })),
-    };
-    const body = `Suggested from Modnip ${appVersion} for ${game.name}.\n\nVideo: ${info.videoUrl}\n\n\`\`\`json\n${JSON.stringify(entry, null, 2)}\n\`\`\`\n`;
-    const url = `${CREATOR_REPO}/issues/new?labels=suggestion&title=${encodeURIComponent(`Creator loadout: ${entry.name}`)}&body=${encodeURIComponent(body)}`;
-    call("open_page", { url: url.length > 7500 ? `${CREATOR_REPO}/issues/new` : url });
-  }
-
   const head = el("div", { class: "creator-head" },
     info.thumbnail ? el("img", { class: "creator-head-thumb", src: info.thumbnail, alt: "" }) : null,
     el("div", { class: "creator-head-text" },
@@ -2441,7 +2407,6 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     ),
   );
   const actions: HTMLElement[] = [];
-  if (!info.fromList && !info.shared && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
   actions.push(button("Cancel", null, () => close()), save);
   const noteBox = el("div", { class: "mc-fit" }, mcNote(info.minecraft));
   if (game.key === MINECRAFT) {
@@ -2737,6 +2702,55 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
 };
 
+type ExtensionStatus = { enabled: boolean; listening: boolean; version: string | null; seenAgo: number | null; latest: string };
+const EXTENSION_DOWNLOAD = "https://github.com/Modnip/modnip/releases";
+
+/** True when version a is newer than b ("0.4.0" vs "0.3.0"). */
+function versionNewer(a: string, b: string): boolean {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0), pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return false;
+}
+
+/** Settings → Browser extension: whether it's connected, its version and updates, and the service it talks to. */
+function extensionPane(): HTMLElement {
+  const state = el("p", { class: "ext-state" }, "Checking…");
+  const update = el("div", {});
+  const refresh = async () => {
+    const s = await invoke<ExtensionStatus>("extension_status").catch(() => null);
+    if (!s) return;
+    const recent = s.seenAgo !== null && s.seenAgo < 15 * 60;
+    state.className = `ext-state ${s.enabled && s.listening && recent ? "on" : ""}`;
+    state.textContent = !s.enabled ? "Turned off: the extension can't see your mods."
+      : !s.listening ? "Not connected: another copy of Modnip is answering the extension."
+      : recent ? `Connected · extension ${s.version}`
+      : s.version ? `Not heard from lately · extension ${s.version}`
+      : "Not connected yet. With the extension installed, open a mod page in your browser.";
+    update.replaceChildren(s.version && s.latest && versionNewer(s.latest, s.version)
+      ? el("p", { class: "note small" }, `Version ${s.latest} of the extension is out. Download it, replace the extension's folder with the new one, and click the reload arrow on Modnip's card in your browser's extensions page.`,
+        " ", button("Get the update", ICONS.download, () => call("open_page", { url: EXTENSION_DOWNLOAD }), "button small"))
+      : s.version ? el("p", { class: "muted small" }, "The extension is up to date.") : el("span", {}));
+  };
+  refresh();
+  const timer = setInterval(() => { if (!state.isConnected) clearInterval(timer); else refresh(); }, 5000);
+  const pane = el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Status"),
+    state, update,
+    el("h3", { class: "section-title" }, "What it does"),
+    el("p", { class: "muted small" }, "On Nexus Mods, CurseForge, Thunderstore and Modrinth it shows whether you have a mod, opens it in Modnip and adds it to a loadout. Mods you download by hand go to the right game, including flightsim.to (for both Flight Simulators) and sites you add. It also opens collections, modpacks and YouTube videos with mod links."),
+    el("div", { class: "row-buttons" }, button("Get the extension", ICONS.download, () => call("open_page", { url: EXTENSION_DOWNLOAD }), "button small primary")),
+    el("p", { class: "muted small" }, "Download the Modnip-browser-extension zip from the latest release and unzip it. In Chrome or Edge, open the extensions page, turn on Developer mode, choose Load unpacked and pick the unzipped folder. Until it's in the browsers' stores, updates are installed the same way."),
+    el("h3", { class: "section-title" }, "Privacy"),
+    switchRow("Let the extension see which mods you have", true, async (on) => {
+      const ok = await call("set_extension_service", { on }) !== undefined;
+      if (ok) { toast(on ? "The extension can see your mods" : "The extension can't see your mods"); refresh(); }
+      return ok;
+    }, "Modnip answers only the browser extension, only on this PC, and can't be changed through it: installing always happens here. Turned off, the extension still sends downloads to Modnip, but can't show Installed or Update available."),
+  );
+  invoke<ExtensionStatus>("extension_status").then((s) => { const box = pane.querySelector<HTMLInputElement>("input[role=switch]"); if (box) box.checked = s.enabled; }).catch(() => {});
+  return pane;
+}
+
 async function openSettings() {
   const [keys, loaded] = await Promise.all([call<KeyStatus[]>("get_api_keys"), call<Settings>("get_settings")]);
   if (!keys || !loaded) return;
@@ -2798,6 +2812,7 @@ async function openSettings() {
     el("p", { class: "muted" }, "Keys are encrypted with your Windows account and kept in the app's data folder, so uninstalling with “Delete the application data” removes them."),
     list,
     )],
+    extension: ["Browser extension", extensionPane()],
     folders: ["Folders", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Global mods folder"),
     rootPath,

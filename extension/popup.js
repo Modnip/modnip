@@ -21,11 +21,27 @@ for (const site of ["nexus", "curseforge", "thunderstore"]) {
   sites.append(row);
 }
 
-// Is Modnip open?
+// Is Modnip open, and is there a newer version of this extension?
 const status = document.getElementById("status");
-api.runtime.sendMessage({ type: "lookup", urls: ["https://modrinth.com/mod/sodium"] }).then((r) => {
-  status.textContent = r ? "Modnip is open" : "Modnip isn't open";
-  status.className = r ? "on" : "";
+const mine = api.runtime.getManifest().version;
+document.getElementById("version").textContent = `Extension ${mine}`;
+const RELEASES = "https://github.com/Modnip/modnip/releases";
+function newer(a, b) {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+}
+api.runtime.sendMessage({ type: "status" }).then((s) => {
+  status.textContent = s ? "Modnip is open" : "Modnip isn't open";
+  status.className = s ? "on" : "";
+  const update = document.getElementById("update");
+  if (s?.extensionLatest && newer(s.extensionLatest, mine)) {
+    const a = document.createElement("a");
+    a.href = RELEASES; a.target = "_blank"; a.rel = "noreferrer";
+    a.textContent = `Update: ${s.extensionLatest}`;
+    update.replaceChildren(a);
+  } else if (s) update.textContent = "Up to date";
+  else update.textContent = "Open Modnip to check";
 }).catch(() => { status.textContent = "Modnip isn't open"; });
 
 // Your own sites (like flightsim.to): their downloads go to the game you pick.
@@ -34,15 +50,41 @@ const newHost = document.getElementById("newHost");
 const newGame = document.getElementById("newGame");
 let gameNames = {};
 
-async function drawYours() {
+/** Your sites, with games as a list (sites saved before could have only one). */
+async function savedSites() {
   const { sites = [] } = await api.storage.local.get("sites");
-  yours.replaceChildren(...sites.map((s, i) => {
+  return sites.map((s) => ({ host: s.host, games: s.games ?? (s.game ? [s.game] : []), names: s.names ?? (s.game ? { [s.game]: s.gameName ?? s.game } : {}) }));
+}
+
+const origins = (host) => [`https://${host}/*`, `https://*.${host}/*`];
+const scriptId = (host) => `site-${host}`;
+
+/** Let the extension ask on the site's pages which game a download is for (a site with several games). */
+async function addPageScript(host) {
+  if (BUILT_IN_SITES.some((b) => b.host === host)) return; // already has it
+  if (!api.permissions?.request || !api.scripting?.registerContentScripts) return;
+  const granted = await api.permissions.request({ origins: origins(host) }).catch(() => false);
+  if (!granted) return; // Modnip asks instead
+  await api.scripting.unregisterContentScripts({ ids: [scriptId(host)] }).catch(() => {});
+  await api.scripting.registerContentScripts([{ id: scriptId(host), matches: origins(host), js: ["mods.js", "sites.js"], css: ["content.css"], runAt: "document_idle", persistAcrossSessions: true }]).catch(() => {});
+}
+
+async function removePageScript(host) {
+  if (BUILT_IN_SITES.some((b) => b.host === host)) return;
+  await api.scripting?.unregisterContentScripts({ ids: [scriptId(host)] }).catch(() => {});
+  await api.permissions?.remove({ origins: origins(host) }).catch(() => {});
+}
+
+async function drawYours() {
+  const sites = await savedSites();
+  const name = (s, k) => gameNames[k] ?? s.names?.[k] ?? k;
+  const rows = sites.map((s, i) => {
     const row = document.createElement("div");
     row.className = "yours";
     const text = document.createElement("span");
     text.textContent = s.host;
     const game = document.createElement("small");
-    game.textContent = ` → ${gameNames[s.game] ?? s.gameName ?? s.game}`;
+    game.textContent = ` → ${s.games.map((k) => name(s, k)).join(", ")}`;
     text.append(game);
     const remove = document.createElement("button");
     remove.type = "button";
@@ -50,11 +92,24 @@ async function drawYours() {
     remove.addEventListener("click", async () => {
       sites.splice(i, 1);
       await api.storage.local.set({ sites });
+      await removePageScript(s.host);
       drawYours();
     });
     row.append(text, remove);
     return row;
-  }));
+  });
+  for (const b of BUILT_IN_SITES.filter((b) => !sites.some((s) => s.host === b.host))) {
+    const row = document.createElement("div");
+    row.className = "yours";
+    const text = document.createElement("span");
+    text.textContent = b.host;
+    const game = document.createElement("small");
+    game.textContent = ` → ${b.games.map((k) => name(b, k)).join(", ")} · built in`;
+    text.append(game);
+    row.append(text);
+    rows.push(row);
+  }
+  yours.replaceChildren(...rows);
 }
 
 api.runtime.sendMessage({ type: "games" }).then((list) => {
@@ -74,11 +129,18 @@ function hostOf(text) {
 
 document.getElementById("addSite").addEventListener("click", async () => {
   const host = hostOf(newHost.value);
-  if (!host || !host.includes(".") || !newGame.value) return;
-  const { sites = [] } = await api.storage.local.get("sites");
-  const rest = sites.filter((s) => s.host !== host);
-  rest.push({ host, game: newGame.value, gameName: gameNames[newGame.value] ?? newGame.value });
-  await api.storage.local.set({ sites: rest });
+  const key = newGame.value;
+  if (!host || !host.includes(".") || !key) return;
+  const sites = await savedSites();
+  // Adding a site again with another game gives it both (a site with mods for several games).
+  const built = BUILT_IN_SITES.find((b) => b.host === host);
+  let site = sites.find((s) => s.host === host);
+  if (!site) { site = { host, games: built ? [...built.games] : [], names: {} }; sites.push(site); }
+  if (!site.games.includes(key)) site.games.push(key);
+  site.names[key] = gameNames[key] ?? key;
+  await api.storage.local.set({ sites });
+  // Asking happens on the site's pages: needs permission there (asked now, as this is a click).
+  if (site.games.length > 1) await addPageScript(host);
   newHost.value = "";
   drawYours();
 });

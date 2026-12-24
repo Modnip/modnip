@@ -15,13 +15,15 @@ async function recent() {
 
 // Modnip's read-only service on this PC: whether mods are installed, for badges and the button.
 const MODNIP = "http://127.0.0.1:47683";
+// Tells Modnip which version of the extension is asking, for Settings → Browser extension.
+const HELLO = { "X-Modnip-Extension": api.runtime.getManifest().version };
 let offlineUntil = 0;
 
 async function lookup(urls) {
   if (!Array.isArray(urls) || !urls.length || Date.now() < offlineUntil) return null;
   try {
     const res = await fetch(`${MODNIP}/v1/lookup`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", ...HELLO },
       body: JSON.stringify({ urls: urls.slice(0, 300).map(String) }), signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) throw new Error(String(res.status));
@@ -35,14 +37,30 @@ async function lookup(urls) {
 /** The games set up in Modnip, for the sites you add. */
 async function modnipGames() {
   try {
-    const res = await fetch(`${MODNIP}/v1/games`, { method: "POST", signal: AbortSignal.timeout(3000) });
+    const res = await fetch(`${MODNIP}/v1/games`, { method: "POST", headers: HELLO, signal: AbortSignal.timeout(3000) });
     return res.ok ? await res.json() : null;
   } catch { return null; }
 }
 
-/** A site you added in the popup, matching a download's address or the page it came from. */
-async function yourSite(...urls) {
+/** Whether Modnip is open, its version, and the newest extension version it knows of. */
+async function modnipStatus() {
+  try {
+    const res = await fetch(`${MODNIP}/v1/ping`, { headers: HELLO, signal: AbortSignal.timeout(3000) });
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+/** Your sites (from the popup) and the ones built in, each with the games its downloads can go to. */
+async function allSites() {
   const { sites = [] } = await api.storage.local.get("sites");
+  // Sites saved before a site could have several games had one.
+  const yours = sites.map((s) => ({ ...s, games: s.games ?? (s.game ? [s.game] : []) })).filter((s) => s.games.length);
+  return [...yours, ...BUILT_IN_SITES.filter((b) => !yours.some((s) => s.host === b.host))];
+}
+
+/** A site you added in the popup (or a built-in one), matching a download's address or the page it came from. */
+async function yourSite(...urls) {
+  const sites = await allSites();
   for (const url of urls) {
     let host = "";
     try { host = new URL(url).hostname.toLowerCase(); } catch { continue; }
@@ -52,9 +70,41 @@ async function yourSite(...urls) {
   return null;
 }
 
+/** The address of a page without its query or anchor, to remember choices per mod. */
+function pageKey(url) {
+  try { const u = new URL(url); return `${u.origin}${u.pathname}`.replace(/\/$/, ""); } catch { return ""; }
+}
+
+/** The open tab a download came from, on that site. */
+async function tabOn(site, referrer) {
+  const tabs = await api.tabs.query({ url: [`https://${site.host}/*`, `https://*.${site.host}/*`] }).catch(() => []);
+  const key = pageKey(referrer);
+  return tabs.find((t) => key && pageKey(t.url ?? "") === key) ?? tabs.find((t) => t.active) ?? tabs[0] ?? null;
+}
+
+/** A download from one of your sites: straight to its game, or, for a site with several games,
+ *  to the one the page says it's for, the one you picked before for this mod, or ask. */
+async function sendSiteDownload(site, file, referrer) {
+  const name = file.replace(/\.(zip|7z)$/i, "");
+  let games = site.games;
+  if (games.length > 1) {
+    const key = `pick:${pageKey(referrer)}`;
+    const picked = (await api.storage.local.get(key))[key];
+    if (Array.isArray(picked) && picked.length) games = picked;
+    else {
+      const tab = await tabOn(site, referrer);
+      const names = Object.fromEntries(((await modnipGames()) ?? []).map((g) => [g.key, g.name]));
+      const msg = { type: "pick-game", games: games.map((k) => ({ key: k, name: names[k] ?? k })), file, name, page: referrer || "", remember: key };
+      if (tab?.id != null && await api.tabs.sendMessage(tab.id, msg).catch(() => false)) return; // the page asks or decides
+    }
+  }
+  await sendToModnip(siteDownloadLink(games, file, name, referrer), null); // Modnip asks if there's more than one
+}
+
 api.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === "lookup") { lookup(msg.urls).then(reply); return true; }
   if (msg?.type === "games") { modnipGames().then(reply); return true; }
+  if (msg?.type === "status") { modnipStatus().then(reply); return true; }
   if (msg?.type !== "mod-page" || !msg.mod) return;
   (async () => {
     const list = (await recent()).filter((r) => r.mod.page !== msg.mod.page);
@@ -121,10 +171,7 @@ api.downloads.onChanged.addListener(async (delta) => {
   if (!entry) {
     // A site you added: its downloads go to the game you picked for it.
     const site = await yourSite(item.referrer ?? "", item.finalUrl || item.url);
-    if (site) {
-      const name = file.replace(/\.(zip|7z)$/i, "");
-      await sendToModnip(`modnip://download?${new URLSearchParams({ game: site.game, file, name, url: item.referrer || "" })}`, null);
-    }
+    if (site) await sendSiteDownload(site, file, item.referrer ?? "");
     return;
   }
   if (entry.mod.site === "modrinth") return;

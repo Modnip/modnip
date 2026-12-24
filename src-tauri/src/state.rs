@@ -96,6 +96,8 @@ pub struct State {
     pub custom_games: Vec<CustomGame>,
     /// Closing the window keeps Modnip running in the system tray.
     pub close_to_tray: bool,
+    /// The service the browser extension talks to is turned off.
+    pub extension_off: bool,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -116,7 +118,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false }
     }
 }
 

@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 47683;
 const MAX_BODY: usize = 256 * 1024;
@@ -34,12 +35,64 @@ pub fn update_of(key: &str, name: &str) -> Option<(bool, String)> {
 type Lookup = dyn Fn(&[String]) -> serde_json::Value + Send + Sync;
 type Games = dyn Fn() -> serde_json::Value + Send + Sync;
 
-/// Start the service in the background. Does nothing if the port is taken (another copy of Modnip).
-pub fn start(version: &'static str, lookup: Arc<Lookup>, games: Arc<Games>) {
+/// The extension version this copy of Modnip was built with (the newest it knows of).
+pub fn extension_latest() -> String {
+    serde_json::from_str::<serde_json::Value>(include_str!("../../extension/manifest.json"))
+        .ok()
+        .and_then(|m| m.get("version").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_default()
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static LISTENING: AtomicBool = AtomicBool::new(false);
+static SERVICE: OnceLock<(&'static str, Arc<Lookup>, Arc<Games>)> = OnceLock::new();
+/// The extension's version and when Modnip last heard from it.
+static SEEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// What Settings shows: whether the service is on and listening, and the extension's last visit.
+pub struct Status {
+    pub enabled: bool,
+    pub listening: bool,
+    pub seen: Option<(String, u64)>,
+}
+
+pub fn status() -> Status {
+    Status {
+        enabled: ENABLED.load(Ordering::SeqCst),
+        listening: LISTENING.load(Ordering::SeqCst),
+        seen: SEEN.lock().unwrap().as_ref().map(|(v, at)| (v.clone(), at.elapsed().as_secs())),
+    }
+}
+
+/// Turn the service on or off. Turning it on starts it if Modnip started with it off.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::SeqCst);
+    if on && !LISTENING.load(Ordering::SeqCst) {
+        if let Some((version, lookup, games)) = SERVICE.get() {
+            listen(version, lookup.clone(), games.clone());
+        }
+    }
+}
+
+/// Set up the service. It starts now unless it's turned off in Settings.
+pub fn start(version: &'static str, lookup: Arc<Lookup>, games: Arc<Games>, enabled: bool) {
+    ENABLED.store(enabled, Ordering::SeqCst);
+    let _ = SERVICE.set((version, lookup.clone(), games.clone()));
+    if enabled {
+        listen(version, lookup, games);
+    }
+}
+
+/// Listen in the background. Does nothing if the port is taken (another copy of Modnip).
+fn listen(version: &'static str, lookup: Arc<Lookup>, games: Arc<Games>) {
+    if LISTENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
         Ok(l) => l,
         Err(e) => {
             crate::applog::info("extension", &format!("Not answering the browser extension: port {PORT} is busy ({e})."));
+            LISTENING.store(false, Ordering::SeqCst);
             return;
         }
     };
@@ -114,7 +167,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
 
 fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>, body: &str) {
     let cors = origin
-        .map(|o| format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n"))
+        .map(|o| format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST\r\nAccess-Control-Allow-Headers: Content-Type, X-Modnip-Extension\r\nVary: Origin\r\n"))
         .unwrap_or_default();
     let _ = write!(
         stream,
@@ -132,10 +185,17 @@ fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup, games: &Games) 
         return Some(());
     }
     let o = Some(origin);
+    if !ENABLED.load(Ordering::SeqCst) {
+        respond(&mut stream, "403 Forbidden", o, r#"{"error":"off"}"#);
+        return Some(());
+    }
+    if let Some(v) = req.headers.get("x-modnip-extension").filter(|v| v.len() < 32) {
+        *SEEN.lock().unwrap() = Some((v.clone(), Instant::now()));
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("OPTIONS", _) => respond(&mut stream, "204 No Content", o, ""),
         ("GET" | "POST", "/v1/games") => respond(&mut stream, "200 OK", o, &games().to_string()),
-        ("GET", "/v1/ping") => respond(&mut stream, "200 OK", o, &serde_json::json!({ "app": "Modnip", "version": version }).to_string()),
+        ("GET", "/v1/ping") => respond(&mut stream, "200 OK", o, &serde_json::json!({ "app": "Modnip", "version": version, "extensionLatest": extension_latest() }).to_string()),
         ("POST", "/v1/lookup") => {
             let urls: Vec<String> = serde_json::from_slice::<serde_json::Value>(&req.body)
                 .ok()

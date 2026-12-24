@@ -87,6 +87,14 @@ fn best_match<'a>(file: &str, watches: &'a [Watching]) -> Option<&'a Watching> {
     if score(best) > 0 || watches.len() == 1 { Some(best) } else { None }
 }
 
+/// The watch picked for a file, and any other watches for that exact file (other games).
+fn same_file(picked: &Watch, file: &str, watches: &[Watching]) -> Vec<Watch> {
+    if picked.file.is_none() {
+        return vec![picked.clone()];
+    }
+    watches.iter().filter(|w| w.watch.file.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(file))).map(|w| w.watch.clone()).collect()
+}
+
 /// Run until no watches are left, calling `found` for each finished download.
 pub fn run(found: impl Fn(Found)) {
     let Some(dir) = folder() else {
@@ -134,9 +142,13 @@ pub fn run(found: impl Fn(Found)) {
                     found(Found::Matched(w, path));
                 }
                 Some(w) => {
-                    list.retain(|x| !(x.watch.key == w.key && x.watch.source == w.source && x.watch.id == w.id));
+                    // One download can be for several games (a site with mods for both Flight Simulators).
+                    let all = same_file(&w, &file, &list);
+                    list.retain(|x| !all.iter().any(|w| x.watch.key == w.key && x.watch.source == w.source && x.watch.id == w.id));
                     drop(list);
-                    found(if archive { Found::Matched(w, path) } else { Found::NotArchive(w, path) });
+                    for w in all {
+                        found(if archive { Found::Matched(w, path.clone()) } else { Found::NotArchive(w, path.clone()) });
+                    }
                 }
                 None if archive => {
                     drop(list);
@@ -154,6 +166,27 @@ mod tests {
 
     fn watching(name: &str) -> Watching {
         Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), file: None, loadout: None, since: SystemTime::now() }, started: Instant::now() }
+    }
+
+    #[test]
+    fn one_download_can_go_to_several_games() {
+        let mut a = watching("Airport");
+        a.watch.key = "msfs2020".into();
+        a.watch.file = Some("airport.zip".into());
+        let mut b = a.clone_watching();
+        b.watch.key = "msfs2024".into();
+        let list = vec![a, b, watching("Questie")];
+        let picked = best_match("Airport.zip", &list).unwrap().watch.clone();
+        let keys: Vec<String> = same_file(&picked, "Airport.zip", &list).into_iter().map(|w| w.key).collect();
+        assert_eq!(keys, ["msfs2020", "msfs2024"]);
+        let q = best_match("Questie-9.zip", &list).unwrap().watch.clone();
+        assert_eq!(same_file(&q, "Questie-9.zip", &list).len(), 1);
+    }
+
+    impl Watching {
+        fn clone_watching(&self) -> Watching {
+            Watching { watch: self.watch.clone(), started: self.started }
+        }
     }
 
     #[test]

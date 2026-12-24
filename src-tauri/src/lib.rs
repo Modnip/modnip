@@ -915,6 +915,36 @@ fn set_close_to_tray(on: bool, app_handle: tauri::AppHandle, app: TauriState<App
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionStatus {
+    /// The service the extension talks to is on.
+    enabled: bool,
+    /// It's listening (off if another copy of Modnip has the port).
+    listening: bool,
+    /// The extension's version, when Modnip has heard from it since starting.
+    version: Option<String>,
+    /// Seconds since Modnip last heard from it.
+    seen_ago: Option<u64>,
+    /// The newest extension version this Modnip knows of.
+    latest: String,
+}
+
+#[tauri::command]
+fn extension_status() -> ExtensionStatus {
+    let s = local::status();
+    ExtensionStatus { enabled: s.enabled, listening: s.listening, version: s.seen.as_ref().map(|(v, _)| v.clone()), seen_ago: s.seen.map(|(_, a)| a), latest: local::extension_latest() }
+}
+
+#[tauri::command]
+fn set_extension_service(on: bool, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.extension_off = !on;
+    state::save(&data, &app.path).map_err(err)?;
+    local::set_enabled(on);
+    Ok(())
+}
+
 /// Quits for real (from the tray), installing a downloaded update first.
 pub(crate) fn quit(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -2759,10 +2789,12 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 let handle2 = handle.clone();
+                let on = !tauri::Manager::state::<AppState>(app).inner().data.lock().unwrap().extension_off;
                 local::start(
                     env!("CARGO_PKG_VERSION"),
                     std::sync::Arc::new(move |urls: &[String]| extension_lookup(&handle, urls)),
                     std::sync::Arc::new(move || extension_games(&handle2)),
+                    on,
                 );
             }
             {
@@ -2800,6 +2832,8 @@ pub fn run() {
             uninstall_other_manager,
             set_open_at_login,
             set_close_to_tray,
+            extension_status,
+            set_extension_service,
             import_backup,
             delete_import_backup,
             open_import_backup,

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::creator::ModLink;
 
 /// The web page a shared link opens: it shows the loadout and offers "Open in Modnip".
-pub const SHARE_PAGE: &str = "https://modnip.github.io/creator-loadouts/share/";
+pub const SHARE_PAGE: &str = "https://modnip.app/share/";
+/// Where shared loadouts were shown before they moved to modnip.app: old links still open.
+pub const OLD_SHARE_PAGE: &str = "https://modnip.github.io/creator-loadouts/share/";
 /// The link scheme Modnip handles.
 pub const SCHEME: &str = "modnip://";
 
@@ -72,7 +74,7 @@ pub fn read(input: &str) -> Option<Shared> {
     if input.starts_with('{') {
         return serde_json::from_str(input).ok();
     }
-    let is_link = input.starts_with(SCHEME) || input.starts_with(SHARE_PAGE) || input.contains("/share/#");
+    let is_link = input.starts_with(SCHEME) || input.starts_with(SHARE_PAGE) || input.starts_with(OLD_SHARE_PAGE) || input.contains("/share/#");
     let code = match input.split_once('#') {
         Some((_, code)) if is_link => code,
         None if !input.contains(char::is_whitespace) && !input.contains("://") && input.len() > 20 => input,
