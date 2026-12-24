@@ -278,9 +278,12 @@ mod tests {
     #[ignore]
     fn xdg_live_links_and_login() {
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("config"));
-        std::env::set_var("XDG_DATA_HOME", tmp.path().join("data"));
-        std::env::set_var("APPIMAGE", "/home/someone/Apps/Modnip.AppImage");
+        // SAFETY: this ignored test runs alone (--test-threads=1), so nothing reads the environment meanwhile.
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("config"));
+            std::env::set_var("XDG_DATA_HOME", tmp.path().join("data"));
+            std::env::set_var("APPIMAGE", "/home/someone/Apps/Modnip.AppImage");
+        }
         let apps = tmp.path().join("data/applications");
         // Another app has nxm:// links first.
         fs::create_dir_all(&apps).unwrap();
