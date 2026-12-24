@@ -12,6 +12,8 @@ mod import;
 mod pixel;
 mod othermgr;
 mod creator;
+mod downloads;
+mod share;
 mod desktop;
 mod running;
 mod winstate;
@@ -1151,6 +1153,8 @@ struct CreatorMod {
 #[serde(rename_all = "camelCase")]
 struct CreatorDraft {
     video: Option<creator::Video>,
+    /// A shared loadout's name.
+    name: Option<String>,
     mods: Vec<CreatorMod>,
     /// Links to mod sites Modnip doesn't know, or that weren't mod pages.
     found_links: usize,
@@ -1218,6 +1222,9 @@ async fn resolve_links(app: &AppState, key: &str, links: Vec<creator::ModLink>) 
 async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
     let input = input.trim();
     if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
+    if let Some(shared) = share::read(input) {
+        return open_shared(&app, &key, shared).await;
+    }
     let (video, text) = match creator::youtube_id(input).filter(|_| !input.contains(char::is_whitespace)) {
         Some(id) => {
             let v = creator::fetch_video(&id).await?;
@@ -1236,19 +1243,151 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, mods, found_links })
+    Ok(CreatorDraft { video, name: None, mods, found_links })
+}
+
+async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
+    if shared.g != key {
+        let name = games::by_key(&shared.g).map(|g| g.name).unwrap_or("another game");
+        return Err(format!("This loadout is for {name}. Open that game in Modnip, then open the loadout again."));
+    }
+    let links = shared.links();
+    let found_links = links.len();
+    let mods = resolve_links(app, key, links).await?;
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links })
+}
+
+/// Which game a shared loadout link or file is for, so the window can switch to it.
+#[tauri::command]
+fn shared_game(input: String) -> Option<String> {
+    let text = if Path::new(input.trim()).is_file() { std::fs::read_to_string(input.trim()).ok()? } else { input };
+    share::read(&text).map(|s| s.g)
+}
+
+/// Open a shared loadout file (.modnip-loadout).
+#[tauri::command]
+async fn open_loadout_file(key: String, path: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read that file: {e}"))?;
+    let shared = share::read(&text).ok_or("That file isn't a Modnip loadout.")?;
+    open_shared(&app, &key, shared).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareInfo {
+    link: String,
+    included: usize,
+    /// Mods added by hand (not from a mod site), which can't be shared.
+    left_out: Vec<String>,
+}
+
+fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Shared, Vec<String>)> {
+    let game = game_or_err(key)?;
+    let data = app.data.lock().unwrap();
+    let g = data.game_ref(key).ok_or("This game has no loadouts.")?;
+    let preset = g.presets.iter().find(|p| p.name == name).ok_or("That loadout wasn't found.")?;
+    let mut mods = Vec::new();
+    let mut left_out = Vec::new();
+    for m in &preset.mods {
+        let site_game = g.origins.get(m).and_then(|o| {
+            game.sources.iter().find(|s| s.id() == o.source).map(|s| match s {
+                Source::Nexus(d) => d.to_string(),
+                Source::Thunderstore(c) => c.to_string(),
+                Source::CurseForge { .. } => "wow".to_string(),
+            }).map(|sg| (o, sg))
+        });
+        match site_game {
+            Some((o, sg)) => {
+                let id = match o.source.as_str() {
+                    "thunderstore" => o.id.splitn(3, '-').take(2).collect::<Vec<_>>().join("-"),
+                    _ => o.id.split(':').next().unwrap_or(&o.id).to_string(),
+                };
+                mods.push([o.source.clone(), sg, id, m.clone()]);
+            }
+            None => left_out.push(m.clone()),
+        }
+    }
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods }, left_out))
+}
+
+/// A link that opens one of your loadouts in someone else's Modnip.
+#[tauri::command]
+fn share_loadout(key: String, name: String, app: TauriState<AppState>) -> CmdResult<ShareInfo> {
+    let (shared, left_out) = shared_loadout(&app, &key, &name)?;
+    if shared.m.is_empty() {
+        return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
+    }
+    Ok(ShareInfo { link: shared.link(), included: shared.m.len(), left_out })
+}
+
+/// Save one of your loadouts as a file to send to someone.
+#[tauri::command]
+fn save_loadout_file(key: String, name: String, path: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let (shared, _) = shared_loadout(&app, &key, &name)?;
+    std::fs::write(&path, serde_json::to_string_pretty(&shared).map_err(err)?).map_err(|e| format!("Couldn't save the file: {e}"))
+}
+
+/// Watch the Downloads folder for a mod being downloaded by hand, and add it when it's done.
+#[tauri::command]
+fn watch_download(key: String, source: String, id: String, name: String, app_handle: tauri::AppHandle) -> CmdResult<String> {
+    game_or_err(&key)?;
+    let folder = downloads::folder().ok_or("Couldn't find your Downloads folder.")?;
+    if downloads::add(downloads::Watch { key, source, id, name, since: std::time::SystemTime::now() }) {
+        std::thread::spawn(move || downloads::run(|found| downloaded(&app_handle, found)));
+    }
+    Ok(folder.to_string_lossy().to_string())
+}
+
+/// Add a finished download, and tell the window.
+fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
+    use tauri::{Emitter, Manager};
+    let file = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    match found {
+        downloads::Found::Matched(w, path) => {
+            let app = handle.state::<AppState>();
+            let added = {
+                let mut data = app.data.lock().unwrap();
+                service::add_mod_zip(&data, &w.key, &path, None).map_err(err).and_then(|added| {
+                    service::set_enabled(&mut data, &w.key, &added, true);
+                    data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new() });
+                    finish(&app, &mut data, &w.key, Vec::new()).map(|_| added)
+                })
+            };
+            match added {
+                Ok(name) => {
+                    applog::info("downloads", &format!("Added {name} from {}", file(&path)));
+                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path) }));
+                }
+                Err(e) => {
+                    applog::error("downloads", &e);
+                    let _ = handle.emit("download-failed", serde_json::json!({ "key": w.key, "mod": w.name, "file": file(&path), "error": e }));
+                }
+            }
+        }
+        downloads::Found::NotArchive(w, path) => {
+            let _ = handle.emit("download-failed", serde_json::json!({ "key": w.key, "mod": w.name, "file": file(&path),
+                "error": "It isn't a .zip or .7z file, so Modnip can't add it. Unpack it and use Add folder." }));
+        }
+        downloads::Found::Unmatched(path) => {
+            let _ = handle.emit("download-unmatched", serde_json::json!({ "file": file(&path) }));
+        }
+    }
 }
 
 /// The shared Creator Loadouts for one game.
 #[tauri::command]
-async fn creator_catalogue(key: String, force: Option<bool>) -> CmdResult<Vec<creator::Entry>> {
-    Ok(creator::catalogue(force.unwrap_or(false)).await?.into_iter().filter(|e| e.game == key).collect())
+async fn creator_catalogue(key: String, force: Option<bool>) -> CmdResult<creator::Catalogue> {
+    let all = creator::catalogue(force.unwrap_or(false)).await?;
+    let loadouts: Vec<creator::Entry> = all.loadouts.into_iter().filter(|e| e.game == key).collect();
+    // Only the creators with loadouts for this game.
+    let creators = all.creators.into_iter().filter(|c| loadouts.iter().any(|e| e.creator_id == c.id)).collect();
+    Ok(creator::Catalogue { creators, loadouts })
 }
 
 /// Look up the mods of a catalogue loadout.
 #[tauri::command]
 async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
-    let entry = creator::catalogue(false).await?.into_iter().find(|e| e.id == id && e.game == key).ok_or("That loadout isn't in the list any more.")?;
+    let entry = creator::catalogue(false).await?.loadouts.into_iter().find(|e| e.id == id && e.game == key).ok_or("That loadout isn't in the list any more.")?;
     resolve_links(&app, &key, entry.mods.iter().filter_map(creator::EntryMod::link).collect()).await
 }
 
@@ -1709,6 +1848,7 @@ pub fn remove_links_and_exit() -> ! {
     let _ = desktop::set_open_at_login(false);
     // Give Nexus download links back to the app that had them before.
     let _ = nxm::give_back();
+    share::unregister_scheme();
     std::process::exit(0)
 }
 
@@ -1737,6 +1877,7 @@ pub fn run() {
     applog::info("app", &format!("Modnip {} started on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
 
     let pending_link = nxm::link_in_args(std::env::args());
+    if let Err(e) = share::register_scheme() { applog::error("app", &format!("Couldn't register modnip:// links: {e}")); }
 
     tauri::Builder::default()
         // Must come first: a second copy (started by an nxm:// link) hands its link to
@@ -1745,7 +1886,8 @@ pub fn run() {
             use tauri::Emitter;
             desktop::show_window(app);
             if let Some(link) = nxm::link_in_args(args) {
-                let _ = app.emit("nxm-link", link);
+                let event = if link.trim_start().to_ascii_lowercase().starts_with(share::SCHEME) { "modnip-link" } else { "nxm-link" };
+                let _ = app.emit(event, link);
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -1865,6 +2007,11 @@ pub fn run() {
             delete_api_key,
             search_mods,
             read_creator_link,
+            shared_game,
+            open_loadout_file,
+            share_loadout,
+            save_loadout_file,
+            watch_download,
             creator_catalogue,
             creator_entry_mods,
             install_mod,

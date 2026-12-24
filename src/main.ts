@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { downloadDir } from "@tauri-apps/api/path";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -131,6 +131,7 @@ const ICONS = {
   plus: "M10 4v12M4 10h12",
   globe: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z",
   chevron: "M6 8l4 4 4-4",
+  back: "M12 5l-5 5 5 5",
   flag: "M5 17V3.5M5 4h9l-2 3.2L14 10.5H5",
   folder: "M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l2 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z",
   zip: "M6 2.5h5.5L15 6v11.5H6zM11 2.5V6h4M9 7h1M9 9h1M9 11h1",
@@ -138,6 +139,7 @@ const ICONS = {
   gear: "M8.58 4.27L8.93 2.48L11.07 2.48L11.42 4.27L13.04 4.95L14.56 3.92L16.08 5.44L15.05 6.96L15.73 8.58L17.52 8.93L17.52 11.07L15.73 11.42L15.05 13.04L16.08 14.56L14.56 16.08L13.04 15.05L11.42 15.73L11.07 17.52L8.93 17.52L8.58 15.73L6.96 15.05L5.44 16.08L3.92 14.56L4.95 13.04L4.27 11.42L2.48 11.07L2.48 8.93L4.27 8.58L4.95 6.96L3.92 5.44L5.44 3.92L6.96 4.95L8.58 4.27|M10 7.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5",
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
+  share: "M10 3v9M6.5 6.5L10 3l3.5 3.5M5 10v6h10v-6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
   key: "M7.5 12.5a4 4 0 1 1 2.8-1.2L17 18M14 15l1.5-1.5M12 13l1.5-1.5",
@@ -1323,6 +1325,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
+    actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
       if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
@@ -1593,40 +1596,100 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; mods: CreatorMod[]; foundLinks: number };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number };
 type CreatorEntry = {
-  id: string; name: string; game: string; creator: string; creatorUrl: string; videoUrl: string;
+  id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; mods: { url: string; name: string; group: string; note: string }[];
 };
+type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
+type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
 type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean };
 
 const CREATOR_REPO = "https://github.com/Modnip/creator-loadouts";
-let creators: { key: string; list: CreatorEntry[] | null; loading: boolean; error: string } = { key: "", list: null, loading: false, error: "" };
+let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
+
+/** Creators with loadouts for this game. Loadouts whose creator has no entry in the list get one made from their name. */
+function creatorsOf(c: Catalogue): Creator[] {
+  const list = [...c.creators];
+  for (const e of c.loadouts) {
+    const id = e.creatorId || `name:${e.creator}`;
+    if (!list.some((x) => x.id === id)) list.push({ id, name: e.creator, url: e.creatorUrl, bio: "", avatar: "", links: [] });
+  }
+  return list.sort((a, b) => a.name.localeCompare(b.name));
+}
+const loadoutsBy = (c: Catalogue, cr: Creator) => c.loadouts.filter((e) => (e.creatorId || `name:${e.creator}`) === cr.id);
+
+function avatar(cr: Creator, cls: string): HTMLElement {
+  const initial = () => el("div", { class: `${cls} creator-initial`, "aria-hidden": "true" }, cr.name.slice(0, 1).toUpperCase());
+  if (!cr.avatar) return initial();
+  const img = el("img", { class: cls, src: cr.avatar, alt: "", loading: "lazy" });
+  img.addEventListener("error", () => img.replaceWith(initial()));
+  return img;
+}
 
 function renderCreators(game: Game): HTMLElement[] {
-  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "" }; loadCreators(game); }
+  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `Mod lists from creators' videos for ${game.name}. Paste a video link to turn the mods in its description into a loadout.`),
-    button("From a video…", ICONS.plus, () => creatorFromVideo(game), "button primary"),
+    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}. Add a loadout from a video link, or open one someone shared with you.`),
+    button("Add a loadout…", ICONS.plus, () => addLoadoutDialog(game), "button primary"),
   );
   let content: HTMLElement;
-  if (creators.loading || (!creators.list && !creators.error)) content = message("Loading…");
+  const cat = creators.list;
+  const open = cat && creatorsOf(cat).find((c) => c.id === creators.open);
+  if (creators.loading || (!cat && !creators.error)) content = message("Loading…");
   else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
-  else if (!creators.list!.length) content = message(`No creator loadouts for ${game.name} in the shared list yet. Make one from a video, then suggest it for the list.`);
-  else content = el("ul", { class: "results" }, ...creators.list!.map((e) => creatorCard(game, e)));
+  else if (open) content = creatorPage(game, cat!, open);
+  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} in the shared list yet. Add one from a video, then suggest it for the list.`);
+  else content = el("ul", { class: "results" }, ...creatorsOf(cat!).map((cr) => creatorCard(game, cat!, cr)));
   return [bar, content];
 }
 
 async function loadCreators(game: Game, force = false) {
   creators.loading = true; creators.error = "";
   if (currentKey === game.key && tab === "creators") renderMain();
-  try { creators.list = await invoke<CreatorEntry[]>("creator_catalogue", { key: game.key, force }); }
+  try { creators.list = await invoke<Catalogue>("creator_catalogue", { key: game.key, force }); }
   catch (e) { creators.error = await logError("creators", e); creators.list = null; }
   creators.loading = false;
   if (currentKey === game.key && tab === "creators") renderMain();
 }
 
-function creatorCard(game: Game, e: CreatorEntry): HTMLElement {
+function creatorCard(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
+  const count = loadoutsBy(cat, cr).length;
+  const open = () => { creators.open = cr.id; renderMain(); };
+  return el("li", {
+    class: "result clickable", tabindex: "0", role: "button", title: `See ${cr.name}'s loadouts`,
+    onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
+    onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
+  },
+    avatar(cr, "result-img creator-avatar"),
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, cr.name),
+      el("div", { class: "result-meta" }, `${plural(count, "loadout")} for ${game.name}`),
+      cr.bio ? el("p", { class: "result-summary" }, cr.bio) : null,
+    ),
+    el("div", { class: "result-actions" }, button("See loadouts", null, open, "button small primary")),
+  );
+}
+
+/** A creator's page: who they are, their links, and their loadouts for this game. */
+function creatorPage(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
+  const links = [...(cr.url ? [{ label: "Channel", url: cr.url }] : []), ...cr.links];
+  return el("div", { class: "creator-page" },
+    button("All creators", ICONS.back, () => { creators.open = null; renderMain(); }, "button small subtle creator-back"),
+    el("div", { class: "card creator-profile" },
+      avatar(cr, "creator-profile-avatar"),
+      el("div", { class: "creator-profile-text" },
+        el("h3", {}, cr.name),
+        cr.bio ? el("p", {}, cr.bio) : null,
+        links.length ? el("div", { class: "creator-links" }, ...links.map((l) => button(l.label, ICONS.arrow, () => call("open_page", { url: l.url }), "button small subtle"))) : null,
+      ),
+    ),
+    el("h3", { class: "section-title" }, "Loadouts"),
+    el("ul", { class: "results" }, ...loadoutsBy(cat, cr).map((e) => loadoutCard(game, e))),
+  );
+}
+
+function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
   const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
   img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
   const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true };
@@ -1644,32 +1707,102 @@ function creatorCard(game: Game, e: CreatorEntry): HTMLElement {
   );
 }
 
-/** Paste a video link (or its description) to read the mods it links to. */
-function creatorFromVideo(game: Game) {
-  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link or description",
-    placeholder: "https://www.youtube.com/watch?v=…\n\nor paste the video's description" }) as HTMLTextAreaElement;
+/** Open the review screen for a draft read from a video, a shared link or a file. */
+function openDraft(game: Game, d: CreatorDraft) {
+  const v = d.video;
+  creatorDialog(game, {
+    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
+    videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false,
+  }, Promise.resolve(d.mods));
+}
+
+/** Paste a video link, its description, or a shared loadout link; or open a loadout file. */
+function addLoadoutDialog(game: Game) {
+  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link, description or loadout link",
+    placeholder: "https://www.youtube.com/watch?v=…\n\nor the video's description, or a shared Modnip loadout link" }) as HTMLTextAreaElement;
   const status = el("p", { class: "muted small" }, "");
+  const busy = (on: boolean, text = "") => {
+    (read as HTMLButtonElement).disabled = on; (file as HTMLButtonElement).disabled = on;
+    status.className = "muted small"; status.textContent = text;
+  };
+  const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("creators", e); };
   const read = button("Read mods", null, async () => {
-    (read as HTMLButtonElement).disabled = true;
-    status.className = "muted small"; status.textContent = "Reading the mod links…";
-    try {
-      const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value });
-      close();
-      const v = d.video;
-      creatorDialog(game, {
-        title: v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
-        videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false,
-      }, Promise.resolve(d.mods));
-    } catch (e) {
-      status.className = "note warn small"; status.textContent = await logError("creators", e);
-      (read as HTMLButtonElement).disabled = false;
-    }
+    busy(true, "Reading the mod links…");
+    try { const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value }); close(); openDraft(game, d); }
+    catch (e) { await fail(e); }
   }, "button primary");
-  const close = modal("Loadout from a video", [
+  const file = button("Open file…", ICONS.folder, async () => {
+    const path = await open({ multiple: false, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout", "json"] }] });
+    if (typeof path !== "string") return;
+    busy(true, "Reading the loadout…");
+    try { const d = await invoke<CreatorDraft>("open_loadout_file", { key: game.key, path }); close(); openDraft(game, d); }
+    catch (e) { await fail(e); }
+  }, "button subtle");
+  const close = modal("Add a loadout", [
     el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
+    el("p", { class: "muted small" }, "A loadout link someone shared with you works here too, or open a .modnip-loadout file."),
     input, status,
-  ], [button("Cancel", null, () => close()), read]);
+  ], [file, button("Cancel", null, () => close()), read]);
   input.focus();
+}
+
+function watchDownloadsSetting(): HTMLElement {
+  const pick = el("select", { class: "select", "aria-label": "Watch Downloads" },
+    ...([["ask", "Ask each time"], ["always", "Always watch"], ["never", "Never watch"]] as const).map(([v, label]) =>
+      el("option", { value: v, selected: (localStorage.getItem("watchDownloads") ?? "ask") === v }, label)));
+  pick.addEventListener("change", () => localStorage.setItem("watchDownloads", (pick as HTMLSelectElement).value));
+  return el("div", { class: "nxm-row" },
+    el("label", { class: "nxm-label watch-label" }, el("span", {}, "Watch Downloads for mods you download from a site"), pick),
+    el("p", { class: "muted small nxm-note" }, "When a mod can only be downloaded on its site, Modnip can watch your Downloads folder for 30 minutes and add it when the download finishes."));
+}
+
+/** Share one of your loadouts: a link anyone with Modnip can open, or a file. */
+async function shareLoadoutDialog(game: Game, name: string) {
+  const info = await call<{ link: string; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name });
+  if (!info) return;
+  const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
+  field.addEventListener("focus", () => field.select());
+  const close = modal(`Share “${name}”`, [
+    el("p", {}, `Send this link to a friend. It opens a page showing the loadout's ${plural(info.included, "mod")}, with a button to open it in Modnip, where they can install the mods from their sites. No mod files are sent.`),
+    field,
+    info.leftOut.length ? el("p", { class: "note small" }, `Left out because they were added from a zip or folder, not a mod site: ${info.leftOut.join(", ")}.`) : null,
+  ], [
+    button("Save as file…", ICONS.download, async () => {
+      const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
+      if (!path) return;
+      if (await call("save_loadout_file", { key: game.key, name, path }) !== undefined) toast("Loadout file saved");
+    }, "button subtle"),
+    button("Done", null, () => close()),
+    button("Copy link", null, async () => { await navigator.clipboard.writeText(info.link); toast("Link copied"); }, "button primary"),
+  ]);
+}
+
+/** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
+async function openSharedLink(link: string) {
+  const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
+  if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
+  const game = games.find((g) => g.key === key);
+  if (!game) { toast("That loadout is for a game this version of Modnip doesn't know.", "warn"); return; }
+  await selectGame(key);
+  tab = "creators"; renderMain();
+  try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key, input: link })); }
+  catch (e) { toast(await logError("creators", e), "warn"); }
+}
+
+/** Before opening a mod's page to download it by hand, offer to watch Downloads for it. */
+async function openForDownload(game: Game, source: string, id: string, name: string, pageUrl: string) {
+  const pref = localStorage.getItem("watchDownloads");
+  let watch = pref === "always";
+  if (!pref || pref === "ask") {
+    const c = await choiceDialog("Add it when it's downloaded?",
+      `Modnip can watch your Downloads folder and add ${name} to ${game.name} as soon as you've downloaded it from the site. It watches for 30 minutes. You can change this in Settings → General.`,
+      [["never", "Never"], ["no", "Not now"], ["always", "Always"], ["yes", "Watch Downloads"]]);
+    if (c === null) return;
+    if (c === "never" || c === "always") localStorage.setItem("watchDownloads", c);
+    watch = c === "yes" || c === "always";
+  }
+  if (watch && await call("watch_download", { key: game.key, source, id, name }) !== undefined) toast(`Watching Downloads for ${name}`);
+  call("open_page", { url: pageUrl });
 }
 
 function creatorSlug(text: string) {
@@ -1708,7 +1841,9 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
         box,
         el("span", { class: "mod-name", title }, title, m.link.note ? el("span", { class: "muted small creator-note" }, ` · ${m.link.note}`) : null),
         el("span", { class: `mod-state${installed ? " ok" : ready(m) ? "" : " warn"}`, title: label }, label),
-        iconButton(`Open ${title} on its site`, ICONS.arrow, () => call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
+        iconButton(`Open ${title} on its site`, ICONS.arrow, () => !installed && !ready(m) && m.result
+          ? openForDownload(game, m.result.source, m.result.id, title, m.result.pageUrl)
+          : call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
       ));
     });
     rows.replaceChildren(...out);
@@ -1790,7 +1925,8 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     rows,
     el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
     status,
-  ], actions, { wide: true });
+  ], actions, { wide: true, onClose: () => document.removeEventListener("detail-changed", draw) });
+  document.addEventListener("detail-changed", draw);
 
   load.then((list) => {
     mods = list;
@@ -1967,7 +2103,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
   }
   actions.append(button("View", ICONS.arrow, () => call("open_page", { url: r.pageUrl }), "button small subtle"));
   // The whole card opens the mod: its details when Modnip can download it, otherwise its page on the site.
-  const open = () => r.canInstall ? resultDetails(game, r) : call("open_page", { url: r.pageUrl });
+  const open = () => r.canInstall ? resultDetails(game, r) : openForDownload(game, r.source, r.id, r.name, r.pageUrl);
   return el("li", {
     class: "result clickable", tabindex: "0", role: "button",
     title: r.canInstall ? "Show details" : `Open on ${SOURCE_NAMES[r.source] ?? "the site"}`,
@@ -2060,6 +2196,8 @@ async function openSettings() {
         if (ok) { settings.closeToTray = on; closeToTray = on; toast(on ? "Closing the window keeps Modnip in the tray" : "Closing the window quits Modnip"); }
         return ok;
       }, "Closing the window keeps Modnip running in the tray, near the clock, so automatic mod updates keep working. Click the icon to open it, or right-click it → Quit Modnip."),
+      el("h3", { class: "section-title" }, "Downloading by hand"),
+      watchDownloadsSetting(),
     )],
     keys: ["Mod sites", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "API keys"),
@@ -2630,6 +2768,19 @@ function handleNexusLink(url: string) {
   });
 }
 listen<string>("nxm-link", (e) => handleNexusLink(e.payload)).catch(() => {});
+listen<string>("modnip-link", (e) => openSharedLink(e.payload)).catch(() => {});
+
+// Mods downloaded by hand, added by the Downloads watcher.
+async function downloadsChanged(key: string) {
+  if (key !== currentKey) return;
+  const d = await invoke<Detail>("get_detail", { key }).catch(() => undefined);
+  if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
+}
+listen<{ key: string; name: string; mod: string; file: string }>("download-added", (e) => {
+  toast(`Added ${e.payload.mod} from your Downloads`); downloadsChanged(e.payload.key);
+}).catch(() => {});
+listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
+listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});
 
 $("add-game").addEventListener("click", () => addGameDialog());
 $("rescan").addEventListener("click", async () => { await refresh(); await loadIcons(); toast("Games rescanned"); });
@@ -2819,5 +2970,5 @@ setInterval(runAutoUpdates, 3600_000);
   if (settings && !settings.setupDone) welcome(settings);
   else checkSync();
   const link = await call<string | null>("take_pending_link");
-  if (link) handleNexusLink(link);
+  if (link) link.trim().toLowerCase().startsWith("modnip://") ? openSharedLink(link) : handleNexusLink(link);
 })();

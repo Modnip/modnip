@@ -211,6 +211,30 @@ fn json_string_after(page: &str, key: &str) -> Option<String> {
     serde_json::Deserializer::from_str(&page[start..]).into_iter::<String>().next()?.ok()
 }
 
+/// A creator in the shared catalogue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Creator {
+    pub id: String,
+    pub name: String,
+    /// Their main channel.
+    #[serde(default)]
+    pub url: String,
+    /// A sentence or two, in the list's own words.
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub links: Vec<CreatorLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatorLink {
+    pub label: String,
+    pub url: String,
+}
+
 /// One loadout in the shared catalogue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +244,9 @@ pub struct Entry {
     /// Modnip's key for the game ("wow-forever").
     pub game: String,
     pub creator: String,
+    /// The creator's entry in the list, when it has one.
+    #[serde(default)]
+    pub creator_id: String,
     #[serde(default)]
     pub creator_url: String,
     #[serde(default)]
@@ -255,10 +282,16 @@ impl EntryMod {
     }
 }
 
-static CATALOGUE: Mutex<Option<(Instant, Vec<Entry>)>> = Mutex::new(None);
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Catalogue {
+    pub creators: Vec<Creator>,
+    pub loadouts: Vec<Entry>,
+}
+
+static CATALOGUE: Mutex<Option<(Instant, Catalogue)>> = Mutex::new(None);
 
 /// The shared catalogue, kept for ten minutes.
-pub async fn catalogue(force: bool) -> Result<Vec<Entry>, String> {
+pub async fn catalogue(force: bool) -> Result<Catalogue, String> {
     if !force {
         if let Some((at, list)) = CATALOGUE.lock().unwrap().as_ref() {
             if at.elapsed() < Duration::from_secs(600) {
@@ -272,7 +305,10 @@ pub async fn catalogue(force: bool) -> Result<Vec<Entry>, String> {
     }
     let v: Value = resp.json().await.map_err(|e| format!("The Creator Loadouts list couldn't be read: {e}"))?;
     // Skip any entry this version can't read, rather than failing the whole list.
-    let list: Vec<Entry> = v["loadouts"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+    fn read<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<T> {
+        v.as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect()
+    }
+    let list = Catalogue { creators: read(&v["creators"]), loadouts: read(&v["loadouts"]) };
     *CATALOGUE.lock().unwrap() = Some((Instant::now(), list.clone()));
     Ok(list)
 }

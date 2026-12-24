@@ -608,7 +608,14 @@ pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<H
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to look up CurseForge mods.")?;
             let version_type = curseforge_flavor(game_id, version_type, key).await?;
             for slug in refs {
-                if let Some(r) = curseforge_by_slug(game_id, version_type, slug, key).await? {
+                let r = if slug.chars().all(|c| c.is_ascii_digit()) {
+                    // Shared loadouts carry CurseForge's mod number.
+                    let v = curseforge_get(&format!("/v1/mods/{slug}"), key).await?;
+                    (v["data"]["gameId"].as_u64() == Some(game_id as u64)).then(|| curseforge_result(&v["data"], version_type))
+                } else {
+                    curseforge_by_slug(game_id, version_type, slug, key).await?
+                };
+                if let Some(r) = r {
                     found.insert(slug.clone(), r);
                 }
             }

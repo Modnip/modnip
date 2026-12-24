@@ -37,7 +37,9 @@ Any game's mods folder can be changed in that game's settings.
 - Loadouts (called presets before 0.11): save the mods that are on under a name, and switch between loadouts in one click. The pencil next to a loadout renames it and changes which mods it turns on.
 - Top mods: each game's most popular mods on each site, without searching.
 - Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a loadout.
-- Creator loadouts: the **Creators** tab lists mod lists from creators' videos, from the shared [Creator Loadouts](https://github.com/Modnip/creator-loadouts) list on GitHub, which updates without an app update. **From a video…** reads a YouTube link (or a pasted description), finds its Nexus Mods, CurseForge and Thunderstore links with their headings, and shows which mods Modnip can install, which you have, and which need downloading by hand. Name it, install the mods, and it's saved as a loadout. **Suggest for Creator Loadouts** opens a pre-filled issue so it can be added to the shared list. Only mod links are kept, with the creator credited and the video linked; never the description itself.
+- Creator loadouts: the **Creators** tab lists creators with mod lists for the game, from the shared [Creator Loadouts](https://github.com/Modnip/creator-loadouts) list on GitHub, which updates without an app update. Each creator has a page with a short bio, their channel and links, and their loadouts. **Add a loadout…** reads a YouTube link (or a pasted description), finds its Nexus Mods, CurseForge and Thunderstore links with their headings, and shows which mods Modnip can install, which you have, and which need downloading by hand. Name it, install the mods, and it's saved as a loadout. **Suggest for Creator Loadouts** opens a pre-filled issue so it can be added to the shared list. Only mod links are kept, with the creator credited and the video linked; never the description itself.
+- Share a loadout: the **Share** button next to a loadout makes a link (or a .modnip-loadout file) for a friend. The link opens a web page listing the loadout's mods with an **Open in Modnip** button, and the same page can be embedded on a website as a small widget. Opening it in Modnip shows the same review screen as creator loadouts, and they install the mods from their own sites: no mod files are sent. Mods added from a zip or folder are left out, since they have no site to download from.
+- Mods you download by hand: when a mod can only be downloaded on its site (Nexus without Premium, or authors who only allow their own site), Modnip offers to watch your Downloads folder for 30 minutes and adds the mod to the game as soon as the download finishes, remembering which mod it is so update checks work. Ask each time, always, or never, in Settings → General.
 - Remembers where each installed mod came from and its version, and shows the version in the mod list.
 - Click a mod's name for its details: the site's title, author, picture and summary, installed and newest version, when it was added, its files and size, and buttons to open its folder or its page.
 - Dependencies: the details show what a mod needs and whether you have it. Missing mods can be installed in one click (or opened on their site), and a mod that's missing something gets a **needs** tag in the list.
@@ -224,18 +226,17 @@ Soon:
 - Creator loadouts from GitHub, Gist or web pages, not just YouTube; and other mod sites (Modrinth) in video descriptions.
 - Game definitions in the same catalogue, so new games arrive without an app update.
 - Catalogue lists for sites without an API, starting with Freelancer (The Starport and ModDB): each mod's name, author, description, version and page link. A catalogue tab lists and searches them; **Get** opens the mod's page so it's downloaded the normal way, and the sites and authors keep their visits and credit. Mod files aren't copied to GitHub. Mods whose authors host them on GitHub, or allow it, get direct downloads.
-- Downloads folder pickup: when a file matching a mod you clicked Get on arrives in Downloads, Modnip offers to add it to the right game with its catalogue details, so update checks and sharing work. Useful for any game whose mods are only on sites without an API.
 - Paste a mod's download link to install it.
 - Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
-- A mock-up of the modnip.app website, hosted locally first.
+- A mock-up of the modnip.app website, hosted locally first. The share page for loadouts moves there from GitHub Pages.
 - Leave chosen games or mods out of the backup folder.
 - Browse the backup folder (a NAS or home server share) from another PC, with Upload and Download buttons and a block list of mods that never get uploaded; automatic two-way sync becomes a setting you can turn off.
 - SteamGridDB artwork (banners, logos, sidebar icons) picked in the app, and adding non-Steam games to Steam.
 - Artwork for games added by hand.
 - New custom 16-bit game icons, hand-made where the generated ones don't read well (Farming Simulator, Flight Simulator).
 - Merge mods when moving a game's own folder back into the global mods folder, asking before replacing a mod that's in both.
-- Share a mod list with a friend: export a loadout with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
+- Shared loadouts with exact versions: on opening one, show what's missing or different and download the matching versions where the site allows it.
 
 Later:
 - EmuVR: browse and add 3D assets and room content (consoles, TVs, posters, furniture) to EmuVR, like mods. EmuVR isn't on Steam, so Modnip asks where it's installed. Needs research into how it loads custom objects and where they're shared; only assets and room content, never games or ROMs.
@@ -254,6 +255,9 @@ Later:
 - .rar archives (.zip and .7z work).
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
+- A creators section on modnip.app: creators sign in, link their videos and build their loadouts there, so they don't need GitHub. Needs accounts and a small backend.
+- A loadout builder on the website (the "companion app" idea): search mods, arrange them into groups and submit, with nothing to install. Until then, Add a loadout in the Creators tab does most of it from a video link.
+- Mod makers publishing straight to Modnip: they release their mod on their own GitHub repo with a small modnip.json describing it, and a registry repo (like Creator Loadouts) lists them, so nothing is hosted by Modnip. Needs a review step for each new mod, since anyone could submit malware.
 
 ## History
 

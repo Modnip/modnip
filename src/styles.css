@@ -1171,3 +1171,13 @@ body:has(.overlay) .kofi-link { display: none; }
 .creator-mods .creator-group { padding: 10px 14px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); list-style: none; }
 .creator-mods .mod-row input[type="checkbox"] { flex: none; margin: 0 4px 0 0; }
 .creator-note { font-weight: normal; }
+.creator-avatar, .creator-profile-avatar { border-radius: 50%; object-fit: cover; }
+.creator-initial { display: grid; place-items: center; background: var(--accent); color: #fff; font-weight: 700; font-size: 20px; }
+.creator-back { margin-bottom: 10px; }
+.creator-profile { display: flex; gap: 16px; align-items: flex-start; padding: 16px; margin-bottom: 8px; }
+.creator-profile-avatar { width: 72px; height: 72px; flex: none; }
+.creator-profile-text h3 { margin: 0 0 6px; }
+.creator-profile-text p { margin: 0 0 10px; }
+.creator-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.share-link { width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; }
+.watch-label { justify-content: space-between; gap: 12px; }
