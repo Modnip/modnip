@@ -1637,6 +1637,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(AppState { path, keys_path, data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false), syncing: Default::default(), pending_link: Mutex::new(pending_link), pending_update: Mutex::new(None) })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+                desktop::set_window_icons(window, *scale_factor);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 use tauri::Manager;
                 if let Some(w) = window.app_handle().get_webview_window(window.label()) {
@@ -1655,6 +1658,7 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     winstate::restore(&window);
+                    desktop::set_window_icons(&window.as_ref().window(), window.scale_factor().unwrap_or(1.0));
                     let tray = app.state::<AppState>().data.lock().unwrap().close_to_tray;
                     if tray {
                         if let Err(e) = desktop::add_tray(app.handle()) {

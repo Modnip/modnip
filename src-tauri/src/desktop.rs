@@ -80,8 +80,9 @@ pub fn add_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 show_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
+    let scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
+    if let Some(icon) = tray_image(scale).or_else(|| app.default_window_icon().cloned()) {
+        tray = tray.icon(icon);
     }
     tray.build(app)?;
     Ok(())
@@ -89,4 +90,71 @@ pub fn add_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 pub fn remove_tray(app: &tauri::AppHandle) {
     let _ = app.remove_tray_by_id(TRAY_ID);
+}
+
+/// Every size of the app icon, drawn one by one by scripts/make-icons.mjs.
+const ICON: &[u8] = include_bytes!("../icons/icon.ico");
+
+/// The PNG in the app icon for this size in pixels, or the next larger one. An .ico starts
+/// with a 6-byte header, then 16 bytes per image: width first (0 means 256), its length at 8
+/// and its position at 12.
+fn icon_png(size: u32) -> Option<&'static [u8]> {
+    let count = u16::from_le_bytes(ICON.get(4..6)?.try_into().ok()?) as usize;
+    let width = |e: &[u8]| if e[0] == 0 { 256 } else { e[0] as u32 };
+    let entries = ICON.get(6..6 + count * 16)?.chunks_exact(16);
+    let entry = entries.clone().filter(|e| width(e) >= size).min_by_key(|e| width(e)).or_else(|| entries.max_by_key(|e| width(e)))?;
+    let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+    let at = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+    ICON.get(at..at + len)
+}
+
+/// The tray icon at the size this display scale needs (16 px at 100%).
+fn tray_image(scale: f64) -> Option<tauri::image::Image<'static>> {
+    let rgba = image::load_from_memory(icon_png((16.0 * scale).round() as u32)?).ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(tauri::image::Image::new_owned(rgba.into_raw(), width, height))
+}
+
+/// Gives the window its title bar (16 px) and taskbar (24 px) icons at exactly the size this
+/// display scale needs. Tauri only sets the 256 px one, which Windows shrinks roughly, so the
+/// icon looked soft on a 4K monitor. Call it again when the scale changes.
+#[cfg(windows)]
+pub fn set_window_icons(window: &tauri::Window, scale: f64) {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, SendMessageW, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, WM_SETICON};
+    // The icons made here last time, to free once they're replaced.
+    static OURS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
+    let Ok(hwnd) = window.hwnd() else { return };
+    for (kind, base, ours) in [(ICON_SMALL, 16.0, &OURS[0]), (ICON_BIG, 24.0, &OURS[1])] {
+        let size = (base * scale).round() as u32;
+        let Some(png) = icon_png(size) else { continue };
+        unsafe {
+            let icon = CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size as i32, size as i32, LR_DEFAULTCOLOR);
+            if icon.is_null() { continue; }
+            SendMessageW(hwnd.0 as _, WM_SETICON, kind as usize, icon as isize);
+            let old = ours.swap(icon as isize, Ordering::Relaxed);
+            if old != 0 { DestroyIcon(old as _); }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_window_icons(_: &tauri::Window, _: f64) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_has_every_windows_size() {
+        // Title bar and tray (16 px) and taskbar (24 px), at each common display scale.
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            for base in [16.0, 24.0] {
+                let size = (base * scale) as u32;
+                let img = image::load_from_memory(icon_png(size).unwrap()).unwrap();
+                assert_eq!((img.width(), img.height()), (size, size), "{base} px at {scale}");
+            }
+        }
+        assert_eq!(image::load_from_memory(icon_png(999).unwrap()).unwrap().width(), 256);
+    }
 }
