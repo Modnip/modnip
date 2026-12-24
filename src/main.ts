@@ -1580,11 +1580,20 @@ async function resultDetails(game: Game, r: Result) {
     const list = info?.dependencies ?? [];
     if (info?.summary && info.summary !== r.summary) body[1]?.replaceWith(el("p", { class: "details-summary" }, info.summary));
     deps.replaceChildren(...(list.length
-      ? [el("h3", { class: "section-title" }, "Needs"), el("ul", { class: "dep-list" }, ...list.map((d) => el("li", { class: "dep-row" },
+      ? [el("h3", { class: "section-title" }, "Needs"), el("ul", { class: "dep-list" }, ...list.map((d) => el("li", { class: "dep-row", "data-dep": d.name },
           el("span", { class: `dep-dot${d.installed || (d.loader && game.loader?.version) ? " ok" : ""}` }),
           el("span", { class: "dep-name" }, d.name, d.required ? null : el("span", { class: "muted small" }, " · optional")),
-          el("span", { class: `dep-status${d.installed || d.loader ? " ok" : ""}` },
-            d.installed ? "Installed" : d.loader ? (game.loader?.version ? `${game.loader.name} ${game.loader.version} found` : "Mod loader") : "Not installed"),
+          !d.installed && !d.loader && d.installId
+            ? button("Install", ICONS.download, async () => {
+              const row = deps.querySelector(`[data-dep="${CSS.escape(d.name)}"]`);
+              const status = row?.querySelector(".dep-status, button");
+              status?.replaceWith(el("span", { class: "dep-status" }, "Installing…"));
+              const res = await call<Changed>("install_mod", { key: game.key, source: d.source, id: d.installId, name: d.name, version: d.version });
+              row?.querySelector(".dep-status")?.replaceWith(el("span", { class: `dep-status${res ? " ok" : " warn"}` }, res ? "Installed" : "Didn't install"));
+              if (res) { applyChange(res); row?.querySelector(".dep-dot")?.classList.add("ok"); }
+            }, "button small")
+            : el("span", { class: `dep-status${d.installed || d.loader ? " ok" : ""}` },
+              d.installed ? "Installed" : d.loader ? (game.loader?.version ? `${game.loader.name} ${game.loader.version} found` : "Mod loader") : "Not installed"),
         )))]
       : [el("p", { class: "muted small" }, info ? "The site lists nothing this mod needs." : "")]));
   } catch (e) {
