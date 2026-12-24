@@ -805,7 +805,7 @@ mod tests {
         let status = status_for(games::by_key("wow-retail").unwrap(), &state, &HashMap::new());
         set_enabled(&mut state, "wow-retail", &name, true);
         apply(&mut state, &status).unwrap();
-        let addons = wow.join(r"_retail_\Interface\AddOns");
+        let addons = games::rel(&wow, r"_retail_\Interface\AddOns");
         assert!(addons.join("Details/Details.toc").exists());
         assert!(addons.join("Details_Compare/Details_Compare.toc").exists());
 
