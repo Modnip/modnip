@@ -94,7 +94,7 @@ pub fn scan_vortex(dir: &Path, existing: &[String]) -> Vec<ImportItem> {
             continue;
         }
         let (name, nexus) = parse_vortex_name(&folder);
-        let origin = nexus.map(|(id, version)| Origin { source: "nexus".into(), id, version });
+        let origin = nexus.map(|(id, version)| Origin { source: "nexus".into(), id, version, ..Default::default() });
         items.push(ImportItem { exists: existing.iter().any(|e| e.eq_ignore_ascii_case(&name)), name, folders: vec![folder], origin });
     }
     items.sort_by_key(|i| i.name.to_lowercase());
@@ -223,7 +223,7 @@ pub fn scan_game_folder(game: &Game, dir: &Path, our_links: &[String], existing:
         for (key, mut members) in groups {
             members.sort_by_key(|(f, _, _)| f.len());
             let (_, title, version) = members[0].clone();
-            let origin = key.strip_prefix("cf:").map(|id| Origin { source: "curseforge".into(), id: id.into(), version: version.clone() });
+            let origin = key.strip_prefix("cf:").map(|id| Origin { source: "curseforge".into(), id: id.into(), version: version.clone(), ..Default::default() });
             let name = title.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], " ").trim().to_string();
             items.push(ImportItem { exists: exists(&name), name, folders: members.into_iter().map(|m| m.0).collect(), origin });
         }
@@ -233,13 +233,13 @@ pub fn scan_game_folder(game: &Game, dir: &Path, our_links: &[String], existing:
             let manifest = read_manifest(&path).unwrap_or_default();
             let version = manifest_field(&manifest, "Version").or_else(|| manifest_field(&manifest, "version_number")).unwrap_or_default();
             let origin = if let Some(id) = nexus_update_key(&manifest) {
-                Some(Origin { source: "nexus".into(), id, version })
+                Some(Origin { source: "nexus".into(), id, version, ..Default::default() })
             } else if game.sources.iter().any(|s| matches!(s, Source::Thunderstore(_)))
                 && folder.contains('-')
                 && manifest_field(&manifest, "version_number").is_some()
             {
                 // r2modman and Thunderstore installs name the folder "Owner-Name".
-                Some(Origin { source: "thunderstore".into(), id: format!("{folder}-{version}"), version })
+                Some(Origin { source: "thunderstore".into(), id: format!("{folder}-{version}"), version, ..Default::default() })
             } else {
                 None
             };
@@ -342,7 +342,7 @@ mod tests {
         let stardew = crate::games::by_key("stardew").unwrap();
         let items = scan_game_folder(stardew, &mods, &["Ours".into()], &[]);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].origin, Some(Origin { source: "nexus".into(), id: "1915".into(), version: "2.7.2".into() }));
+        assert_eq!(items[0].origin, Some(Origin { source: "nexus".into(), id: "1915".into(), version: "2.7.2".into(), ..Default::default() }));
         let _ = fs::remove_dir_all(&root);
     }
 

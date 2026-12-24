@@ -11,12 +11,16 @@ mod icons;
 mod import;
 mod pixel;
 mod othermgr;
+mod creator;
+mod downloads;
+mod share;
 mod desktop;
 mod running;
 mod winstate;
 mod netshare;
 mod keys;
 mod linker;
+mod minecraft;
 mod loaders;
 mod modinfo;
 mod nxm;
@@ -76,6 +80,8 @@ fn save(app: &AppState, data: &State) -> CmdResult<()> {
 struct Changed {
     detail: GameDetail,
     warnings: Vec<String>,
+    /// Good news to show, like other mods installed because this one needs them.
+    notes: Vec<String>,
 }
 
 /// Apply links if the game is installed, save, and return the new detail.
@@ -85,7 +91,7 @@ fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>
         warnings.extend(service::apply(data, &status).map_err(err)?);
     }
     save(app, data)?;
-    Ok(Changed { detail: service::detail(data, key), warnings })
+    Ok(Changed { detail: service::detail(data, key), warnings, notes: Vec::new() })
 }
 
 // Games and mods
@@ -172,6 +178,8 @@ async fn get_icons(app: TauriState<'_, AppState>) -> CmdResult<std::collections:
             .filter_map(|(key, dir, name)| {
                 let source = if key.starts_with("wow-") {
                     Some(WOW_ICON.to_vec())
+                } else if minecraft::is_minecraft(&key) {
+                    Some(MINECRAFT_ICON.to_vec())
                 } else {
                     dir.and_then(|d| icons::cached_exe_icon(&cache, &key, Path::new(&d), &name))
                         .or_else(|| std::fs::read(cache.join(format!("{key}-steam.jpg"))).ok())
@@ -187,6 +195,9 @@ async fn get_icons(app: TauriState<'_, AppState>) -> CmdResult<std::collections:
 
 /// Blizzard's World of Warcraft icon, used for both WoW games.
 const WOW_ICON: &[u8] = include_bytes!("../../public/art/wow-retail-icon.png");
+
+/// Modnip's own pixel pickaxe for Minecraft, which has no program icon to use.
+const MINECRAFT_ICON: &[u8] = include_bytes!("../../public/art/minecraft-icon.png");
 
 /// Remove several mods at once.
 #[tauri::command]
@@ -257,6 +268,9 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
         return Ok(());
     }
+    if kind == "play" && minecraft::is_minecraft(&key) {
+        return minecraft::open_launcher();
+    }
     let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
     if (kind == "play" || vr.is_some()) && game.steam_appid.is_none() && game.battlenet.is_none() {
         let exe = game.exe.ok_or("Modnip doesn't know this game's .exe. Set it in the game's settings.")?;
@@ -294,6 +308,7 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         "store" => match (game.steam_appid, games::store(game)) {
             (Some(id), _) => format!("https://store.steampowered.com/app/{id}"),
             (None, "Battle.net") => "https://shop.battle.net/".into(),
+            (None, "Minecraft Launcher") => "https://www.minecraft.net/".into(),
             _ => String::new(),
         },
         _ => String::new(),
@@ -1127,12 +1142,270 @@ fn source_for(key: &str, source: &str) -> CmdResult<Source> {
 }
 
 fn key_info(app: &AppState) -> platforms::KeyInfo {
+    // Read before locking the keys, so the two locks are never held together.
+    let minecraft = service::mc_target(&app.data.lock().unwrap(), minecraft::KEY);
     let keys = app.keys.lock().unwrap();
     platforms::KeyInfo {
         nexus: keys.get("nexus").cloned(),
         nexus_premium: *app.nexus_premium.lock().unwrap(),
         curseforge: keys.get("curseforge").cloned(),
+        minecraft,
     }
+}
+
+/// A mod link from a creator's list, with what the mod site says about it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatorMod {
+    link: creator::ModLink,
+    /// The mod, when its site could be asked and it was found.
+    result: Option<platforms::SearchResult>,
+    /// Why it couldn't be looked up.
+    problem: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatorDraft {
+    video: Option<creator::Video>,
+    /// A shared loadout's name.
+    name: Option<String>,
+    mods: Vec<CreatorMod>,
+    /// Links to mod sites Modnip doesn't know, or that weren't mod pages.
+    found_links: usize,
+}
+
+/// Does this mod link belong to one of the game's mod sites? Returns that site.
+fn source_for_link(game: &games::Game, l: &creator::ModLink) -> Result<Source, String> {
+    let site = match l.site.as_str() { "nexus" => "Nexus Mods", "curseforge" => "CurseForge", "modrinth" => "Modrinth", _ => "Thunderstore" };
+    let mut same_site = game.sources.iter().copied().filter(|s| s.id() == l.site).peekable();
+    if same_site.peek().is_none() {
+        return Err(format!("Modnip doesn't get {} mods from {site}.", game.name));
+    }
+    same_site
+        .find(|s| match s {
+            Source::Nexus(domain) => domain.eq_ignore_ascii_case(&l.site_game),
+            Source::Thunderstore(community) => l.site_game.is_empty() || community.eq_ignore_ascii_case(&l.site_game),
+            Source::CurseForge { game_id, .. } => *game_id == 1 && l.site_game == "wow",
+            Source::Modrinth => l.site_game.is_empty() || l.site_game == "minecraft",
+        })
+        .ok_or_else(|| format!("This link is for another game ({}).", l.site_game))
+}
+
+/// Look up each link on its mod site, asking each site once.
+async fn resolve_links(app: &AppState, key: &str, links: Vec<creator::ModLink>) -> CmdResult<Vec<CreatorMod>> {
+    let game = game_or_err(key)?;
+    let keys = key_info(app);
+    let mut groups: Vec<(Source, Vec<String>)> = Vec::new();
+    let mut problems: Vec<Option<String>> = Vec::new();
+    for l in &links {
+        match source_for_link(&game, l) {
+            Ok(src) => {
+                match groups.iter_mut().find(|(s, _)| *s == src) {
+                    Some((_, ids)) => ids.push(l.id.clone()),
+                    None => groups.push((src, vec![l.id.clone()])),
+                }
+                problems.push(None);
+            }
+            Err(e) => problems.push(Some(e)),
+        }
+    }
+    let mut found: std::collections::HashMap<(String, String), platforms::SearchResult> = Default::default();
+    let mut site_errors: std::collections::HashMap<String, String> = Default::default();
+    for (src, ids) in groups {
+        match platforms::lookup(src, &ids, &keys).await {
+            Ok(map) => {
+                for (id, r) in map { found.insert((src.id().to_string(), id.to_lowercase()), r); }
+            }
+            Err(e) => { site_errors.insert(src.id().to_string(), e); }
+        }
+    }
+    Ok(links
+        .into_iter()
+        .zip(problems)
+        .map(|(link, problem)| {
+            let result = found.get(&(link.site.clone(), link.id.to_lowercase())).cloned();
+            let problem = problem
+                .or_else(|| site_errors.get(&link.site).cloned())
+                .or_else(|| result.is_none().then(|| "The mod site didn't find this mod. It may have been removed.".to_string()));
+            CreatorMod { link, result, problem }
+        })
+        .collect())
+}
+
+/// Read a YouTube link (or pasted description text) and look up the mods it links to.
+#[tauri::command]
+async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let input = input.trim();
+    if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
+    if let Some(shared) = share::read(input) {
+        return open_shared(&app, &key, shared).await;
+    }
+    let (video, text) = match creator::youtube_id(input).filter(|_| !input.contains(char::is_whitespace)) {
+        Some(id) => {
+            let v = creator::fetch_video(&id).await?;
+            let text = v.description.clone();
+            (Some(v), text)
+        }
+        None => (None, input.to_string()),
+    };
+    let links = creator::parse(&text);
+    let found_links = text.matches("http").count();
+    if links.is_empty() {
+        return Err(if video.is_some() {
+            "That video's description has no links to Nexus Mods, CurseForge or Thunderstore mods.".into()
+        } else {
+            "No links to Nexus Mods, CurseForge or Thunderstore mods were found in that text.".into()
+        });
+    }
+    let mods = resolve_links(&app, &key, links).await?;
+    Ok(CreatorDraft { video, name: None, mods, found_links })
+}
+
+async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
+    if shared.g != key {
+        let name = games::by_key(&shared.g).map(|g| g.name).unwrap_or("another game");
+        return Err(format!("This loadout is for {name}. Open that game in Modnip, then open the loadout again."));
+    }
+    let links = shared.links();
+    let found_links = links.len();
+    let mods = resolve_links(app, key, links).await?;
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links })
+}
+
+/// Which game a shared loadout link or file is for, so the window can switch to it.
+#[tauri::command]
+fn shared_game(input: String) -> Option<String> {
+    let text = if Path::new(input.trim()).is_file() { std::fs::read_to_string(input.trim()).ok()? } else { input };
+    share::read(&text).map(|s| s.g)
+}
+
+/// Open a shared loadout file (.modnip-loadout).
+#[tauri::command]
+async fn open_loadout_file(key: String, path: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Couldn't read that file: {e}"))?;
+    let shared = share::read(&text).ok_or("That file isn't a Modnip loadout.")?;
+    open_shared(&app, &key, shared).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareInfo {
+    link: String,
+    included: usize,
+    /// Mods added by hand (not from a mod site), which can't be shared.
+    left_out: Vec<String>,
+}
+
+fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Shared, Vec<String>)> {
+    let game = game_or_err(key)?;
+    let data = app.data.lock().unwrap();
+    let g = data.game_ref(key).ok_or("This game has no loadouts.")?;
+    let preset = g.presets.iter().find(|p| p.name == name).ok_or("That loadout wasn't found.")?;
+    let mut mods = Vec::new();
+    let mut left_out = Vec::new();
+    for m in &preset.mods {
+        let site_game = g.origins.get(m).and_then(|o| {
+            game.sources.iter().find(|s| s.id() == o.source).map(|s| match s {
+                Source::Nexus(d) => d.to_string(),
+                Source::Thunderstore(c) => c.to_string(),
+                Source::CurseForge { .. } => "wow".to_string(),
+                Source::Modrinth => "minecraft".to_string(),
+            }).map(|sg| (o, sg))
+        });
+        match site_game {
+            Some((o, sg)) => {
+                let id = match o.source.as_str() {
+                    "thunderstore" => o.id.splitn(3, '-').take(2).collect::<Vec<_>>().join("-"),
+                    _ => o.id.split(':').next().unwrap_or(&o.id).to_string(),
+                };
+                mods.push([o.source.clone(), sg, id, m.clone()]);
+            }
+            None => left_out.push(m.clone()),
+        }
+    }
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods }, left_out))
+}
+
+/// A link that opens one of your loadouts in someone else's Modnip.
+#[tauri::command]
+fn share_loadout(key: String, name: String, app: TauriState<AppState>) -> CmdResult<ShareInfo> {
+    let (shared, left_out) = shared_loadout(&app, &key, &name)?;
+    if shared.m.is_empty() {
+        return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
+    }
+    Ok(ShareInfo { link: shared.link(), included: shared.m.len(), left_out })
+}
+
+/// Save one of your loadouts as a file to send to someone.
+#[tauri::command]
+fn save_loadout_file(key: String, name: String, path: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let (shared, _) = shared_loadout(&app, &key, &name)?;
+    std::fs::write(&path, serde_json::to_string_pretty(&shared).map_err(err)?).map_err(|e| format!("Couldn't save the file: {e}"))
+}
+
+/// Watch the Downloads folder for a mod being downloaded by hand, and add it when it's done.
+#[tauri::command]
+fn watch_download(key: String, source: String, id: String, name: String, app_handle: tauri::AppHandle) -> CmdResult<String> {
+    game_or_err(&key)?;
+    let folder = downloads::folder().ok_or("Couldn't find your Downloads folder.")?;
+    if downloads::add(downloads::Watch { key, source, id, name, since: std::time::SystemTime::now() }) {
+        std::thread::spawn(move || downloads::run(|found| downloaded(&app_handle, found)));
+    }
+    Ok(folder.to_string_lossy().to_string())
+}
+
+/// Add a finished download, and tell the window.
+fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
+    use tauri::{Emitter, Manager};
+    let file = |p: &Path| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    match found {
+        downloads::Found::Matched(w, path) => {
+            let app = handle.state::<AppState>();
+            let added = {
+                let mut data = app.data.lock().unwrap();
+                service::add_mod_zip(&data, &w.key, &path, None).map_err(err).and_then(|added| {
+                    service::set_enabled(&mut data, &w.key, &added, true);
+                    data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
+                    finish(&app, &mut data, &w.key, Vec::new()).map(|_| added)
+                })
+            };
+            match added {
+                Ok(name) => {
+                    applog::info("downloads", &format!("Added {name} from {}", file(&path)));
+                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path) }));
+                }
+                Err(e) => {
+                    applog::error("downloads", &e);
+                    let _ = handle.emit("download-failed", serde_json::json!({ "key": w.key, "mod": w.name, "file": file(&path), "error": e }));
+                }
+            }
+        }
+        downloads::Found::NotArchive(w, path) => {
+            let _ = handle.emit("download-failed", serde_json::json!({ "key": w.key, "mod": w.name, "file": file(&path),
+                "error": "It isn't a .zip or .7z file, so Modnip can't add it. Unpack it and use Add folder." }));
+        }
+        downloads::Found::Unmatched(path) => {
+            let _ = handle.emit("download-unmatched", serde_json::json!({ "file": file(&path) }));
+        }
+    }
+}
+
+/// The shared Creator Loadouts for one game.
+#[tauri::command]
+async fn creator_catalogue(key: String, force: Option<bool>) -> CmdResult<creator::Catalogue> {
+    let all = creator::catalogue(force.unwrap_or(false)).await?;
+    let loadouts: Vec<creator::Entry> = all.loadouts.into_iter().filter(|e| e.game == key).collect();
+    // Only the creators with loadouts for this game.
+    let creators = all.creators.into_iter().filter(|c| loadouts.iter().any(|e| e.creator_id == c.id)).collect();
+    Ok(creator::Catalogue { creators, loadouts })
+}
+
+/// Look up the mods of a catalogue loadout.
+#[tauri::command]
+async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
+    let entry = creator::catalogue(false).await?.loadouts.into_iter().find(|e| e.id == id && e.game == key).ok_or("That loadout isn't in the list any more.")?;
+    resolve_links(&app, &key, entry.mods.iter().filter_map(creator::EntryMod::link).collect()).await
 }
 
 #[tauri::command]
@@ -1175,6 +1448,9 @@ async fn install_mod(
     version: String,
     app: TauriState<'_, AppState>,
 ) -> CmdResult<Changed> {
+    if source == "modrinth" {
+        return install_modrinth(&app, &key, &id, &name).await;
+    }
     let src = source_for(&key, &source)?;
     let url = platforms::download_url(src, &id, &key_info(&app)).await?;
     // Thunderstore packages are loose files, so name them after the package.
@@ -1182,8 +1458,233 @@ async fn install_mod(
     let added = download_and_add(&app, &key, &url, source == "thunderstore", preferred.as_deref()).await?;
     let mut data = app.data.lock().unwrap();
     service::set_enabled(&mut data, &key, &added, true);
-    data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version });
+    data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version, ..Default::default() });
     finish(&app, &mut data, &key, Vec::new())
+}
+
+// Minecraft
+
+/// Download a Minecraft mod's newest file for the chosen version and loader into
+/// `<mod>/<version>-<loader>/`, turn it on, and do the same for the mods it needs.
+async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) -> CmdResult<Changed> {
+    let target = service::mc_target(&app.data.lock().unwrap(), key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+    let mut queue: Vec<(String, String, Option<String>)> = vec![(project.to_string(), name.to_string(), None)];
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut notes, mut warnings) = (Vec::new(), Vec::new());
+    let mut first = true;
+    while let Some((id, title, needed_by)) = queue.pop() {
+        if !seen.insert(id.clone()) || seen.len() > 40 {
+            continue;
+        }
+        // A mod it needs that's already here with a file for this version is enough.
+        let existing = {
+            let data = app.data.lock().unwrap();
+            let g = data.game_ref(key);
+            g.and_then(|g| g.origins.iter().find(|(_, o)| o.source == "modrinth" && o.id == id).map(|(n, _)| n.clone()))
+        };
+        if !first {
+            if let Some(n) = &existing {
+                let dir = app.data.lock().unwrap().central_dir(key).join(n);
+                if !minecraft::files_for(&dir, Some(&target)).is_empty() {
+                    service::set_enabled(&mut app.data.lock().unwrap(), key, n, true);
+                    continue;
+                }
+            }
+        }
+        let Some(file) = platforms::modrinth_file(&id, &target).await? else {
+            let msg = format!("{title} has no version for Minecraft {} yet.", target.label());
+            if first { return Err(msg); }
+            warnings.push(match &needed_by { Some(by) => format!("{msg} {by} needs it, so it may not work."), None => msg });
+            continue;
+        };
+        if !file.url.starts_with("https://") || !file.filename.to_lowercase().ends_with(".jar") || file.filename.contains(['/', '\\']) {
+            let msg = format!("{title}'s file on Modrinth isn't a .jar, so it was skipped.");
+            if first { return Err(msg); }
+            warnings.push(msg);
+            continue;
+        }
+        let folder = existing.unwrap_or_else(|| {
+            let clean = clean_name(&title);
+            if clean.is_empty() { id.clone() } else { clean }
+        });
+        let central = app.data.lock().unwrap().central_dir(key);
+        // Downloaded beside where it's kept, so moving it into place is instant.
+        let temp = central.join(format!(".incoming-{}", file.filename));
+        platforms::download(&file.url, &temp).await?;
+        let keep = central.join(&folder).join(target.id());
+        // Replace the file kept for this version (an older one), leaving other versions alone.
+        let _ = std::fs::remove_dir_all(&keep);
+        std::fs::create_dir_all(&keep).map_err(err)?;
+        let moved = std::fs::rename(&temp, keep.join(&file.filename)).or_else(|_| std::fs::copy(&temp, keep.join(&file.filename)).map(|_| ()));
+        let _ = std::fs::remove_file(&temp);
+        moved.map_err(err)?;
+        {
+            let mut data = app.data.lock().unwrap();
+            service::set_enabled(&mut data, key, &folder, true);
+            let origin = data.game(key).origins.entry(folder.clone()).or_default();
+            origin.source = "modrinth".into();
+            origin.id = id.clone();
+            origin.version = file.version.clone();
+            origin.versions.insert(target.id(), file.version.clone());
+        }
+        applog::info("minecraft", &format!("installed {folder} {} for {}", file.version, target.id()));
+        if let Some(by) = &needed_by {
+            notes.push(format!("Also installed {folder}, which {by} needs."));
+        }
+        let names = platforms::modrinth_projects(&file.requires).await.unwrap_or_default();
+        for dep in &file.requires {
+            let dep_title = names.iter().find(|p| platforms::s(&p["id"]) == *dep).map(|p| platforms::s(&p["title"])).unwrap_or_else(|| dep.clone());
+            queue.push((dep.clone(), dep_title, Some(folder.clone())));
+        }
+        first = false;
+    }
+    let mut data = app.data.lock().unwrap();
+    let mut changed = finish(app, &mut data, key, warnings)?;
+    changed.notes = notes;
+    Ok(changed)
+}
+
+/// What the Minecraft page needs: the chosen version and loader, what the launcher has,
+/// and which mods have no file for it yet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftInfo {
+    target: minecraft::Target,
+    label: String,
+    /// Minecraft releases to choose from, newest first.
+    versions: Vec<String>,
+    /// Loader versions installed in the launcher, like "Fabric 1.21.4".
+    installed: Vec<minecraft::Profile>,
+    /// The launcher version that plays the chosen one, if installed.
+    profile: Option<String>,
+    can_install_loader: bool,
+    loader_page: String,
+    /// Mods from Modrinth that are on but have no file for the chosen version yet.
+    missing: Vec<String>,
+}
+
+/// Choose a first version for Minecraft if none is, from what the launcher has.
+fn ensure_mc_target(app: &AppState, dir: Option<&Path>, newest: Option<&str>) -> minecraft::Target {
+    let mut data = app.data.lock().unwrap();
+    if let Some(t) = service::mc_target(&data, minecraft::KEY) {
+        return t;
+    }
+    let t = minecraft::default_target(dir)
+        .or_else(|| newest.and_then(|v| minecraft::Target::new(v, "fabric")))
+        .unwrap_or_else(|| minecraft::Target::new("1.21.4", "fabric").unwrap());
+    data.game(minecraft::KEY).mc_target = t.id();
+    let _ = save(app, &data);
+    t
+}
+
+#[tauri::command]
+async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInfo> {
+    let dir = {
+        let data = app.data.lock().unwrap();
+        current_status(minecraft::KEY, &data)?.install_dir.map(PathBuf::from)
+    };
+    let mut versions = minecraft::releases().await.unwrap_or_default();
+    let installed: Vec<minecraft::Profile> = dir.as_deref().map(minecraft::installed_profiles).unwrap_or_default()
+        .into_iter().filter(|p| p.loader != "vanilla").collect();
+    let target = ensure_mc_target(&app, dir.as_deref(), versions.first().map(String::as_str));
+    // Versions the launcher has (snapshots too) and the chosen one are always offered.
+    for v in installed.iter().map(|p| p.version.clone()).chain([target.version.clone()]) {
+        if !versions.contains(&v) {
+            versions.insert(0, v);
+        }
+    }
+    let missing = {
+        let data = app.data.lock().unwrap();
+        let central = data.central_dir(minecraft::KEY);
+        data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
+            .filter(|n| g.origins.get(*n).is_some_and(|o| o.source == "modrinth"))
+            .filter(|n| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
+            .cloned().collect()).unwrap_or_default()
+    };
+    Ok(MinecraftInfo {
+        label: target.label(),
+        profile: dir.as_deref().and_then(|d| minecraft::profile_for(d, &target)).map(|p| p.id),
+        can_install_loader: minecraft::can_install_loader(&target.loader),
+        loader_page: minecraft::loader_page(&target.loader).into(),
+        target,
+        versions,
+        installed,
+        missing,
+    })
+}
+
+/// Switch Minecraft to another version and loader: its mods' files for it go into the game.
+#[tauri::command]
+fn set_minecraft_target(version: String, loader: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    switch_mc_target(&app, &version, &loader)
+}
+
+fn switch_mc_target(app: &AppState, version: &str, loader: &str) -> CmdResult<Changed> {
+    let target = minecraft::Target::new(version, loader).ok_or("Choose a Minecraft version and a loader.")?;
+    let mut data = app.data.lock().unwrap();
+    data.game(minecraft::KEY).mc_target = target.id();
+    applog::info("minecraft", &format!("now playing {}", target.id()));
+    finish(app, &mut data, minecraft::KEY, Vec::new())
+}
+
+/// Install Fabric or Quilt for the chosen version in the Minecraft Launcher.
+#[tauri::command]
+async fn install_minecraft_loader(app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let (dir, target) = {
+        let data = app.data.lock().unwrap();
+        let dir = current_status(minecraft::KEY, &data)?.install_dir.map(PathBuf::from).ok_or("Minecraft's folder wasn't found.")?;
+        (dir, service::mc_target(&data, minecraft::KEY).ok_or("Choose a Minecraft version first.")?)
+    };
+    let id = minecraft::install_loader(&dir, &target).await?;
+    applog::info("minecraft", &format!("installed {id} in the launcher"));
+    Ok(format!("{} {}", minecraft::loader_name(&target.loader), target.version))
+}
+
+/// Download the chosen version's files for every Modrinth mod that's on but doesn't have one yet.
+#[tauri::command]
+async fn minecraft_get_missing(app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    get_missing_mc(&app).await
+}
+
+async fn get_missing_mc(app: &AppState) -> CmdResult<Changed> {
+    let wanted: Vec<(String, String)> = {
+        let data = app.data.lock().unwrap();
+        let target = service::mc_target(&data, minecraft::KEY).ok_or("Choose a Minecraft version first.")?;
+        let central = data.central_dir(minecraft::KEY);
+        data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
+            .filter_map(|n| g.origins.get(n).filter(|o| o.source == "modrinth").map(|o| (n.clone(), o.id.clone())))
+            .filter(|(n, _)| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
+            .collect()).unwrap_or_default()
+    };
+    let (mut got, mut warnings, mut notes) = (0, Vec::new(), Vec::new());
+    for (name, id) in &wanted {
+        // A mod another one needed may have come in already.
+        let have = {
+            let data = app.data.lock().unwrap();
+            let target = service::mc_target(&data, minecraft::KEY);
+            !minecraft::files_for(&data.central_dir(minecraft::KEY).join(name), target.as_ref()).is_empty()
+        };
+        if have {
+            got += 1;
+            continue;
+        }
+        match install_modrinth(app, minecraft::KEY, id, name).await {
+            Ok(c) => {
+                got += 1;
+                warnings.extend(c.warnings);
+                // Only mods that weren't here before are news.
+                notes.extend(c.notes.into_iter().filter(|n| !wanted.iter().any(|(w, _)| n.contains(&format!("installed {w},")))));
+            }
+            Err(e) => warnings.push(e),
+        }
+    }
+    let mut data = app.data.lock().unwrap();
+    let mut changed = finish(app, &mut data, minecraft::KEY, warnings)?;
+    if got > 0 {
+        notes.insert(0, format!("Downloaded {got} mod{} for this version.", if got == 1 { "" } else { "s" }));
+    }
+    changed.notes = notes;
+    Ok(changed)
 }
 
 /// What the mod sites say about one game's installed mods: details, dependencies, updates.
@@ -1261,7 +1762,7 @@ fn mod_local_info(key: String, name: String, app: TauriState<AppState>) -> CmdRe
 async fn site_details(key: String, source: String, id: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<Option<modinfo::ModSiteInfo>> {
     let game = game_or_err(&key)?;
     let (_, names) = origins_and_names(&app, &key);
-    let one = std::collections::BTreeMap::from([(name, state::Origin { source, id, version: String::new() })]);
+    let one = std::collections::BTreeMap::from([(name, state::Origin { source, id, ..Default::default() })]);
     let (mods, problems) = modinfo::check_game(game, &one, &names, &key_info(&app)).await;
     match mods.into_iter().next() {
         Some(info) => Ok(Some(info)),
@@ -1280,6 +1781,10 @@ async fn update_one(app: &AppState, key: String, name: String) -> CmdResult<Chan
     let game = game_or_err(&key)?;
     let (origins, names) = origins_and_names(&app, &key);
     let origin = origins.get(&name).cloned().ok_or("Modnip doesn't know where this mod came from, so it can't update it.")?;
+    if origin.source == "modrinth" {
+        // Gets the newest file for the chosen Minecraft version, in place of the one kept for it.
+        return install_modrinth(&app, &key, &origin.id, &name).await;
+    }
     let one = std::collections::BTreeMap::from([(name.clone(), origin.clone())]);
     let keys = key_info(&app);
     let (mods, problems) = modinfo::check_game(game, &one, &names, &keys).await;
@@ -1294,7 +1799,7 @@ async fn update_one(app: &AppState, key: String, name: String) -> CmdResult<Chan
     let new_id = if origin.source == "curseforge" { id } else { origin.id.split(':').next().unwrap_or(&origin.id).to_string() };
     applog::info("update", &format!("{key}: updated {name} to {}", info.latest_version));
     let new_id = if origin.source == "thunderstore" { info.update_id.clone().unwrap_or(new_id) } else { new_id };
-    data.game(&key).origins.insert(added, state::Origin { source: origin.source.clone(), id: new_id, version: info.latest_version.clone() });
+    data.game(&key).origins.insert(added, state::Origin { source: origin.source.clone(), id: new_id, version: info.latest_version.clone(), ..Default::default() });
     finish(&app, &mut data, &key, Vec::new())
 }
 
@@ -1331,7 +1836,9 @@ async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUp
             .collect()
     };
     for (game, dir) in games {
-        let running = || dir.as_deref().is_some_and(running::game_running);
+        // Minecraft runs on Java from outside its folder, so any running Java counts.
+        let mc = minecraft::is_minecraft(game.key);
+        let running = || dir.as_deref().is_some_and(running::game_running) || (mc && running::named(&["javaw.exe", "java.exe", "java"]));
         if running() {
             applog::info("auto update", &format!("{}: skipped, the game is running", game.key));
             continue;
@@ -1472,7 +1979,7 @@ async fn handle_nxm(url: String, app: TauriState<'_, AppState>) -> CmdResult<Nxm
     service::set_enabled(&mut data, game.key, &added, true);
     data.game(game.key)
         .origins
-        .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version });
+        .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version, ..Default::default() });
     let changed = finish(&app, &mut data, game.key, Vec::new())?;
     Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings })
 }
@@ -1592,6 +2099,7 @@ pub fn remove_links_and_exit() -> ! {
     let _ = desktop::set_open_at_login(false);
     // Give Nexus download links back to the app that had them before.
     let _ = nxm::give_back();
+    share::unregister_scheme();
     std::process::exit(0)
 }
 
@@ -1620,6 +2128,7 @@ pub fn run() {
     applog::info("app", &format!("Modnip {} started on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
 
     let pending_link = nxm::link_in_args(std::env::args());
+    if let Err(e) = share::register_scheme() { applog::error("app", &format!("Couldn't register modnip:// links: {e}")); }
 
     tauri::Builder::default()
         // Must come first: a second copy (started by an nxm:// link) hands its link to
@@ -1628,7 +2137,8 @@ pub fn run() {
             use tauri::Emitter;
             desktop::show_window(app);
             if let Some(link) = nxm::link_in_args(args) {
-                let _ = app.emit("nxm-link", link);
+                let event = if link.trim_start().to_ascii_lowercase().starts_with(share::SCHEME) { "modnip-link" } else { "nxm-link" };
+                let _ = app.emit(event, link);
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -1751,7 +2261,19 @@ pub fn run() {
             set_api_key,
             delete_api_key,
             search_mods,
+            read_creator_link,
+            shared_game,
+            open_loadout_file,
+            share_loadout,
+            save_loadout_file,
+            watch_download,
+            creator_catalogue,
+            creator_entry_mods,
             install_mod,
+            minecraft_info,
+            set_minecraft_target,
+            install_minecraft_loader,
+            minecraft_get_missing,
             get_collections,
             get_collection_mods,
             handle_nxm,
@@ -1765,7 +2287,94 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::*;
+
+    fn jars(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        v.sort();
+        v
+    }
+
+    /// Installs real Minecraft mods from Modrinth into a practice .minecraft folder.
+    #[tokio::test]
+    #[ignore]
+    async fn minecraft_mods_follow_the_chosen_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mc = tmp.path().join(".minecraft");
+        std::fs::create_dir_all(mc.join("versions/1.21.4")).unwrap();
+        std::fs::write(mc.join("versions/1.21.4/1.21.4.json"), r#"{"id":"1.21.4"}"#).unwrap();
+        std::fs::write(mc.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+        std::fs::create_dir_all(mc.join("mods")).unwrap();
+        std::fs::write(mc.join("mods/players-own.jar"), "mine").unwrap();
+        let mut data = State::default();
+        data.central_root = tmp.path().join("store").to_string_lossy().into();
+        data.game(minecraft::KEY).install_dir = mc.to_string_lossy().into();
+        data.game(minecraft::KEY).mc_target = "1.21.4-fabric".into();
+        let app = AppState {
+            path: tmp.path().join("state.json"),
+            keys_path: tmp.path().join("keys.dat"),
+            data: Mutex::new(data),
+            keys: Mutex::new(Default::default()),
+            nexus_premium: Mutex::new(false),
+            syncing: std::sync::atomic::AtomicBool::new(false),
+            pending_link: Mutex::new(None),
+            pending_update: Mutex::new(None),
+        };
+        let mods = mc.join("mods");
+
+        // Mod Menu needs Fabric API, so both come in and both are in the game.
+        let c = install_modrinth(&app, minecraft::KEY, "modmenu", "Mod Menu").await.unwrap();
+        assert!(c.notes.iter().any(|n| n.contains("Fabric API")), "{:?}", c.notes);
+        let in_game = jars(&mods);
+        assert!(in_game.iter().any(|j| j.starts_with("modmenu")) && in_game.iter().any(|j| j.starts_with("fabric-api")), "{in_game:?}");
+        assert!(in_game.contains(&"players-own.jar".to_string()));
+        let c = switch_mc_target(&app, "1.21.4", "fabric").unwrap();
+        assert!(c.detail.mods.iter().all(|m| m.enabled && !m.unavailable));
+
+        // Save it as a loadout, which remembers 1.21.4.
+        service::save_preset(&mut app.data.lock().unwrap(), minecraft::KEY, "Fabric 1.21.4").unwrap();
+
+        // Another version: the 1.21.4 files leave the game until 1.21.1 files are downloaded.
+        let c = switch_mc_target(&app, "1.21.1", "fabric").unwrap();
+        assert!(c.detail.mods.iter().all(|m| m.unavailable));
+        assert_eq!(jars(&mods), vec!["players-own.jar"]);
+        let c = get_missing_mc(&app).await.unwrap();
+        // Mod Menu, and the Fabric API and Text Placeholder API it needs.
+        assert!(c.notes.iter().any(|n| n.starts_with("Downloaded 3 mods")), "{:?} {:?}", c.notes, c.warnings);
+        assert!(!c.notes.iter().any(|n| n.starts_with("Also installed")), "{:?}", c.notes);
+        assert!(jars(&mods).iter().any(|j| j.starts_with("modmenu")));
+        let store = app.data.lock().unwrap().central_dir(minecraft::KEY);
+        let menu_dir = store.join(c.detail.mods.iter().find(|m| m.name.contains("Mod Menu")).unwrap().name.clone());
+        assert_eq!(minecraft::targets_of(&menu_dir), vec!["1.21.1-fabric", "1.21.4-fabric"]);
+
+        // The loadout brings 1.21.4 back, with no downloads.
+        {
+            let mut data = app.data.lock().unwrap();
+            service::use_preset(&mut data, minecraft::KEY, "Fabric 1.21.4").unwrap();
+            let c = finish(&app, &mut data, minecraft::KEY, Vec::new()).unwrap();
+            assert_eq!(c.detail.mc_target.as_ref().map(|t| t.id()), Some("1.21.4-fabric".to_string()));
+        }
+        let in_game = jars(&mods);
+        assert!(in_game.iter().any(|j| j.starts_with("modmenu")), "{in_game:?}");
+
+        // Removing a mod takes its file out of the game; the player's own jar stays.
+        {
+            let mut data = app.data.lock().unwrap();
+            let name = menu_dir.file_name().unwrap().to_string_lossy().to_string();
+            service::remove_mod(&mut data, minecraft::KEY, &name).unwrap();
+            finish(&app, &mut data, minecraft::KEY, Vec::new()).unwrap();
+        }
+        let in_game = jars(&mods);
+        assert!(!in_game.iter().any(|j| j.starts_with("modmenu")), "{in_game:?}");
+        assert!(in_game.contains(&"players-own.jar".to_string()));
+
+        // Fabric goes into the launcher like its own installer puts it.
+        let target = minecraft::Target::parse("1.21.4-fabric").unwrap();
+        let id = minecraft::install_loader(&mc, &target).await.unwrap();
+        assert_eq!(minecraft::profile_for(&mc, &target).map(|p| p.id), Some(id.clone()));
+        let profiles = std::fs::read_to_string(mc.join("launcher_profiles.json")).unwrap();
+        assert!(profiles.contains(&id) && profiles.contains("Fabric 1.21.4"));
+    }
 
     #[test]
     fn decodes_download_file_names() {

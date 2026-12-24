@@ -10,6 +10,7 @@ pub enum Value {
 
 impl Value {
     /// Like `get`, ignoring case: Steam writes "apps" in some files and "Apps" in others.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn get_ci(&self, key: &str) -> Option<&Value> {
         self.as_map()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
     }

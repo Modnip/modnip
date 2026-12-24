@@ -45,6 +45,7 @@ fn steam_root_candidates() -> Vec<PathBuf> {
 /// The launch options set in Steam for a game, read from Steam's own settings
 /// (userdata/<account>/config/localconfig.vdf, the most recently used account). Only read,
 /// never changed. None when Steam or the file can't be found; Some("") when none are set.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn launch_options(appid: u32) -> Option<String> {
     use std::sync::Mutex;
     use std::time::SystemTime;

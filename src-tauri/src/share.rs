@@ -1,0 +1,206 @@
+//! Sharing loadouts: a loadout's mods as a short code, opened with a link
+//! (modnip://loadout#<code>, or the web page at SHARE_PAGE#<code>) or saved as a file.
+//!
+//! Only each mod's site and id travel, never files, so the person opening it downloads
+//! the mods from their sites, the same way as creator loadouts.
+
+use serde::{Deserialize, Serialize};
+
+use crate::creator::ModLink;
+
+/// The web page a shared link opens: it shows the loadout and offers "Open in Modnip".
+pub const SHARE_PAGE: &str = "https://modnip.github.io/creator-loadouts/share/";
+/// The link scheme Modnip handles.
+pub const SCHEME: &str = "modnip://";
+
+/// What a shared loadout holds. Kept small, since it travels inside a link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shared {
+    /// Format version.
+    pub v: u32,
+    /// Loadout name.
+    pub n: String,
+    /// Modnip's game key.
+    pub g: String,
+    /// Mods: [site, site's game, id, name].
+    pub m: Vec<[String; 4]>,
+}
+
+impl Shared {
+    pub fn links(&self) -> Vec<ModLink> {
+        self.m
+            .iter()
+            .map(|[site, site_game, id, name]| ModLink {
+                url: page_url(site, site_game, id),
+                site: site.clone(),
+                site_game: site_game.clone(),
+                id: id.clone(),
+                label: name.clone(),
+                group: String::new(),
+                note: String::new(),
+            })
+            .collect()
+    }
+
+    pub fn code(&self) -> String {
+        b64_encode(serde_json::to_string(self).unwrap_or_default().as_bytes())
+    }
+
+    pub fn link(&self) -> String {
+        format!("{SHARE_PAGE}#{}", self.code())
+    }
+}
+
+/// A mod's page from its site and id (CurseForge ids are numbers here, which its
+/// /projects/ address accepts).
+pub fn page_url(site: &str, site_game: &str, id: &str) -> String {
+    match site {
+        "nexus" => format!("https://www.nexusmods.com/{site_game}/mods/{id}"),
+        "thunderstore" => match id.split_once('-') {
+            Some((owner, name)) if !site_game.is_empty() => format!("https://thunderstore.io/c/{site_game}/p/{owner}/{name}/"),
+            Some((owner, name)) => format!("https://thunderstore.io/package/{owner}/{name}/"),
+            None => String::new(),
+        },
+        _ if id.chars().all(|c| c.is_ascii_digit()) => format!("https://www.curseforge.com/projects/{id}"),
+        _ => format!("https://www.curseforge.com/{site_game}/addons/{id}"),
+    }
+}
+
+/// Read a shared loadout from a link (web page or modnip://), a bare code, or a file's text.
+pub fn read(input: &str) -> Option<Shared> {
+    let input = input.trim();
+    if input.starts_with('{') {
+        return serde_json::from_str(input).ok();
+    }
+    let is_link = input.starts_with(SCHEME) || input.starts_with(SHARE_PAGE) || input.contains("/share/#");
+    let code = match input.split_once('#') {
+        Some((_, code)) if is_link => code,
+        None if !input.contains(char::is_whitespace) && !input.contains("://") && input.len() > 20 => input,
+        _ => return None,
+    };
+    let bytes = b64_decode(code.trim())?;
+    let s: Shared = serde_json::from_slice(&bytes).ok()?;
+    (s.v == 1).then_some(s)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// URL-safe base64 without padding.
+fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 3);
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..chunk.len() + 1 {
+            out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buf, mut bits) = (0u32, 0);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        buf = buf << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Make modnip:// links open this copy of Modnip. Per user, and only rewritten when it
+/// points somewhere else, so it's cheap to call at every start.
+#[cfg(windows)]
+pub fn register_scheme() -> std::io::Result<()> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let exe = std::env::current_exe()?;
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let current = hkcu.open_subkey(r"Software\Classes\modnip\shell\open\command").and_then(|k| k.get_value::<String, _>(""));
+    if current.is_ok_and(|c| c.eq_ignore_ascii_case(&command)) {
+        return Ok(());
+    }
+    let (key, _) = hkcu.create_subkey(r"Software\Classes\modnip")?;
+    key.set_value("", &"URL:Modnip loadout")?;
+    key.set_value("URL Protocol", &"")?;
+    let (icon, _) = key.create_subkey("DefaultIcon")?;
+    icon.set_value("", &format!("\"{}\",0", exe.display()))?;
+    let (cmd, _) = key.create_subkey(r"shell\open\command")?;
+    cmd.set_value("", &command)
+}
+
+/// Remove the modnip:// entry (when uninstalling), if it's this copy's.
+#[cfg(windows)]
+pub fn unregister_scheme() {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(r"Software\Classes\modnip");
+}
+
+#[cfg(not(windows))]
+pub fn register_scheme() -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn unregister_scheme() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Shared {
+        Shared {
+            v: 1,
+            n: "Cozy farm · 2 mods".into(),
+            g: "stardew".into(),
+            m: vec![
+                ["nexus".into(), "stardewvalley".into(), "2400".into(), "SMAPI".into()],
+                ["thunderstore".into(), "valheim".into(), "denikson-BepInExPack_Valheim".into(), "BepInEx".into()],
+            ],
+        }
+    }
+
+    #[test]
+    fn codes_round_trip_through_every_link_form() {
+        let s = sample();
+        for input in [s.link(), format!("{SCHEME}loadout#{}", s.code()), s.code(), serde_json::to_string(&s).unwrap()] {
+            assert_eq!(read(&input).as_ref(), Some(&s), "{input}");
+        }
+        assert!(!s.code().contains(['+', '/', '=']), "safe in links");
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(b64_encode(b"Man"), "TWFu");
+        assert_eq!(b64_encode(b"Ma"), "TWE");
+        assert_eq!(b64_encode(b"M"), "TQ");
+        assert_eq!(b64_decode("TWE").unwrap(), b"Ma");
+        assert_eq!(b64_decode("TWE=").unwrap(), b"Ma");
+    }
+
+    #[test]
+    fn ignores_text_that_isnt_a_shared_loadout() {
+        assert!(read("https://www.youtube.com/watch?v=1GEmk7Fci2E").is_none());
+        assert!(read("Baganator: https://www.curseforge.com/wow/addons/baganator").is_none());
+        assert!(read(&format!("{SHARE_PAGE}#not-a-code")).is_none());
+    }
+
+    #[test]
+    fn makes_page_links() {
+        assert_eq!(page_url("nexus", "stardewvalley", "2400"), "https://www.nexusmods.com/stardewvalley/mods/2400");
+        assert_eq!(page_url("thunderstore", "valheim", "denikson-BepInExPack_Valheim"), "https://thunderstore.io/c/valheim/p/denikson/BepInExPack_Valheim/");
+        assert_eq!(page_url("curseforge", "wow", "123"), "https://www.curseforge.com/projects/123");
+    }
+}

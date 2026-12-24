@@ -22,6 +22,7 @@ Modnip is in **beta**: it works, but expect rough edges. Please use **Report a p
 | World of Warcraft: Forever | Battle.net | | `_forever_\Interface\AddOns` |
 | Halo: Combat Evolved (2003 PC, beta) | PC disc | HaloCEVR (can be installed for you, from GitHub) | the game folder |
 | Freelancer (beta) | PC disc | Freelancer Mod Manager (FLMM 1.31) activates mods | FLMM's `mods` folder |
+| Minecraft: Java Edition (beta) | Minecraft Launcher | Fabric, NeoForge, Forge or Quilt (Fabric and Quilt can be installed for you) | `.minecraft\mods` |
 
 The sidebar lists the games you have installed. **Add a game** lists every supported game (with a search box), including ones that aren't installed, and lets you add any other game by hand.
 
@@ -37,6 +38,9 @@ Any game's mods folder can be changed in that game's settings.
 - Loadouts (called presets before 0.11): save the mods that are on under a name, and switch between loadouts in one click. The pencil next to a loadout renames it and changes which mods it turns on.
 - Top mods: each game's most popular mods on each site, without searching.
 - Collections: popular Nexus collections and Thunderstore modpacks. See exactly which mods and versions are in one, which you already have, and install the missing ones in one go (Thunderstore always; Nexus with a Premium key). Afterwards the collection can be saved as a loadout.
+- Creator loadouts: the **Creators** tab lists creators with mod lists for the game, from the shared [Creator Loadouts](https://github.com/Modnip/creator-loadouts) list on GitHub, which updates without an app update. Each creator has a page with a short bio, their channel and links, and their loadouts. **Add a loadout…** reads a YouTube link (or a pasted description), finds its Nexus Mods, CurseForge and Thunderstore links with their headings, and shows which mods Modnip can install, which you have, and which need downloading by hand. Name it, install the mods, and it's saved as a loadout. **Suggest for Creator Loadouts** opens a pre-filled issue so it can be added to the shared list. Only mod links are kept, with the creator credited and the video linked; never the description itself.
+- Share a loadout: the **Share** button next to a loadout makes a link (or a .modnip-loadout file) for a friend. The link opens a web page listing the loadout's mods with an **Open in Modnip** button, and the same page can be embedded on a website as a small widget. Opening it in Modnip shows the same review screen as creator loadouts, and they install the mods from their own sites: no mod files are sent. Mods added from a zip or folder are left out, since they have no site to download from.
+- Mods you download by hand: when a mod can only be downloaded on its site (Nexus without Premium, or authors who only allow their own site), Modnip offers to watch your Downloads folder for 30 minutes and adds the mod to the game as soon as the download finishes, remembering which mod it is so update checks work. Ask each time, always, or never, in Settings → General.
 - Remembers where each installed mod came from and its version, and shows the version in the mod list.
 - Click a mod's name for its details: the site's title, author, picture and summary, installed and newest version, when it was added, its files and size, and buttons to open its folder or its page.
 - Dependencies: the details show what a mod needs and whether you have it. Missing mods can be installed in one click (or opened on their site), and a mod that's missing something gets a **needs** tag in the list.
@@ -51,6 +55,7 @@ Any game's mods folder can be changed in that game's settings.
 - **Play in VR** brings Halo's window to the front once it opens, since HaloCEVR's menus only take input while Halo is the active window on the desktop.
 - **Halo, one click at a time:** the checklist downloads and runs Bungie's official 1.0.10 patch (checked against the exact file first), installs HaloCEVR, and can move Halo out of Program Files to a folder like `C:\Games\Halo` (copying it, then repointing Halo's registry entry and shortcuts and removing the old copy, with one Windows prompt). HaloCEVR and Chimera show when a newer version is out, including a HaloCEVR you installed yourself.
 - **Play in VR or on the monitor:** once HaloCEVR is installed, Halo's page has both buttons. Play on monitor renames HaloCEVR's `d3d9.dll` (as its guide suggests) so Halo starts normally, Play in VR puts it back, and the HaloCEVR pill shows "VR off" in between. Installing Chimera keeps Halo's own `Strings.dll` as `strings-old.dll`, as Chimera's guide asks, so it can be uninstalled by renaming it back.
+- **Minecraft: Java Edition** (beta), with mods from Modrinth. A Minecraft mod is made for one Minecraft version and one mod loader, so the top of the page shows the version you play, like **1.21.4 · Fabric**, and **Change** switches it (Minecraft releases from Modrinth's list, with quick picks for what's installed in your launcher). Browse mods, Top mods, installs and update checks follow it. Each mod keeps a file for every version you use (`<mod>\1.21.4-fabric\<file>.jar` in Modnip's folder), so switching versions only swaps which files are in the game, and switching back needs no downloads; a mod with no file for the version you're on is marked **not for 1.21.4** and stays out of the game until you download one. After a switch Modnip offers to download the new version's files for every mod that's on. Installing a mod also installs the mods it needs (Fabric API, for example). A loadout remembers its Minecraft version and loader and switches to them when you pick it. The Minecraft card says whether the loader is installed in the Minecraft Launcher: Fabric and Quilt can be installed by Modnip the way their own installers do (a new launcher installation called, for example, "Fabric 1.21.4", with a one-time backup of the launcher's profiles file); NeoForge and Forge link to their installers. Minecraft only loads .jar files sitting directly in its mods folder, so Modnip puts files there rather than folder links: hard links where Windows allows them (same drive), otherwise copies, and it remembers each one's size and date, so it only ever removes files it put there and still unchanged. Jars you put in the mods folder yourself are left alone. **Play** opens the Minecraft Launcher, where you choose the installation for your version. Modnip finds `.minecraft` automatically (`%APPDATA%\.minecraft`, or `~/.minecraft` and the Flatpak launcher's folder on Linux); another launcher's instance can be chosen in the game's settings.
 - **Freelancer** mods are merged into the game by Freelancer Mod Manager, so Modnip keeps the mods and links the ones you turn on into FLMM's mods folder; you then activate them in FLMM. Browse mods searches Nexus, and the Mod site menu also opens The Starport and ModDB.
 - The folder a game loads mods from can be changed in its settings (and changed back to the one Modnip finds).
 - Games in Program Files (older disc games like Halo and Freelancer, and Freelancer Mod Manager) can't normally be written to. **Allow Modnip to write here** on the game's page asks Windows once (an admin prompt) to let your account change that folder, so Modnip can link mods and install loaders there.
@@ -84,6 +89,7 @@ Modnip is free and open source (GPL-3.0), and every feature is free. If it saves
 | Nexus Mods | Stardew Valley, Hollow Knight, Silksong, Valheim, Railroader, Farming Simulator 22, Flight Simulator 2020 and 2024 | Optional for searching; needed to install | Any account through the Mod Manager Download button; from Browse mods with Premium only (Nexus's rule) |
 | CurseForge | World of Warcraft, WoW Forever (CurseForge's Forever flavor) | Required (free, from console.curseforge.com) | When the author allows it |
 | Thunderstore | Silksong, Valheim | None | Yes |
+| Modrinth | Minecraft: Java Edition (for the Minecraft version and loader you choose) | None | Yes |
 
 World of Warcraft: Forever gets its addons from CurseForge (Forever flavor), or by zip or folder.
 
@@ -168,7 +174,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/steam.rs` | Finds Steam, its libraries and installed games |
 | `src-tauri/src/battlenet.rs` | Finds World of Warcraft through Battle.net and starts it |
 | `src-tauri/src/games.rs` | Game definitions: mod folders, mod sites, loaders |
-| `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed |
+| `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed; for Minecraft, files (hard links or copies) that are only removed while unchanged |
 | `src-tauri/src/loaders.rs` | Installs loaders: BepInEx packs from Thunderstore, HaloCEVR from GitHub, and checks for newer versions |
 | `src-tauri/src/state.rs` | Saved state in `%APPDATA%\app.modnip\state.json` |
 | `src-tauri/src/fileinfo.rs` | Reads a file's version number (for loader versions) |
@@ -177,7 +183,8 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/pixel.rs` | Turns any icon into a 24×24, 15-bit colour pixel sprite |
 | `src-tauri/src/sync.rs` | The backup folder: compare, copy both ways, merge loadouts |
 | `src-tauri/src/netshare.rs` | Signing in to a network share for the backup folder, and keeping that sign-in in Windows Credential Manager |
-| `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore |
+| `src-tauri/src/platforms.rs` | Search and download from Nexus, CurseForge, Thunderstore and Modrinth |
+| `src-tauri/src/minecraft.rs` | Minecraft: finding `.minecraft`, the launcher's installed versions and loaders, installing Fabric or Quilt in the launcher, and keeping mod files by Minecraft version |
 | `src-tauri/src/access.rs` | Program Files folders: checking whether Modnip can write there, and asking Windows for permission |
 | `src-tauri/src/halo.rs` | Halo's VR checklist, and installing and setting up Chimera |
 | `src-tauri/src/import.rs` | Import: reads Vortex's staging folder and mods already in a game's folder |
@@ -221,21 +228,21 @@ Soon:
 - Baldur's Gate 3: Nexus mods, which are .pak files in BG3's Mods folder that also need an entry (with the mod's ID read from inside the .pak) in its modsettings.lsx load order, plus Script Extender detection and updates.
 - Themes from a GitHub repo: new and updated themes are published there, and Settings → Themes lists them to install and picks up their updates, without an app update. Later, make your own theme in the app (pick colours, see a preview) and export it.
 - Freelancer without FLMM, in stages: (1) a clean copy of every game file a mod changes, restored when it's turned off, so file-only mods work without FLMM, plus separate copies of Freelancer for big total conversions (Discovery, Crossfire, HD Edition), each its own sidebar entry; (2) FLMM script.xml .ini edits (append and section append), applied in mod order and undone cleanly, including a mod's options; (3) the in-game text (infocard) DLLs FLMM generates. Tested against real FLMM mods.
-- Creator Collections: a public catalogue repo on GitHub of mod lists from creators (for example from a YouTube video's description), shown in a Creator Collections tab and usable as a loadout. Paste a YouTube, Gist or GitHub link to turn its mod links into a loadout, and submit it to the catalogue for review. Lists only hold links and IDs; mods still download from their original sites.
+- Creator loadouts from GitHub, Gist or web pages, not just YouTube. (Modrinth links in video descriptions are read now.)
+- Minecraft: resource packs and shader packs (Iris) from Modrinth, Modrinth modpacks (.mrpack), CurseForge's Minecraft mods, other launchers' instances found automatically (Prism, the CurseForge app), installing NeoForge and Forge for you, and shared loadouts that carry their Minecraft version.
 - Game definitions in the same catalogue, so new games arrive without an app update.
 - Catalogue lists for sites without an API, starting with Freelancer (The Starport and ModDB): each mod's name, author, description, version and page link. A catalogue tab lists and searches them; **Get** opens the mod's page so it's downloaded the normal way, and the sites and authors keep their visits and credit. Mod files aren't copied to GitHub. Mods whose authors host them on GitHub, or allow it, get direct downloads.
-- Downloads folder pickup: when a file matching a mod you clicked Get on arrives in Downloads, Modnip offers to add it to the right game with its catalogue details, so update checks and sharing work. Useful for any game whose mods are only on sites without an API.
 - Paste a mod's download link to install it.
 - Sign in with Nexus, so the Mod Manager Download button works without pasting an API key (needs Nexus to register Modnip as an app).
 - Install guides for SMAPI and BepInEx on modnip.app, linked from the loader pill.
-- A mock-up of the modnip.app website, hosted locally first.
+- A mock-up of the modnip.app website, hosted locally first. The share page for loadouts moves there from GitHub Pages.
 - Leave chosen games or mods out of the backup folder.
 - Browse the backup folder (a NAS or home server share) from another PC, with Upload and Download buttons and a block list of mods that never get uploaded; automatic two-way sync becomes a setting you can turn off.
 - SteamGridDB artwork (banners, logos, sidebar icons) picked in the app, and adding non-Steam games to Steam.
 - Artwork for games added by hand.
 - New custom 16-bit game icons, hand-made where the generated ones don't read well (Farming Simulator, Flight Simulator).
 - Merge mods when moving a game's own folder back into the global mods folder, asking before replacing a mod that's in both.
-- Share a mod list with a friend: export a loadout with each mod's exact version and source, and on import show what's missing or different and download the matching versions where the site allows it.
+- Shared loadouts with exact versions: on opening one, show what's missing or different and download the matching versions where the site allows it.
 
 Later:
 - EmuVR: browse and add 3D assets and room content (consoles, TVs, posters, furniture) to EmuVR, like mods. EmuVR isn't on Steam, so Modnip asks where it's installed. Needs research into how it loads custom objects and where they're shared; only assets and room content, never games or ROMs.
@@ -243,7 +250,7 @@ Later:
 - Game servers: match a server's mods (for example Valheim or Minecraft) so friends joining get the same mods and versions.
 - Mac, and finishing Linux: the Steam Deck, Nexus's Mod Manager Download button (an nxm:// handler), network share sign-in, the system keyring for API keys, signed builds with automatic updates, and the Windows-only games through Wine or Lutris.
 - On Linux, guide setting up SMAPI for Stardew Valley run through Proton (the Windows SMAPI installer run inside the game's Proton prefix).
-- Minecraft Java and Bedrock with Modrinth, CurseForge modpacks, and other launchers (Epic, GOG, Xbox app, Prism).
+- Minecraft Bedrock, and other launchers (Epic, GOG, Xbox app).
 - List games in your Steam library that support mods, not just installed ones (needs a Steam Web API key).
 - Match existing mod or backup folders to games when their names don't follow Modnip's scheme.
 - Discord: sign in, update posts in a channel, and commands to look up friends' mod lists with open-in-Modnip links.
@@ -254,6 +261,9 @@ Later:
 - .rar archives (.zip and .7z work).
 - Airport or map features for flight sims.
 - A Parsnip dino-style mini game.
+- A creators section on modnip.app: creators sign in, link their videos and build their loadouts there, so they don't need GitHub. Needs accounts and a small backend.
+- A loadout builder on the website (the "companion app" idea): search mods, arrange them into groups and submit, with nothing to install. Until then, Add a loadout in the Creators tab does most of it from a video link.
+- Mod makers publishing straight to Modnip: they release their mod on their own GitHub repo with a small modnip.json describing it, and a registry repo (like Creator Loadouts) lists them, so nothing is hosted by Modnip. Needs a review step for each new mod, since anyone could submit malware.
 
 ## History
 
@@ -266,7 +276,7 @@ Later:
   Later nightly: Orbit theme (light and dark) in Settings → Games: an indigo night sky with blurple light, broad capital headings and rounder corners (removed in 0.12).
   Later nightly: Kettle theme (light and dark) in Settings → Games: dark slate and bright blue with square corners, tighter rows and a green Play button; the game's artwork runs to the edges and tints the page behind the mod list.
   Then: Halo's 1.0.10 patch installed in one click, moving Halo out of Program Files, one-click HaloCEVR, HaloCEVR and Chimera update checks, a Play button with In VR or On the monitor and a headset check; Open Freelancer Mod Manager; editing loadouts; presets renamed to loadouts; the sidebar lists installed games, with every game in Add a game; Settings → Themes with Buddy, Nudge and Lounge, and a theme choice on the welcome screen; artwork the same height in every theme; the window reopens where it was; backup folders on a network share that Modnip signs in to itself (the cloud-folder shortcuts are gone); World of Warcraft: Forever.
-- 0.12.0 (in progress, `dev` branch): automatic mod updates per game, a Stable/Nightly channel switch, Open at login and Close to the tray, Delete backup after imports and an offer to uninstall Vortex or the CurseForge app, Linux alpha, the new app icon (drawn at every Windows size, so it's sharp at 4K), clickable mod cards with a details view, Orbit theme removed, clearer CurseForge key errors, and a troubleshooting log with error codes, diagnostics in Report a problem and a GitHub report form.
+- 0.12.0 (in progress, `dev` branch): Minecraft: Java Edition with Modrinth (beta), keeping mods by Minecraft version and loader, installing Fabric or Quilt in the launcher, and loadouts that remember their version; automatic mod updates per game, a Stable/Nightly channel switch, Open at login and Close to the tray, Delete backup after imports and an offer to uninstall Vortex or the CurseForge app, Linux alpha, the new app icon (drawn at every Windows size, so it's sharp at 4K), clickable mod cards with a details view, Orbit theme removed, clearer CurseForge key errors, and a troubleshooting log with error codes, diagnostics in Report a problem and a GitHub report form.
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".

@@ -42,8 +42,9 @@ function draw(size) {
   const N = 16; // samples per side for the circle's edge
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      let hit = 0;
-      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const far = Math.hypot(x + 0.5 - mid, y + 0.5 - mid);
+      let hit = far < mid - 1 ? N * N : 0;
+      if (Math.abs(far - mid) <= 1) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
         if (Math.hypot(x + (i + 0.5) / N - mid, y + (j + 0.5) / N - mid) <= mid) hit++;
       }
       const white = inside(head, x, y) && !inside(face, x, y);
@@ -99,3 +100,4 @@ const files = { "32x32": 32, "64x64": 64, "128x128": 128, "128x128@2x": 256, ico
 for (const s of [30, 44, 71, 89, 107, 142, 150, 284, 310]) files[`Square${s}x${s}Logo`] = s;
 for (const [name, size] of Object.entries(files)) writeFileSync(`${icons}${name}.png`, png(size));
 writeFileSync(`${root}/public/brand/icon.png`, png(128));
+writeFileSync(`${root}/docs/brand/app-icon-1024.png`, png(1024));

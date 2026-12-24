@@ -61,9 +61,13 @@ pub fn game_for(domain: &str) -> Option<&'static Game> {
     games::all().into_iter().find(|g| g.sources.iter().any(|s| matches!(s, Source::Nexus(d) if *d == domain)))
 }
 
-/// The first `nxm://` link among a program's arguments.
+/// The first `nxm://` (Nexus download) or `modnip://` (shared loadout) link among a
+/// program's arguments.
 pub fn link_in_args<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
-    args.into_iter().find(|a| a.trim_start().to_ascii_lowercase().starts_with("nxm://"))
+    args.into_iter().find(|a| {
+        let a = a.trim_start().to_ascii_lowercase();
+        a.starts_with("nxm://") || a.starts_with(crate::share::SCHEME)
+    })
 }
 
 /// Who opens `nxm://` links now.

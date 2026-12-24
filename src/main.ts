@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { downloadDir } from "@tauri-apps/api/path";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -27,24 +27,32 @@ type Game = {
   canPlay: boolean;
   custom: boolean;
   flmmFound: boolean;
+  launchHint: { option: string; set: boolean; proton: boolean } | null;
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
 type Origin = { source: string; id: string; version: string };
-type Mod = { name: string; enabled: boolean; origin: Origin | null };
+type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[] }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
   modsDirIsDefault: boolean;
   autoUpdate: boolean;
+  mcTarget: McTarget | null;
 };
-type Changed = { detail: Detail; warnings: string[] };
+type Changed = { detail: Detail; warnings: string[]; notes?: string[] };
+type McTarget = { version: string; loader: string };
+type McProfile = { id: string; version: string; loader: string; loaderVersion: string };
+type MinecraftInfo = {
+  target: McTarget; label: string; versions: string[]; installed: McProfile[]; profile: string | null;
+  canInstallLoader: boolean; loaderPage: string; missing: string[];
+};
 type Dependency = { name: string; source: string; installId: string | null; version: string; pageUrl: string; required: boolean; loader: boolean; installed: boolean };
 type ModSiteInfo = {
   modName: string; source: string; title: string; author: string; summary: string; pageUrl: string; image: string | null;
@@ -68,14 +76,17 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-retail": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-retail-hero.jpg" },
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
-const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore" };
+const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
+const MINECRAFT = "minecraft-java";
+const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
+const mcLoaderName = (id: string) => MC_LOADERS.find(([l]) => l === id)?.[1] ?? id;
 
 let games: Game[] = [];
 let appVersion = "";
 getVersion().then((v) => { appVersion = v; }).catch(() => {});
 let detail: Detail | null = null;
 let currentKey: string | null = localStorage.getItem("lastGame");
-let tab: "installed" | "top" | "collections" | "browse" = "installed";
+let tab: "installed" | "top" | "collections" | "browse" | "creators" = "installed";
 let top = { key: "", source: "", results: [] as Result[], loading: false, error: "" };
 let cols = { key: "", source: "", list: null as CollectionList | null, loading: false, error: "" };
 let selected = new Set<string>();
@@ -130,6 +141,7 @@ const ICONS = {
   plus: "M10 4v12M4 10h12",
   globe: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z",
   chevron: "M6 8l4 4 4-4",
+  back: "M12 5l-5 5 5 5",
   flag: "M5 17V3.5M5 4h9l-2 3.2L14 10.5H5",
   folder: "M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.5l2 2H16a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z",
   zip: "M6 2.5h5.5L15 6v11.5H6zM11 2.5V6h4M9 7h1M9 9h1M9 11h1",
@@ -137,6 +149,7 @@ const ICONS = {
   gear: "M8.58 4.27L8.93 2.48L11.07 2.48L11.42 4.27L13.04 4.95L14.56 3.92L16.08 5.44L15.05 6.96L15.73 8.58L17.52 8.93L17.52 11.07L15.73 11.42L15.05 13.04L16.08 14.56L14.56 16.08L13.04 15.05L11.42 15.73L11.07 17.52L8.93 17.52L8.58 15.73L6.96 15.05L5.44 16.08L3.92 14.56L4.95 13.04L4.27 11.42L2.48 11.07L2.48 8.93L4.27 8.58L4.95 6.96L3.92 5.44L5.44 3.92L6.96 4.95L8.58 4.27|M10 7.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5",
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
+  share: "M10 3v9M6.5 6.5L10 3l3.5 3.5M5 10v6h10v-6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
   key: "M7.5 12.5a4 4 0 1 1 2.8-1.2L17 18M14 15l1.5-1.5M12 13l1.5-1.5",
@@ -425,6 +438,19 @@ function loaderPill(game: Game): HTMLElement | null {
   );
 }
 
+// On Linux, BepInEx only loads when Steam starts the game with the right launch option.
+function launchHintNote(game: Game): HTMLElement | null {
+  const h = game.launchHint;
+  if (!h || h.set) return null;
+  const copy = el("button", { class: "button", type: "button", onClick: async () => {
+    await navigator.clipboard.writeText(h.option); toast("Launch option copied");
+  } }, "Copy");
+  return el("div", { class: "launch-hint" },
+    el("p", {}, `BepInEx won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
+    el("div", { class: "launch-hint-row" }, el("code", {}, h.option), copy),
+    el("p", { class: "muted" }, h.proton ? "This is for the Windows version running through Proton." : "This is for the native Linux version."));
+}
+
 // Newer versions of each game's loader, checked when the game is opened (at most every 6 hours).
 const loaderUpdates: Record<string, { at: number; latest: string | null }> = {};
 async function refreshLoaderUpdate(key: string, force = false) {
@@ -528,6 +554,141 @@ function moveGameDialog(game: Game) {
 }
 
 /** "Get Halo ready for VR": each thing HaloCEVR needs, with a way to fix it. */
+// Minecraft: Java Edition. Mods are made for one Minecraft version and one loader, so the page
+// works on one of each at a time (the "target"); each mod keeps a file for every target used.
+let mcInfo: MinecraftInfo | null = null;
+let mcLoading: Promise<void> | null = null;
+
+function loadMinecraft(force = false): Promise<void> {
+  if (mcLoading && !force) return mcLoading;
+  mcLoading = (async () => {
+    const info = await invoke<MinecraftInfo>("minecraft_info").catch(async (e) => { await logError("minecraft", e); return null; });
+    if (info) {
+      mcInfo = info;
+      // The first time, Modnip chooses a version; take the detail that has it.
+      if (currentKey === MINECRAFT && !detail?.mcTarget) detail = (await invoke<Detail>("get_detail", { key: MINECRAFT }).catch(() => null)) ?? detail;
+    }
+    mcLoading = null;
+    if (currentKey === MINECRAFT && !document.querySelector(".overlay")) renderMain();
+  })();
+  return mcLoading;
+}
+
+function minecraftPill(game: Game): HTMLElement | null {
+  if (!game.found) return null;
+  const t = detail?.mcTarget ?? mcInfo?.target;
+  if (!t) return el("div", { class: "pill pill-off" }, el("span", { class: "dot" }), "Minecraft version…");
+  const ready = !!mcInfo?.profile;
+  return el("div", { class: `pill ${ready ? "pill-ok" : "pill-warn"} pill-update`, title: ready ? `${mcLoaderName(t.loader)} for ${t.version} is installed in the Minecraft Launcher` : `${mcLoaderName(t.loader)} for ${t.version} isn't installed in the Minecraft Launcher yet` },
+    el("span", { class: "dot" }), `${t.version} · ${mcLoaderName(t.loader)}`,
+    el("button", { class: "pill-link", type: "button", onClick: () => minecraftVersionDialog(game) }, "Change"));
+}
+
+function minecraftCard(): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const info = mcInfo;
+  const t = detail?.mcTarget ?? info?.target;
+  if (!info || !t) {
+    card.append(el("summary", { class: "setup-summary" }, el("span", { class: "dep-dot" }), el("strong", {}, "Minecraft"), el("span", { class: "muted" }, "Checking…")));
+    return card;
+  }
+  const loader = mcLoaderName(t.loader);
+  const name = `${loader} ${t.version}`;
+  const step = (ok: boolean, title: string, text: Node | string, action: HTMLElement | null = null) =>
+    el("li", { class: `setup-step${ok ? " done" : ""}` },
+      el("span", { class: `dep-dot${ok ? " ok" : ""}` }),
+      el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, title), el("div", { class: "muted" }, text)),
+      action ?? "");
+  const loaderAction = info.profile ? null : info.canInstallLoader
+    ? button(`Install ${loader}`, ICONS.download, () => installMinecraftLoader(t), "button small primary")
+    : button(`Get ${loader}`, ICONS.globe, () => call("open_page", { url: info.loaderPage }), "button small primary");
+  const missing = info.missing.length;
+  const fetch = missing ? button(`Download ${missing === 1 ? "it" : "them"}`, ICONS.download, () => minecraftGetMissing(), "button small primary") : null;
+  const ready = !!info.profile && !missing;
+  if (!ready) card.setAttribute("open", "");
+  card.append(
+    el("summary", { class: "setup-summary" },
+      el("span", { class: `dep-dot${ready ? " ok" : ""}` }),
+      el("strong", {}, `Playing Minecraft ${t.version} with ${loader}`),
+      el("span", { class: "muted" }, ready ? "Ready" : "Needs a step"),
+    ),
+    el("ul", { class: "setup-steps" },
+      step(!!info.profile, `${loader} in the Minecraft Launcher`, info.profile
+        ? `Installed, as ${info.profile}.`
+        : info.canInstallLoader
+          ? `Not installed for ${t.version} yet. Modnip can add it, the way ${loader}'s own installer does.`
+          : `Not installed for ${t.version} yet. ${loader} has its own installer: download it, run it, choose Install client, then come back.`,
+        loaderAction),
+      step(!missing, "Mods for this version", missing
+        ? `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${t.version} · ${loader} yet: ${info.missing.join(", ")}.`
+        : "Every mod that's on has a file for this version.",
+        fetch),
+      step(false, "To play", el("span", {}, "Press Play to open the Minecraft Launcher, choose the ", el("strong", {}, name), " installation, and play.")),
+    ),
+    el("p", { class: "muted setup-foot" }, "Mods are made for one Minecraft version and one loader. Modnip keeps each mod's file for every version you use, so switching back needs no downloads, and each loadout remembers its version."),
+  );
+  return card;
+}
+
+function minecraftVersionDialog(game: Game) {
+  const info = mcInfo;
+  const now = detail?.mcTarget ?? info?.target ?? { version: info?.versions[0] ?? "", loader: "fabric" };
+  const versions = info?.versions.length ? info.versions : [now.version];
+  const version = el("select", { class: "select", "aria-label": "Minecraft version" },
+    ...versions.map((v) => el("option", { value: v, selected: v === now.version }, v)));
+  const loader = el("select", { class: "select", "aria-label": "Mod loader" },
+    ...MC_LOADERS.map(([id, label]) => el("option", { value: id, selected: id === now.loader }, label)));
+  const quick = (info?.installed ?? []).filter((p, i, all) => all.findIndex((q) => q.loader === p.loader && q.version === p.version) === i).slice(0, 6);
+  let close = () => {};
+  close = modal("Minecraft version", [
+    el("p", {}, "Mods are made for one Minecraft version and one mod loader. Choose the ones you'll play: Browse mods, Top mods and installs follow them."),
+    quick.length ? el("div", { class: "form-field" }, el("span", { class: "field-label" }, "In your Minecraft Launcher"),
+      el("div", { class: "row-buttons" }, ...quick.map((p) => button(`${mcLoaderName(p.loader)} ${p.version}`, null, () => {
+        version.value = p.version; loader.value = p.loader;
+      }, "button small")))) : null,
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Minecraft version"), version),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Mod loader"), loader),
+    el("p", { class: "muted small" }, "Your mods keep the files they have for other versions, so switching back is instant."),
+  ], [
+    button("Cancel", null, () => close(), "button subtle"),
+    button("Switch", null, async () => {
+      close();
+      if (version.value === now.version && loader.value === now.loader) return;
+      const r = await call<Changed>("set_minecraft_target", { version: version.value, loader: loader.value });
+      if (r) { applyChange(r); toast(`Now playing ${version.value} · ${mcLoaderName(loader.value)}`); minecraftSwitched(game); }
+    }, "button primary"),
+  ]);
+}
+
+/** After the version changes: results are for the old one, and some mods may need files for the new one. */
+async function minecraftSwitched(game: Game) {
+  top.key = ""; search.key = "";
+  delete modChecks[game.key];
+  await loadMinecraft(true);
+  const missing = mcInfo?.missing.length ?? 0;
+  if (missing && await confirmDialog("Download mods for this version?",
+    `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${mcInfo!.label} yet. Modnip can download ${missing === 1 ? "its" : "their"} versions for it from Modrinth; mods without one yet stay off in the game.`, "Download")) {
+    await minecraftGetMissing();
+  }
+}
+
+async function minecraftGetMissing() {
+  toast("Downloading mods for this version…");
+  const r = await call<Changed>("minecraft_get_missing");
+  if (r) applyChange(r);
+  await loadMinecraft(true);
+}
+
+async function installMinecraftLoader(t: McTarget) {
+  const loader = mcLoaderName(t.loader);
+  const ok = await confirmDialog(`Install ${loader} for ${t.version}?`,
+    `Modnip adds ${loader} to the Minecraft Launcher the way ${loader}'s own installer does: a new installation called “${loader} ${t.version}”. The launcher downloads Minecraft ${t.version} itself the first time you play it. Close the Minecraft Launcher first.`,
+    "Install");
+  if (!ok) return;
+  const r = await call<string>("install_minecraft_loader");
+  if (r) { toast(`${r} added to the Minecraft Launcher`); await loadMinecraft(true); }
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
@@ -963,8 +1124,10 @@ function renderMain() {
       : "Not installed on this PC.";
   hero.append(
     el("div", { class: "hero-text" }, title(game), game.beta ? el("div", { class: "hero-tags" }, betaTag()) : null, el("p", { class: "hero-sub", title: subtitle }, subtitle)),
-    loaderPill(game) ?? "",
+    (game.key === MINECRAFT ? minecraftPill(game) : loaderPill(game)) ?? "",
   );
+  const hint = launchHintNote(game);
+  // placed below the hero further down
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
@@ -992,6 +1155,7 @@ function renderMain() {
     game.sources.length ? tabButton("browse", "Browse mods") : null,
     game.sources.length ? tabButton("top", "Top mods") : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
+    game.sources.length ? tabButton("creators", "Creators") : null,
     el("div", { class: "tabs-spacer" }),
     storeTag(game),
   );
@@ -1000,8 +1164,9 @@ function renderMain() {
   if (tab === "top" && game.sources.length) body = renderTop(game);
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
+  else if (tab === "creators" && game.sources.length) body = renderCreators(game);
   else body = renderInstalled(game, detail);
-  main.replaceChildren(hero, toolbar, tabs, ...body);
+  main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
 
 /** Play with a menu beside it (like Steam's) for games that can start in VR or on the monitor.
@@ -1086,6 +1251,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === MINECRAFT && game.found) parts.push(minecraftCard());
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
     el("div", { class: "row-buttons" }, game.flmmFound
@@ -1140,7 +1306,8 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           box,
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
-            missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null),
+            missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
+            mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
           upd,
           ver,
           iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
@@ -1281,13 +1448,19 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
     el("option", { value: "" }, d.presets.length ? "No loadout" : "No loadouts yet"),
-    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name} (${p.count})`)),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
     if (!select.value) return;
     const r = await call<Changed>("use_preset", { key: game.key, name: select.value });
-    if (r) { applyChange(r); toast(`Switched to ${select.value}`); }
+    if (r) {
+      const before = detail?.mcTarget;
+      applyChange(r);
+      toast(`Switched to ${select.value}`);
+      // A Minecraft loadout brings its version with it.
+      if (game.key === MINECRAFT && JSON.stringify(before) !== JSON.stringify(r.detail.mcTarget)) minecraftSwitched(game);
+    }
   });
   const active = d.activePreset;
   const actions: HTMLElement[] = [];
@@ -1305,6 +1478,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
+    actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
       if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
@@ -1339,6 +1513,7 @@ function toggle(game: Game, mod: Mod): HTMLElement {
 function applyChange(r: Changed) {
   detail = r.detail;
   r.warnings.forEach((w) => toast(w, "warn"));
+  r.notes?.forEach((n) => toast(n));
   renderMain();
   if (currentKey) refreshModCheck(currentKey, true);
 }
@@ -1502,7 +1677,7 @@ function settingsLink(error: string) {
 function renderTop(game: Game): HTMLElement[] {
   if (top.key !== game.key) { top = { key: game.key, source: game.sources[0], results: [], loading: false, error: "" }; loadTop(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}.`),
+    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
     sourceSwitch(game.sources, top.source, (s) => { top.source = s; top.results = []; loadTop(game); }),
   );
   let content: HTMLElement;
@@ -1567,6 +1742,353 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
       button("View", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button small subtle"),
     ),
   );
+}
+
+// Creator loadouts: mod lists from creators' videos, made by pasting a video link (Modnip reads
+// the mod links in its description) or picked from the shared list on GitHub.
+
+type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
+type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
+type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number };
+type CreatorEntry = {
+  id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
+  thumbnail: string; summary: string; added: string; mods: { url: string; name: string; group: string; note: string }[];
+};
+type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
+type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
+type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean };
+
+const CREATOR_REPO = "https://github.com/Modnip/creator-loadouts";
+let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
+
+/** Creators with loadouts for this game. Loadouts whose creator has no entry in the list get one made from their name. */
+function creatorsOf(c: Catalogue): Creator[] {
+  const list = [...c.creators];
+  for (const e of c.loadouts) {
+    const id = e.creatorId || `name:${e.creator}`;
+    if (!list.some((x) => x.id === id)) list.push({ id, name: e.creator, url: e.creatorUrl, bio: "", avatar: "", links: [] });
+  }
+  return list.sort((a, b) => a.name.localeCompare(b.name));
+}
+const loadoutsBy = (c: Catalogue, cr: Creator) => c.loadouts.filter((e) => (e.creatorId || `name:${e.creator}`) === cr.id);
+
+function avatar(cr: Creator, cls: string): HTMLElement {
+  const initial = () => el("div", { class: `${cls} creator-initial`, "aria-hidden": "true" }, cr.name.slice(0, 1).toUpperCase());
+  if (!cr.avatar) return initial();
+  const img = el("img", { class: cls, src: cr.avatar, alt: "", loading: "lazy" });
+  img.addEventListener("error", () => img.replaceWith(initial()));
+  return img;
+}
+
+function renderCreators(game: Game): HTMLElement[] {
+  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
+  const bar = el("div", { class: "search-bar" },
+    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}. Add a loadout from a video link, or open one someone shared with you.`),
+    button("Add a loadout…", ICONS.plus, () => addLoadoutDialog(game), "button primary"),
+  );
+  let content: HTMLElement;
+  const cat = creators.list;
+  const open = cat && creatorsOf(cat).find((c) => c.id === creators.open);
+  if (creators.loading || (!cat && !creators.error)) content = message("Loading…");
+  else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
+  else if (open) content = creatorPage(game, cat!, open);
+  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} in the shared list yet. Add one from a video, then suggest it for the list.`);
+  else content = el("ul", { class: "results" }, ...creatorsOf(cat!).map((cr) => creatorCard(game, cat!, cr)));
+  return [bar, content];
+}
+
+async function loadCreators(game: Game, force = false) {
+  creators.loading = true; creators.error = "";
+  if (currentKey === game.key && tab === "creators") renderMain();
+  try { creators.list = await invoke<Catalogue>("creator_catalogue", { key: game.key, force }); }
+  catch (e) { creators.error = await logError("creators", e); creators.list = null; }
+  creators.loading = false;
+  if (currentKey === game.key && tab === "creators") renderMain();
+}
+
+function creatorCard(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
+  const count = loadoutsBy(cat, cr).length;
+  const open = () => { creators.open = cr.id; renderMain(); };
+  return el("li", {
+    class: "result clickable", tabindex: "0", role: "button", title: `See ${cr.name}'s loadouts`,
+    onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
+    onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
+  },
+    avatar(cr, "result-img creator-avatar"),
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, cr.name),
+      el("div", { class: "result-meta" }, `${plural(count, "loadout")} for ${game.name}`),
+      cr.bio ? el("p", { class: "result-summary" }, cr.bio) : null,
+    ),
+    el("div", { class: "result-actions" }, button("See loadouts", null, open, "button small primary")),
+  );
+}
+
+/** A creator's page: who they are, their links, and their loadouts for this game. */
+function creatorPage(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
+  const links = [...(cr.url ? [{ label: "Channel", url: cr.url }] : []), ...cr.links];
+  return el("div", { class: "creator-page" },
+    button("All creators", ICONS.back, () => { creators.open = null; renderMain(); }, "button small subtle creator-back"),
+    el("div", { class: "card creator-profile" },
+      avatar(cr, "creator-profile-avatar"),
+      el("div", { class: "creator-profile-text" },
+        el("h3", {}, cr.name),
+        cr.bio ? el("p", {}, cr.bio) : null,
+        links.length ? el("div", { class: "creator-links" }, ...links.map((l) => button(l.label, ICONS.arrow, () => call("open_page", { url: l.url }), "button small subtle"))) : null,
+      ),
+    ),
+    el("h3", { class: "section-title" }, "Loadouts"),
+    el("ul", { class: "results" }, ...loadoutsBy(cat, cr).map((e) => loadoutCard(game, e))),
+  );
+}
+
+function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
+  const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
+  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true };
+  return el("li", { class: "result" },
+    img,
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, e.name),
+      el("div", { class: "result-meta" }, [`by ${e.creator}`, plural(e.mods.length, "mod")].join(" · ")),
+      e.summary ? el("p", { class: "result-summary" }, e.summary) : null,
+    ),
+    el("div", { class: "result-actions" },
+      button("See mods", null, () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id })), "button small primary"),
+      e.videoUrl ? button("Watch", ICONS.arrow, () => call("open_page", { url: e.videoUrl }), "button small subtle") : null,
+    ),
+  );
+}
+
+/** Open the review screen for a draft read from a video, a shared link or a file. */
+function openDraft(game: Game, d: CreatorDraft) {
+  const v = d.video;
+  creatorDialog(game, {
+    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
+    videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false,
+  }, Promise.resolve(d.mods));
+}
+
+/** Paste a video link, its description, or a shared loadout link; or open a loadout file. */
+function addLoadoutDialog(game: Game) {
+  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link, description or loadout link",
+    placeholder: "https://www.youtube.com/watch?v=…\n\nor the video's description, or a shared Modnip loadout link" }) as HTMLTextAreaElement;
+  const status = el("p", { class: "muted small" }, "");
+  const busy = (on: boolean, text = "") => {
+    (read as HTMLButtonElement).disabled = on; (file as HTMLButtonElement).disabled = on;
+    status.className = "muted small"; status.textContent = text;
+  };
+  const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("creators", e); };
+  const read = button("Read mods", null, async () => {
+    busy(true, "Reading the mod links…");
+    try { const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value }); close(); openDraft(game, d); }
+    catch (e) { await fail(e); }
+  }, "button primary");
+  const file = button("Open file…", ICONS.folder, async () => {
+    const path = await open({ multiple: false, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout", "json"] }] });
+    if (typeof path !== "string") return;
+    busy(true, "Reading the loadout…");
+    try { const d = await invoke<CreatorDraft>("open_loadout_file", { key: game.key, path }); close(); openDraft(game, d); }
+    catch (e) { await fail(e); }
+  }, "button subtle");
+  const close = modal("Add a loadout", [
+    el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
+    el("p", { class: "muted small" }, "A loadout link someone shared with you works here too, or open a .modnip-loadout file."),
+    input, status,
+  ], [file, button("Cancel", null, () => close()), read]);
+  input.focus();
+}
+
+function watchDownloadsSetting(): HTMLElement {
+  const pick = el("select", { class: "select", "aria-label": "Watch Downloads" },
+    ...([["ask", "Ask each time"], ["always", "Always watch"], ["never", "Never watch"]] as const).map(([v, label]) =>
+      el("option", { value: v, selected: (localStorage.getItem("watchDownloads") ?? "ask") === v }, label)));
+  pick.addEventListener("change", () => localStorage.setItem("watchDownloads", (pick as HTMLSelectElement).value));
+  return el("div", { class: "nxm-row" },
+    el("label", { class: "nxm-label watch-label" }, el("span", {}, "Watch Downloads for mods you download from a site"), pick),
+    el("p", { class: "muted small nxm-note" }, "When a mod can only be downloaded on its site, Modnip can watch your Downloads folder for 30 minutes and add it when the download finishes."));
+}
+
+/** Share one of your loadouts: a link anyone with Modnip can open, or a file. */
+async function shareLoadoutDialog(game: Game, name: string) {
+  const info = await call<{ link: string; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name });
+  if (!info) return;
+  const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
+  field.addEventListener("focus", () => field.select());
+  const close = modal(`Share “${name}”`, [
+    el("p", {}, `Send this link to a friend. It opens a page showing the loadout's ${plural(info.included, "mod")}, with a button to open it in Modnip, where they can install the mods from their sites. No mod files are sent.`),
+    field,
+    info.leftOut.length ? el("p", { class: "note small" }, `Left out because they were added from a zip or folder, not a mod site: ${info.leftOut.join(", ")}.`) : null,
+  ], [
+    button("Save as file…", ICONS.download, async () => {
+      const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
+      if (!path) return;
+      if (await call("save_loadout_file", { key: game.key, name, path }) !== undefined) toast("Loadout file saved");
+    }, "button subtle"),
+    button("Done", null, () => close()),
+    button("Copy link", null, async () => { await navigator.clipboard.writeText(info.link); toast("Link copied"); }, "button primary"),
+  ]);
+}
+
+/** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
+async function openSharedLink(link: string) {
+  const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
+  if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
+  const game = games.find((g) => g.key === key);
+  if (!game) { toast("That loadout is for a game this version of Modnip doesn't know.", "warn"); return; }
+  await selectGame(key);
+  tab = "creators"; renderMain();
+  try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key, input: link })); }
+  catch (e) { toast(await logError("creators", e), "warn"); }
+}
+
+/** Before opening a mod's page to download it by hand, offer to watch Downloads for it. */
+async function openForDownload(game: Game, source: string, id: string, name: string, pageUrl: string) {
+  const pref = localStorage.getItem("watchDownloads");
+  let watch = pref === "always";
+  if (!pref || pref === "ask") {
+    const c = await choiceDialog("Add it when it's downloaded?",
+      `Modnip can watch your Downloads folder and add ${name} to ${game.name} as soon as you've downloaded it from the site. It watches for 30 minutes. You can change this in Settings → General.`,
+      [["never", "Never"], ["no", "Not now"], ["always", "Always"], ["yes", "Watch Downloads"]]);
+    if (c === null) return;
+    if (c === "never" || c === "always") localStorage.setItem("watchDownloads", c);
+    watch = c === "yes" || c === "always";
+  }
+  if (watch && await call("watch_download", { key: game.key, source, id, name }) !== undefined) toast(`Watching Downloads for ${name}`);
+  call("open_page", { url: pageUrl });
+}
+
+function creatorSlug(text: string) {
+  return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "loadout";
+}
+
+/** Review a creator's mod list: pick what to install, name it, and save it as a loadout. */
+function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]>) {
+  let mods: CreatorMod[] | null = null;
+  const chosen = new Set<number>();
+  const state = new Map<number, string>();
+  const name = el("input", { class: "text-input", type: "text", value: info.title.slice(0, 60), maxlength: "60", "aria-label": "Loadout name" }) as HTMLInputElement;
+  const rows = el("ul", { class: "card mod-list collection-mods creator-mods" }, el("li", { class: "mod-row" }, el("span", { class: "muted" }, "Looking up the mods…")));
+  const status = el("p", { class: "muted small" }, "");
+  const save = button("Install and save", ICONS.download, () => installAndSave(), "button primary", true);
+  const ready = (m: CreatorMod) => !!m.result?.canInstall;
+  const have = (m: CreatorMod) => m.result ? installedAs(m.result.source, m.result.id, m.result.name) : undefined;
+
+  const draw = () => {
+    if (!mods) return;
+    const out: HTMLElement[] = [];
+    let group = "\u0000";
+    mods.forEach((m, i) => {
+      if (m.link.group !== group) {
+        group = m.link.group;
+        if (group) out.push(el("li", { class: "creator-group" }, group));
+      }
+      const installed = have(m);
+      const title = m.result?.name || m.link.label || m.link.id;
+      const label = state.get(i) ?? (installed ? "Installed" : ready(m) ? "Ready to install" : m.problem ?? m.result?.installNote ?? "Download from the site");
+      const box = el("input", { type: "checkbox", "aria-label": `Install ${title}` }) as HTMLInputElement;
+      box.checked = chosen.has(i) && !installed;
+      box.disabled = !!installed || !ready(m);
+      box.addEventListener("change", () => { box.checked ? chosen.add(i) : chosen.delete(i); update(); });
+      out.push(el("li", { class: "mod-row" },
+        box,
+        el("span", { class: "mod-name", title }, title, m.link.note ? el("span", { class: "muted small creator-note" }, ` · ${m.link.note}`) : null),
+        el("span", { class: `mod-state${installed ? " ok" : ready(m) ? "" : " warn"}`, title: label }, label),
+        iconButton(`Open ${title} on its site`, ICONS.arrow, () => !installed && !ready(m) && m.result
+          ? openForDownload(game, m.result.source, m.result.id, title, m.result.pageUrl)
+          : call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
+      ));
+    });
+    rows.replaceChildren(...out);
+    update();
+  };
+  const update = () => {
+    if (!mods) return;
+    const todo = [...chosen].filter((i) => !have(mods![i])).length;
+    const kept = mods.filter((m) => have(m)).length;
+    save.lastChild!.textContent = todo ? `Install ${plural(todo, "mod")} and save` : "Save loadout";
+    (save as HTMLButtonElement).disabled = !name.value.trim() || (todo === 0 && kept === 0);
+    const manual = mods.filter((m) => !have(m) && !ready(m)).length;
+    if (!status.dataset.busy) status.textContent = manual
+      ? `${plural(manual, "mod")} can't be installed by Modnip. Download them from their site, add them with Add zip, then add them to the loadout with Edit loadout.`
+      : "";
+  };
+  name.addEventListener("input", update);
+
+  async function installAndSave() {
+    if (!mods) return;
+    (save as HTMLButtonElement).disabled = true;
+    status.dataset.busy = "1";
+    const todo = [...chosen].filter((i) => !have(mods![i]));
+    let done = 0, failed = 0;
+    for (const i of todo) {
+      const r = mods[i].result!;
+      state.set(i, "Installing…"); draw();
+      status.textContent = `Installing ${done + failed + 1} of ${todo.length}…`;
+      try {
+        const c = await invoke<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
+        detail = c.detail; state.delete(i); done++;
+      } catch (e) {
+        state.set(i, "Failed"); failed++;
+        toast(`${r.name}: ${await logError("install", e)}`, "warn");
+        if (String(e).includes("Premium")) break;
+      }
+      draw();
+    }
+    const names = mods.map((m) => have(m)?.name).filter((n): n is string => !!n);
+    delete status.dataset.busy;
+    if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
+    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names });
+    if (r) {
+      detail = r.detail;
+      close();
+      toast(`Saved the loadout “${name.value.trim()}” with ${plural(names.length, "mod")}${failed ? `; ${failed} failed to install` : ""}.`);
+    }
+    renderMain();
+  }
+
+  function suggest() {
+    if (!mods) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const entry = {
+      id: creatorSlug(`${info.creator} ${name.value || info.title}`), name: name.value.trim() || info.title, game: game.key,
+      creator: info.creator, creatorUrl: info.creatorUrl, videoUrl: info.videoUrl, thumbnail: info.thumbnail, summary: "", added: today,
+      mods: mods.filter((m) => m.result).map((m) => ({ url: m.link.url, name: m.result?.name || m.link.label, group: m.link.group, note: m.link.note })),
+    };
+    const body = `Suggested from Modnip ${appVersion} for ${game.name}.\n\nVideo: ${info.videoUrl}\n\n\`\`\`json\n${JSON.stringify(entry, null, 2)}\n\`\`\`\n`;
+    const url = `${CREATOR_REPO}/issues/new?labels=suggestion&title=${encodeURIComponent(`Creator loadout: ${entry.name}`)}&body=${encodeURIComponent(body)}`;
+    call("open_page", { url: url.length > 7500 ? `${CREATOR_REPO}/issues/new` : url });
+  }
+
+  const head = el("div", { class: "creator-head" },
+    info.thumbnail ? el("img", { class: "creator-head-thumb", src: info.thumbnail, alt: "" }) : null,
+    el("div", { class: "creator-head-text" },
+      info.creator ? el("div", {}, "by ", info.creatorUrl
+        ? el("a", { href: "#", onClick: (e: Event) => { e.preventDefault(); call("open_page", { url: info.creatorUrl }); } }, info.creator)
+        : info.creator) : null,
+      info.videoUrl ? button("Watch the video", ICONS.arrow, () => call("open_page", { url: info.videoUrl }), "button small subtle") : null,
+    ),
+  );
+  const actions: HTMLElement[] = [];
+  if (!info.fromList && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
+  actions.push(button("Cancel", null, () => close()), save);
+  const close = modal(info.fromList ? info.title : "New creator loadout", [
+    head,
+    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
+    rows,
+    el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
+    status,
+  ], actions, { wide: true, onClose: () => document.removeEventListener("detail-changed", draw) });
+  document.addEventListener("detail-changed", draw);
+
+  load.then((list) => {
+    mods = list;
+    list.forEach((m, i) => { if (ready(m) && !have(m)) chosen.add(i); });
+    draw();
+  }).catch(async (e) => {
+    rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "note warn small" }, await logError("creators", e))));
+  });
 }
 
 /** The site's id for a mod without its version, so different versions of one mod match. */
@@ -1664,7 +2186,7 @@ async function installResult(game: Game, r: Result) {
   busy.add(installKey); renderMain();
   const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
   busy.delete(installKey);
-  if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); }
+  if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); res.notes?.forEach((n) => toast(n)); }
   renderMain();
 }
 
@@ -1735,7 +2257,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
   }
   actions.append(button("View", ICONS.arrow, () => call("open_page", { url: r.pageUrl }), "button small subtle"));
   // The whole card opens the mod: its details when Modnip can download it, otherwise its page on the site.
-  const open = () => r.canInstall ? resultDetails(game, r) : call("open_page", { url: r.pageUrl });
+  const open = () => r.canInstall ? resultDetails(game, r) : openForDownload(game, r.source, r.id, r.name, r.pageUrl);
   return el("li", {
     class: "result clickable", tabindex: "0", role: "button",
     title: r.canInstall ? "Show details" : `Open on ${SOURCE_NAMES[r.source] ?? "the site"}`,
@@ -1828,6 +2350,8 @@ async function openSettings() {
         if (ok) { settings.closeToTray = on; closeToTray = on; toast(on ? "Closing the window keeps Modnip in the tray" : "Closing the window quits Modnip"); }
         return ok;
       }, "Closing the window keeps Modnip running in the tray, near the clock, so automatic mod updates keep working. Click the icon to open it, or right-click it → Quit Modnip."),
+      el("h3", { class: "section-title" }, "Downloading by hand"),
+      watchDownloadsSetting(),
     )],
     keys: ["Mod sites", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "API keys"),
@@ -2326,6 +2850,7 @@ async function selectGame(key: string) {
   renderMain();
   refreshModCheck(key);
   refreshLoaderUpdate(key);
+  if (key === MINECRAFT) loadMinecraft();
 }
 
 async function addPaths(game: Game, paths: string[]) {
@@ -2398,6 +2923,19 @@ function handleNexusLink(url: string) {
   });
 }
 listen<string>("nxm-link", (e) => handleNexusLink(e.payload)).catch(() => {});
+listen<string>("modnip-link", (e) => openSharedLink(e.payload)).catch(() => {});
+
+// Mods downloaded by hand, added by the Downloads watcher.
+async function downloadsChanged(key: string) {
+  if (key !== currentKey) return;
+  const d = await invoke<Detail>("get_detail", { key }).catch(() => undefined);
+  if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
+}
+listen<{ key: string; name: string; mod: string; file: string }>("download-added", (e) => {
+  toast(`Added ${e.payload.mod} from your Downloads`); downloadsChanged(e.payload.key);
+}).catch(() => {});
+listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
+listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});
 
 $("add-game").addEventListener("click", () => addGameDialog());
 $("rescan").addEventListener("click", async () => { await refresh(); await loadIcons(); toast("Games rescanned"); });
@@ -2587,5 +3125,5 @@ setInterval(runAutoUpdates, 3600_000);
   if (settings && !settings.setupDone) welcome(settings);
   else checkSync();
   const link = await call<string | null>("take_pending_link");
-  if (link) handleNexusLink(link);
+  if (link) link.trim().toLowerCase().startsWith("modnip://") ? openSharedLink(link) : handleNexusLink(link);
 })();

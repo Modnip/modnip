@@ -17,6 +17,8 @@ pub const APP_ID: &str = "app.modnip";
 pub struct Preset {
     pub name: String,
     pub mods: Vec<String>,
+    /// Minecraft: the version and loader it's for ("1.21.4-fabric"); empty for other games.
+    pub target: String,
     /// When it was last saved (seconds since 1970), so the newest copy wins when syncing.
     pub updated: u64,
 }
@@ -30,6 +32,9 @@ pub struct Origin {
     /// The site's id for it: a mod id, "modId:fileId", or Thunderstore's "Owner-Name".
     pub id: String,
     pub version: String,
+    /// Minecraft: the version of the mod kept for each Minecraft version and loader ("1.21.4-fabric").
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -56,6 +61,11 @@ pub struct GameState {
     pub mods_target: String,
     /// Update this game's mods by themselves when a new version is out (off unless chosen).
     pub auto_update: bool,
+    /// Minecraft: the version and loader mods are chosen for ("1.21.4-fabric").
+    pub mc_target: String,
+    /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
+    /// with each one's size and modified time, so only files still as Modnip left them are removed.
+    pub placed: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
