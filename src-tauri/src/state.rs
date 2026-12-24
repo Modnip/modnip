@@ -21,6 +21,10 @@ pub struct Preset {
     pub target: String,
     /// When it was last saved (seconds since 1970), so the newest copy wins when syncing.
     pub updated: u64,
+    /// The creator it came from, for a creator loadout from the shared list. It keeps the
+    /// creator's name: only its mods can be changed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub creator: String,
 }
 
 /// Where an installed mod came from, so the app can tell which version you have.

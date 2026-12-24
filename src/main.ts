@@ -38,7 +38,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -1495,6 +1495,8 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
   const preset = d.presets.find((p) => p.name === name);
   if (!preset) return;
   const input = el("input", { class: "text-input", type: "text", value: name, "aria-label": "Loadout name", maxlength: "60" }) as HTMLInputElement;
+  // Creator loadouts keep their creator's name.
+  if (preset.creator) input.readOnly = true;
   const inPreset = new Set(preset.mods);
   const boxes: [HTMLInputElement, string][] = [];
   const rows = el("div", { class: "import-list preset-mods" }, ...[...d.mods].sort((a, b) => a.name.localeCompare(b.name)).map((m) => {
@@ -1507,6 +1509,7 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
   let close = () => {};
   close = modal("Edit loadout", [
     el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), input),
+    preset.creator ? el("p", { class: "muted small" }, `A creator loadout from ${preset.creator}, so it keeps its name. You can still change which mods it turns on.`) : null,
     el("h3", { class: "section-title" }, "Mods in this loadout"),
     d.mods.length ? rows : el("p", { class: "muted small" }, "This game has no mods yet."),
     gone.length ? el("p", { class: "muted small" }, `Saving removes ${gone.length === 1 ? "a mod that's" : "mods that are"} no longer installed: ${gone.join(", ")}.`) : null,
@@ -1927,7 +1930,13 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
   const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
   img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
   const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true };
-  return el("li", { class: "result" },
+  const open = () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id }));
+  // The whole card opens the loadout; its own buttons still do their own thing.
+  return el("li", {
+    class: "result clickable", tabindex: "0", role: "button", title: `See the mods in ${e.name}`,
+    onClick: (ev: Event) => { if (!(ev.target as HTMLElement).closest("button, a")) open(); },
+    onKeydown: (ev: Event) => { const k = (ev as KeyboardEvent).key; if ((k === "Enter" || k === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); open(); } },
+  },
     img,
     el("div", { class: "result-text" },
       el("div", { class: "result-name" }, e.name),
@@ -1935,7 +1944,7 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
       e.summary ? el("p", { class: "result-summary" }, e.summary) : null,
     ),
     el("div", { class: "result-actions" },
-      button("See mods", null, () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id })), "button small primary"),
+      button("See mods", null, () => open(), "button small primary"),
       e.videoUrl ? button("Watch", ICONS.arrow, () => call("open_page", { url: e.videoUrl }), "button small subtle") : null,
     ),
   );
@@ -2153,7 +2162,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     const names = mods.map((m) => have(m)?.name).filter((n): n is string => !!n);
     delete status.dataset.busy;
     if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
-    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names });
+    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null });
     if (r) {
       detail = r.detail;
       close();
@@ -2189,7 +2198,8 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
   actions.push(button("Cancel", null, () => close()), save);
   const close = modal(info.fromList ? info.title : "New creator loadout", [
     head,
-    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
+    // A loadout from the shared list keeps its creator's name (the dialog's title).
+    info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
     rows,
     el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
     status,
@@ -2273,7 +2283,7 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean) {
     renderMain();
     const names = mods.map((m) => installedAs(c.source, m.id, m.name)?.name).filter((n): n is string => !!n);
     if (names.length && await confirmDialog("Save as a loadout?", `Turn on just this collection's ${plural(names.length, "mod")} and save them as the loadout “${c.name}”? Your other mods stay installed, just off.`, "Save loadout")) {
-      const r = await call<Changed>("save_preset_of", { key: game.key, name: c.name, mods: names });
+      const r = await call<Changed>("save_preset_of", { key: game.key, name: c.name, mods: names, creator: null });
       if (r) { applyChange(r); toast(`Loadout “${c.name}” saved and turned on`); }
     }
   }

@@ -89,6 +89,8 @@ pub struct PresetInfo {
     pub mods: Vec<String>,
     /// Minecraft: the version and loader it's for, like "1.21.4 · Fabric".
     pub target: Option<String>,
+    /// The creator, for a creator loadout (its name can't be changed).
+    pub creator: Option<String>,
 }
 
 /// Everything the game page shows below the header.
@@ -263,6 +265,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
             count: p.mods.len(),
             mods: p.mods.clone(),
             target: minecraft::Target::parse(&p.target).map(|t| t.label()),
+            creator: (!p.creator.is_empty()).then(|| p.creator.clone()),
         }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
@@ -689,7 +692,7 @@ pub fn save_preset(state: &mut State, key: &str, name: &str) -> Result<(), Strin
             existing.target = target;
             existing.updated = now();
         }
-        None => game.presets.push(Preset { name: name.into(), mods, updated: now(), target }),
+        None => game.presets.push(Preset { name: name.into(), mods, updated: now(), target, ..Default::default() }),
     }
     game.active_preset = name.into();
     Ok(())
@@ -708,6 +711,9 @@ pub fn edit_preset(state: &mut State, key: &str, old: &str, name: &str, mods: Ve
     }
     let mods: Vec<String> = mods.into_iter().filter(|m| available.contains(m)).collect();
     let preset = game.presets.iter_mut().find(|p| p.name == old).ok_or("That loadout doesn't exist.")?;
+    if name != old && !preset.creator.is_empty() {
+        return Err("Creator loadouts keep their creator's name. You can still change which mods they turn on.".into());
+    }
     preset.name = name.into();
     preset.mods = mods.clone();
     preset.updated = now();
@@ -1086,6 +1092,10 @@ mod tests {
 
         assert!(edit_preset(&mut state, "stardew", "One", "Big", vec![]).is_err());
         assert!(edit_preset(&mut state, "stardew", "One", "", vec![]).is_err());
+        // A creator loadout keeps its name, but its mods can change.
+        state.game("stardew").presets.iter_mut().find(|p| p.name == "One").unwrap().creator = "Someone".into();
+        assert!(edit_preset(&mut state, "stardew", "One", "Renamed", vec![]).is_err());
+        edit_preset(&mut state, "stardew", "One", "One", vec!["B".into()]).unwrap();
         assert!(edit_preset(&mut state, "stardew", "Nope", "X", vec![]).is_err());
     }
 }

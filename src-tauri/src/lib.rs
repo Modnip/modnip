@@ -808,11 +808,17 @@ fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResul
 
 /// Turn on exactly these mods and save them as a preset (used after installing a collection).
 #[tauri::command]
-fn save_preset_of(key: String, name: String, mods: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
     data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
     service::save_preset(&mut data, &key, &name)?;
+    if let Some(c) = creator.filter(|c| !c.trim().is_empty()) {
+        let name = name.trim();
+        if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == name) {
+            p.creator = c.trim().to_string();
+        }
+    }
     finish(&app, &mut data, &key, Vec::new())
 }
 
@@ -1887,7 +1893,21 @@ fn origins_and_names(app: &AppState, key: &str) -> (std::collections::BTreeMap<S
     let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).collect();
     let origins = data.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
     // Only mods that are still installed.
-    (origins.into_iter().filter(|(n, _)| names.contains(n)).collect(), names)
+    let origins = origins.into_iter().filter(|(n, _)| names.contains(n)).collect();
+    // For games whose mods hold several folders (WoW addons), each folder counts as installed
+    // too: a zip named "Syndicator-296-1-g7a8aa34" holds the addon "Syndicator".
+    let mut all = names.clone();
+    if games::by_key(key).is_some_and(|g| g.link_children) {
+        let central = data.central_dir(key);
+        for n in &names {
+            for e in std::fs::read_dir(central.join(n)).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    all.push(e.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    (origins, all)
 }
 
 #[tauri::command]

@@ -93,7 +93,24 @@ fn is_installed(source: &str, id: &str, name: &str, origins: &BTreeMap<String, O
         return true;
     }
     let n = squash(name);
-    !n.is_empty() && mod_names.iter().any(|m| squash(m) == n)
+    !n.is_empty() && mod_names.iter().any(|m| squash(m) == n || squash(without_version(m)) == n)
+}
+
+/// A mod's name without the version a zip's name often ends with:
+/// "Syndicator-296-1-g7a8aa34" and "Baganator-878" are Syndicator and Baganator.
+pub fn without_version(name: &str) -> &str {
+    let b = name.as_bytes();
+    for (i, &c) in b.iter().enumerate() {
+        if i > 0 && matches!(c, b'-' | b'_' | b' ') {
+            let rest = &b[i + 1..];
+            let digit = rest.first().is_some_and(u8::is_ascii_digit)
+                || (matches!(rest.first(), Some(b'v' | b'V')) && rest.get(1).is_some_and(u8::is_ascii_digit));
+            if digit {
+                return &name[..i];
+            }
+        }
+    }
+    name
 }
 
 fn is_loader(game: &Game, name: &str) -> bool {
@@ -443,6 +460,18 @@ async fn curseforge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mods_added_from_zips_count_as_installed() {
+        assert_eq!(without_version("Syndicator-296-1-g7a8aa34"), "Syndicator");
+        assert_eq!(without_version("Baganator-878"), "Baganator");
+        assert_eq!(without_version("Details-v1.2"), "Details");
+        assert_eq!(without_version("Leatrix_Plus"), "Leatrix_Plus");
+        assert_eq!(without_version("Mod Menu"), "Mod Menu");
+        let none = BTreeMap::new();
+        assert!(is_installed("curseforge", "1", "Syndicator", &none, &["Syndicator-296-1-g7a8aa34".into()]));
+        assert!(!is_installed("curseforge", "1", "Syndicator", &none, &["Baganator-878".into()]));
+    }
 
     #[test]
     fn compares_versions() {
