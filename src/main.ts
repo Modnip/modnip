@@ -31,7 +31,7 @@ type Game = {
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
-type Origin = { source: string; id: string; version: string; side?: string };
+type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string> };
 type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
@@ -1369,7 +1369,9 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
         const box = el("input", { type: "checkbox", "aria-label": `Select ${mod.name}` });
         box.checked = selected.has(mod.name);
         box.addEventListener("change", () => { if (box.checked) selected.add(mod.name); else selected.delete(mod.name); renderMain(); });
-        const ver = mod.origin?.version ? el("span", { class: "mod-version" }, mod.origin.version) : null;
+        // Minecraft: the version kept for the Minecraft version being played.
+        const shown = d.mcTarget ? mod.origin?.versions?.[`${d.mcTarget.version}-${d.mcTarget.loader}`] : mod.origin?.version;
+        const ver = shown ? el("span", { class: "mod-version" }, shown) : null;
         const info = siteInfo(game.key, mod.name);
         const upd = info?.update
           ? el("button", {
@@ -2950,6 +2952,8 @@ async function refresh(quiet = false) {
   }
   // Both are cached, so calling them on every refresh only asks the sites now and then.
   if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); }
+  // Minecraft open at start: its version and launcher details.
+  if (currentKey === MINECRAFT && !mcInfo) loadMinecraft();
 }
 
 async function selectGame(key: string) {

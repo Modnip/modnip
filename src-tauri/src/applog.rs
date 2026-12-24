@@ -140,6 +140,8 @@ pub fn error_id() -> String {
 
 /// Adds one line: "time  LEVEL  area  message".
 pub fn write(level: &str, area: &str, message: &str) {
+    // Tests don't write into the real log.
+    if cfg!(test) { return; }
     let line = format!("{}  {:<5}  {}  {}\n", timestamp(), level, area, redact(message).replace(['\r', '\n'], " "));
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = fs::create_dir_all(dir());

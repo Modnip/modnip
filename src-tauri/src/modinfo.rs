@@ -155,10 +155,10 @@ async fn modrinth(
         let id = s(&p["id"]);
         let file = platforms::modrinth_file(&id, target).await?;
         let installed = origin.versions.get(&target.id()).cloned().unwrap_or_default();
-        // Installed from the site before: it has a version for some other Minecraft version.
-        let was_installed = !origin.version.is_empty() || !origin.versions.is_empty();
         let latest = file.as_ref().map(|f| f.version.clone()).unwrap_or_default();
-        let update = file.is_some() && was_installed && (installed.is_empty() || is_newer(&latest, &installed));
+        // Only a newer file for the version kept for this Minecraft version. Having none
+        // for it isn't an update: the Minecraft card offers to download those.
+        let update = file.is_some() && !installed.is_empty() && is_newer(&latest, &installed);
         let requires = file.as_ref().map(|f| f.requires.clone()).unwrap_or_default();
         let deps = platforms::modrinth_projects(&requires).await.unwrap_or_default().iter().map(|d| {
             let (dep_id, title) = (s(&d["id"]), s(&d["title"]));
