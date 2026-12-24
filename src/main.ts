@@ -995,6 +995,22 @@ async function uninstallOther(m: OtherManager): Promise<boolean> {
 }
 
 /** After an import: the originals kept (games' folders), and the app the mods came from. */
+/** After importing from Vortex: save its collections as loadouts, from the mods now in Modnip. */
+async function offerVortexCollections(game: Game) {
+  const list = await invoke<CollectionRecipe[]>("vortex_collections", { key: game.key }).catch(() => []);
+  const usable = list.filter((c) => c.mods.some((m) => installedAs("nexus", m.id, m.name)));
+  if (!usable.length) return;
+  const names = usable.map((c) => `“${c.name}”`).join(", ");
+  const pick = await choiceDialog(usable.length === 1 ? "Save the collection as a loadout?" : `Save ${usable.length} collections as loadouts?`,
+    `Vortex had ${names} for ${game.name}. Modnip can save ${usable.length === 1 ? "it" : "each"} as a loadout of the collection's mods you just imported. Mods you didn't import can be installed later from the collection (Collections tab or Import).`,
+    [["no", "Not now"], ["yes", usable.length === 1 ? "Save loadout" : "Save loadouts"]]);
+  if (pick !== "yes") return;
+  for (const c of usable) {
+    const n = await saveCollectionLoadout(game, c.name, "nexus", c.mods);
+    if (n) toast(`Loadout “${c.name}”: ${n} of ${plural(c.mods.length, "mod")}${n < c.mods.length ? " (the rest aren't installed)" : ""}`);
+  }
+}
+
 async function afterImportDialog(count: number, from: "vortex" | "curseforge") {
   const [b, others] = await Promise.all([call<ImportBackup | null>("import_backup"), call<OtherManager[]>("other_managers")]);
   const other = others?.find((m) => m.id === from);
@@ -1072,6 +1088,7 @@ async function importDialog(game: Game) {
     applyChange(r);
     toast(`Imported ${r.count} mod${r.count === 1 ? "" : "s"}`);
     refreshModCheck(game.key, true);
+    if (from === "vortex") await offerVortexCollections(game);
     afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
   };
 
@@ -1102,6 +1119,15 @@ async function importDialog(game: Game) {
     );
   };
   drawVortex(scan.vortexDir, scan.vortex);
+  // Collections Vortex downloaded or installed: open one to save it as a loadout or install what's missing.
+  invoke<CollectionRecipe[]>("vortex_collections", { key: game.key }).then((list) => {
+    if (!list.length) return;
+    vortexBox.append(el("h3", { class: "section-title" }, "Vortex collections"),
+      el("p", { class: "muted small" }, "Open one to see which of its mods you have, install the missing ones, or save it as a loadout."),
+      el("div", { class: "import-list" }, ...list.map((c) => el("div", { class: "import-row" },
+        el("span", { class: "import-name" }, c.name, el("span", { class: "muted small" }, ` · ${plural(c.mods.length, "mod")}${c.revision ? ` · revision ${c.revision}` : ""}`)),
+        button("Open", null, () => openRecipe(game, c), "button small subtle")))));
+  }).catch(() => {});
 
   const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, "Already in the game's folder"));
   if (!game.found || !scan.gameDir) {
@@ -1829,6 +1855,7 @@ function renderCollections(game: Game): HTMLElement[] {
   const label = cols.source === "thunderstore" ? "modpacks" : "collections";
   const bar = el("div", { class: "search-bar" },
     el("p", { class: "muted small grow" }, `Popular ${label} for ${game.name}: ready-made sets of mods that work together.`),
+    sources.includes("nexus") ? button("Open a collection file…", ICONS.folder, () => openCollectionFile(game), "button small subtle") : null,
     sourceSwitch(sources, cols.source, (s) => { cols.source = s; cols.list = null; loadCollections(game); }),
   );
   let content: HTMLElement;
@@ -2227,8 +2254,17 @@ async function openSiteLink(link: string) {
   if (kind === "collection") { openCollectionLink(u.searchParams.get("url") ?? "", (u.searchParams.get("name") ?? "").slice(0, 120)); return; }
   if (kind === "video") { openVideoLink(u.searchParams.get("url") ?? "", u.searchParams.get("mod") ?? ""); return; }
   const page = await invoke<{ keys: string[]; site: string; id: string } | null>("games_for_mod_page", { url: u.searchParams.get("url") ?? "" }).catch(() => null);
-  if (!page || !page.keys.length) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
   const forKey = u.searchParams.get("game");
+  // A download from a site you added in the extension: it names the game itself.
+  if (kind === "download" && (!page || !page.keys.length) && forKey) {
+    const site = games.find((g) => g.key === forKey);
+    if (!site) { toast("That download is for a game Modnip doesn't know.", "warn"); return; }
+    const name = (u.searchParams.get("name") || u.searchParams.get("file") || "the mod").slice(0, 120);
+    if (await call("watch_download", { key: site.key, source: "", id: "", name, file: u.searchParams.get("file") ?? "", loadout: null }) !== undefined)
+      toast(`Adding ${name} to ${site.name} from Downloads`);
+    return;
+  }
+  if (!page || !page.keys.length) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
   const game = forKey && page.keys.includes(forKey) ? games.find((g) => g.key === forKey) : await pickGameFor(page.keys, "mod page");
   if (!game) return;
   const loadout = u.searchParams.get("loadout");
@@ -2467,20 +2503,59 @@ function withoutVersion(name: string): string {
   return m ? m[1] : name;
 }
 
-async function openCollection(game: Game, c: Collection, canInstall: boolean) {
+type CollectionRecipe = { name: string; author: string; domain: string; slug: string; revision: number; mods: CollectionMod[]; skipped: string[] };
+
+/** A collection's mods that are installed, as a loadout. */
+async function saveCollectionLoadout(game: Game, name: string, source: string, mods: CollectionMod[]): Promise<number> {
+  const names = [...new Set(mods.map((m) => installedAs(source, m.id, m.name)?.name).filter((n): n is string => !!n))];
+  if (!names.length) return 0;
+  const r = await call<Changed>("save_preset_of", { key: game.key, name, mods: names, creator: null });
+  if (r) applyChange(r);
+  return r ? names.length : 0;
+}
+
+/** A Nexus collection's recipe file (Vortex's collection_….7z, or collection.json). */
+async function openCollectionFile(game: Game, path?: string) {
+  const picked = path ?? await open({ title: "Open a Nexus collection file", filters: [{ name: "Nexus collection", extensions: ["7z", "json"] }] });
+  if (typeof picked !== "string") return;
+  try {
+    const r = await invoke<CollectionRecipe>("read_collection_file", { key: game.key, path: picked });
+    openRecipe(game, r);
+  } catch (e) { toast(await logError("collection", e), "warn"); }
+}
+
+async function openRecipe(game: Game, r: CollectionRecipe) {
+  const canInstall = await invoke<boolean>("nexus_can_install_collections").catch(() => false);
+  const domain = r.domain;
+  openCollection(game, {
+    source: "nexus", id: r.slug, name: r.name || "Nexus collection", author: r.author, summary: "", image: null, modCount: r.mods.length, downloads: 0,
+    pageUrl: r.slug && domain ? `https://www.nexusmods.com/games/${domain}/collections/${r.slug}` : "",
+  }, canInstall, r.mods, r.skipped);
+}
+
+async function openCollection(game: Game, c: Collection, canInstall: boolean, preloaded?: CollectionMod[], skipped: string[] = []) {
   const rows = el("ul", { class: "card mod-list collection-mods" }, el("li", { class: "mod-row" }, el("span", { class: "muted" }, "Loading the mod list…")));
   const status = el("p", { class: "muted small" }, "");
   const installBtn = button("Install missing", ICONS.download, () => installAll(), "button primary", true);
-  const actions = [button("Open on site", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button subtle")];
+  const saveBtn = button("Save as loadout", null, async () => {
+    const n = await saveCollectionLoadout(game, c.name, c.source, mods);
+    if (n) toast(`Loadout “${c.name}” saved with ${plural(n, "mod")} and turned on`);
+    else toast("None of this collection's mods are installed yet.", "warn");
+  }, "button subtle");
+  const actions = [saveBtn];
+  if (c.pageUrl) actions.unshift(button("Open on site", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button subtle"));
   if (canInstall) actions.push(installBtn);
   modal(c.name, [
     el("p", { class: "muted small" }, [c.author && `by ${c.author}`, c.modCount && plural(c.modCount, "mod")].filter(Boolean).join(" · ")),
+    skipped.length ? el("p", { class: "note small" }, `Not from Nexus, so not listed: ${skipped.join(", ")}. Get ${skipped.length === 1 ? "it" : "them"} from the collection's page.`) : null,
     rows, status,
   ], actions, { wide: true });
 
-  let mods: CollectionMod[] = [];
-  try { mods = await invoke<CollectionMod[]>("get_collection_mods", { key: game.key, source: c.source, id: c.id }); }
-  catch (e) { const m = await logError("collection", e); rows.replaceChildren(el("li", { class: "mod-row" }, el("span", {}, m))); return; }
+  let mods: CollectionMod[] = preloaded ?? [];
+  if (!preloaded) {
+    try { mods = await invoke<CollectionMod[]>("get_collection_mods", { key: game.key, source: c.source, id: c.id }); }
+    catch (e) { const m = await logError("collection", e); rows.replaceChildren(el("li", { class: "mod-row" }, el("span", {}, m))); return; }
+  }
   const state = new Map<string, string>();
   const draw = () => {
     let missing = 0;
@@ -3277,7 +3352,23 @@ type NxmInstalled = { key: string; game: string; name: string; detail: Detail; w
 
 /// Install what a Nexus "Mod Manager Download" link points at. Links are handled one at a time.
 let linkQueue: Promise<void> = Promise.resolve();
+/** Nexus's "Add collection" button: show that revision of the collection, with what's installed. */
+async function openNexusCollectionLink(url: string) {
+  try {
+    const c = await invoke<{ key: string; domain: string; id: string; slug: string; revision: number | null; canInstall: boolean }>("nxm_collection", { url });
+    const game = games.find((g) => g.key === c.key);
+    if (!game) return;
+    await selectGame(game.key);
+    tab = "collections"; renderMain();
+    openCollection(game, {
+      source: "nexus", id: c.id, name: c.revision ? `Collection ${c.slug} (revision ${c.revision})` : `Collection ${c.slug}`, author: "", summary: "", image: null, modCount: 0, downloads: 0,
+      pageUrl: `https://www.nexusmods.com/games/${c.domain}/collections/${c.slug}`,
+    }, c.canInstall);
+  } catch (e) { toast(await logError("nexus link", e), "warn"); }
+}
+
 function handleNexusLink(url: string) {
+  if (/^nxm:\/\/[^/]+\/collections\//i.test(url.trim())) { openNexusCollectionLink(url.trim()); return; }
   linkQueue = linkQueue.then(async () => {
     toast("Downloading from Nexus Mods…");
     const r = await call<NxmInstalled>("handle_nxm", { url });

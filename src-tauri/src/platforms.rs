@@ -657,9 +657,22 @@ async fn nexus_collections(domain: &str) -> Result<Vec<CollectionInfo>, String> 
         .collect())
 }
 
-async fn nexus_collection_mods(domain: &str, slug: &str) -> Result<Vec<CollectionMod>, String> {
-    let gql = "query($slug: String!, $domain: String!) { collectionRevision(slug: $slug, domainName: $domain, viewAdultContent: false) { modFiles { optional fileId file { version mod { modId name } } } } }";
-    let v = nexus_graphql(gql, json!({ "slug": slug, "domain": domain })).await?;
+/// A collection's mods. `id` is its slug, or "slug/revision" for one exact revision.
+async fn nexus_collection_mods(domain: &str, id: &str) -> Result<Vec<CollectionMod>, String> {
+    let (slug, revision) = match id.split_once('/') {
+        Some((s, r)) => (s, r.parse::<u64>().ok()),
+        None => (id, None),
+    };
+    let v = match revision {
+        Some(rev) => {
+            let gql = "query($slug: String!, $domain: String!, $rev: Int) { collectionRevision(slug: $slug, domainName: $domain, revision: $rev, viewAdultContent: false) { modFiles { optional fileId file { version mod { modId name } } } } }";
+            nexus_graphql(gql, json!({ "slug": slug, "domain": domain, "rev": rev })).await?
+        }
+        None => {
+            let gql = "query($slug: String!, $domain: String!) { collectionRevision(slug: $slug, domainName: $domain, viewAdultContent: false) { modFiles { optional fileId file { version mod { modId name } } } } }";
+            nexus_graphql(gql, json!({ "slug": slug, "domain": domain })).await?
+        }
+    };
     let files = v["data"]["collectionRevision"]["modFiles"].as_array().cloned().unwrap_or_default();
     Ok(files
         .iter()

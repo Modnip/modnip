@@ -32,8 +32,29 @@ async function lookup(urls) {
   }
 }
 
+/** The games set up in Modnip, for the sites you add. */
+async function modnipGames() {
+  try {
+    const res = await fetch(`${MODNIP}/v1/games`, { method: "POST", signal: AbortSignal.timeout(3000) });
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+/** A site you added in the popup, matching a download's address or the page it came from. */
+async function yourSite(...urls) {
+  const { sites = [] } = await api.storage.local.get("sites");
+  for (const url of urls) {
+    let host = "";
+    try { host = new URL(url).hostname.toLowerCase(); } catch { continue; }
+    const s = sites.find((s) => host === s.host || host.endsWith(`.${s.host}`));
+    if (s) return s;
+  }
+  return null;
+}
+
 api.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === "lookup") { lookup(msg.urls).then(reply); return true; }
+  if (msg?.type === "games") { modnipGames().then(reply); return true; }
   if (msg?.type !== "mod-page" || !msg.mod) return;
   (async () => {
     const list = (await recent()).filter((r) => r.mod.page !== msg.mod.page);
@@ -97,7 +118,16 @@ api.downloads.onChanged.addListener(async (delta) => {
     const site = siteOf(item.finalUrl || item.url) ?? siteOf(item.referrer ?? "");
     if (site) entry = pages.find((r) => r.mod.site === site) ?? null;
   }
-  if (!entry || entry.mod.site === "modrinth") return;
+  if (!entry) {
+    // A site you added: its downloads go to the game you picked for it.
+    const site = await yourSite(item.referrer ?? "", item.finalUrl || item.url);
+    if (site) {
+      const name = file.replace(/\.(zip|7z)$/i, "");
+      await sendToModnip(`modnip://download?${new URLSearchParams({ game: site.game, file, name, url: item.referrer || "" })}`, null);
+    }
+    return;
+  }
+  if (entry.mod.site === "modrinth") return;
   const name = modName(entry.title) || file;
   const link = modnipLink("download", entry.mod.page, { file, name });
   // Each site: ask the first time, then always or never, as chosen (changeable in the popup).

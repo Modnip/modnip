@@ -1240,6 +1240,53 @@ fn games_for_mod_page(url: String) -> Option<ModPage> {
     Some(ModPage { keys, site: link.site, id: link.id })
 }
 
+/// A Nexus collection link from "Add collection" (nxm://…/collections/…): the game and the
+/// collection to show. Mods download only with Premium, as for the Collections tab.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NxmCollection {
+    key: String,
+    domain: String,
+    id: String,
+    slug: String,
+    revision: Option<u64>,
+    can_install: bool,
+}
+
+#[tauri::command]
+fn nxm_collection(url: String, app: TauriState<AppState>) -> CmdResult<NxmCollection> {
+    let (domain, slug, revision) = nxm::parse_collection(&url).ok_or("That isn't a Nexus collection link Modnip understands.")?;
+    let game = nxm::game_for(&domain).ok_or_else(|| format!("Modnip doesn't support this game yet (Nexus calls it \"{domain}\")."))?;
+    let info = key_info(&app);
+    let id = match revision { Some(r) => format!("{slug}/{r}"), None => slug.clone() };
+    Ok(NxmCollection { key: game.key.into(), domain: domain.clone(), id, slug, revision, can_install: info.nexus.is_some() && info.nexus_premium })
+}
+
+/// Read a Nexus collection's recipe file (Vortex's collection_….7z, or collection.json).
+#[tauri::command]
+fn read_collection_file(key: String, path: String) -> CmdResult<import::CollectionRecipe> {
+    let game = game_or_err(&key)?;
+    let r = import::read_recipe(Path::new(&path))?;
+    let ours = game.sources.iter().any(|s| matches!(s, Source::Nexus(d) if *d == r.domain));
+    if !r.domain.is_empty() && !ours {
+        return Err(format!("That collection is for another game (Nexus calls it \"{}\").", r.domain));
+    }
+    Ok(r)
+}
+
+/// The collections Vortex has for a game, to save as loadouts after importing.
+#[tauri::command]
+fn vortex_collections(key: String) -> CmdResult<Vec<import::CollectionRecipe>> {
+    Ok(import::vortex_recipes(game_or_err(&key)?))
+}
+
+/// Can Modnip download Nexus collections (Premium)?
+#[tauri::command]
+fn nexus_can_install_collections(app: TauriState<AppState>) -> bool {
+    let info = key_info(&app);
+    info.nexus.is_some() && info.nexus_premium
+}
+
 /// Look up mod links again for another Minecraft version and loader (the review screen's version picker).
 #[tauri::command]
 async fn resolve_mod_links(key: String, links: Vec<creator::ModLink>, target: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
@@ -1407,6 +1454,23 @@ fn installed_from_page(origins: &std::collections::BTreeMap<String, state::Origi
         return names.iter().find(|n| modinfo::squash(&modinfo::without_version(n)) == want).cloned();
     }
     None
+}
+
+/// For the browser extension: the games set up in Modnip, for sites you add yourself.
+fn extension_games(handle: &tauri::AppHandle) -> serde_json::Value {
+    use tauri::Manager;
+    let app = handle.state::<AppState>();
+    let found = {
+        let data = app.data.lock().unwrap();
+        service::detect_games(&data, &steam::find_installed())
+    };
+    // Games found on this PC, or set up in Modnip.
+    let list: Vec<serde_json::Value> = found
+        .into_iter()
+        .filter(|g| g.found || app.data.lock().unwrap().game_ref(&g.key).is_some())
+        .map(|g| serde_json::json!({ "key": g.key, "name": g.name }))
+        .collect();
+    serde_json::Value::Array(list)
 }
 
 /// For the browser extension: which games each mod page belongs to, and whether it's installed.
@@ -1637,7 +1701,10 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
                 let jar = minecraft::is_minecraft(&w.key) && file(&path).to_lowercase().ends_with(".jar");
                 let added = if jar { add_mc_jar(&mut data, &w, &path) } else {
                     service::add_mod_zip(&data, &w.key, &path, None).map_err(err).map(|added| {
-                        data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
+                        // From a site Modnip doesn't know (added in the extension), there's nothing to check for updates.
+                        if !w.source.is_empty() {
+                            data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
+                        }
                         added
                     })
                 };
@@ -2691,7 +2758,12 @@ pub fn run() {
         .setup(move |app| {
             {
                 let handle = app.handle().clone();
-                local::start(env!("CARGO_PKG_VERSION"), std::sync::Arc::new(move |urls: &[String]| extension_lookup(&handle, urls)));
+                let handle2 = handle.clone();
+                local::start(
+                    env!("CARGO_PKG_VERSION"),
+                    std::sync::Arc::new(move |urls: &[String]| extension_lookup(&handle, urls)),
+                    std::sync::Arc::new(move || extension_games(&handle2)),
+                );
             }
             {
                 use tauri::Manager;
@@ -2782,6 +2854,10 @@ pub fn run() {
             collection_for_page,
             modrinth_modpack,
             minecraft_versions_for,
+            nxm_collection,
+            read_collection_file,
+            vortex_collections,
+            nexus_can_install_collections,
             resolve_mod_links,
             get_settings,
             finish_setup,

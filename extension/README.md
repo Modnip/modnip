@@ -9,6 +9,8 @@ For Chrome, Edge and Firefox. On Nexus Mods, CurseForge, Thunderstore and Modrin
 - **YouTube:** on a video whose description links to mods, **Open N mods as a loadout** reads the video in Modnip, the same as pasting its address under Creators.
 - **Downloads go to Modnip:** when you download a mod by hand from its page (Nexus's Manual download, or a CurseForge addon whose author only allows downloads from the site), the extension asks whether to send it to Modnip, which adds it to the right game. Choose **Always** or **Never** for each site; the toolbar button changes that later.
 
+- **Your sites:** add any other mod site (like flightsim.to) in the toolbar button's settings and pick a game. Mods you download from it go to that game in Modnip. (Modnip can't check those for updates.)
+
 The browser downloads the file as usual, and you click the site's own buttons: the extension never downloads anything itself or skips a site's wait. The first time, your browser asks whether the site may open Modnip.
 
 "Installed", badges and the loadout menu need Modnip to be open; without it the button still opens Modnip. Everything can be turned off from the extension's button in the toolbar, which also shows whether Modnip is open.
@@ -42,9 +44,9 @@ It only talks to Modnip on your own PC: `modnip://` links it opens, and question
 
 ### Modnip's side
 
-- **Local service:** while Modnip runs it answers `POST http://127.0.0.1:47683/v1/lookup` with `{"urls": [...]}` (up to 300 mod pages): for each, the games it belongs to, whether it's installed, its version, whether an update was found, and your loadouts. It only answers requests from browser extensions (by their `Origin`) addressed to `127.0.0.1` or `localhost`, and it can't change anything. `GET /v1/ping` says it's there.
+- **Local service:** while Modnip runs it answers `POST http://127.0.0.1:47683/v1/lookup` with `{"urls": [...]}` (up to 300 mod pages): for each, the games it belongs to, whether it's installed, its version, whether an update was found, and your loadouts. It only answers requests from browser extensions (by their `Origin`) addressed to `127.0.0.1` or `localhost`, and it can't change anything. `GET /v1/ping` says it's there, and `POST /v1/games` lists the games found on the PC (for your sites).
 - **Links:**
   - `modnip://mod?url=<mod page>` shows the mod; add `&loadout=<name>&game=<key>` to add it to that loadout.
-  - `modnip://download?url=<mod page>&file=<file name>&name=<mod>` watches the Downloads folder for exactly that file.
+  - `modnip://download?url=<mod page>&file=<file name>&name=<mod>` watches the Downloads folder for exactly that file. From one of your sites it's `modnip://download?game=<key>&file=…&name=…` instead.
   - `modnip://collection?url=<collection or modpack page>&name=<name>` opens a Nexus collection or Modrinth modpack.
   - `modnip://video?url=<YouTube video>&mod=<one mod page from it>` reads the video as a loadout (the mod page tells Modnip which game).

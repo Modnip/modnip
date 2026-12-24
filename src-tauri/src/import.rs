@@ -62,6 +62,121 @@ pub fn vortex_staging(game: &Game) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// A Nexus collection's recipe, as Vortex keeps it: the mods and their exact files.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRecipe {
+    pub name: String,
+    pub author: String,
+    pub domain: String,
+    /// From Vortex's file name ("collection_tckf0m_114_…7z"), when known.
+    pub slug: String,
+    pub revision: u64,
+    pub mods: Vec<crate::platforms::CollectionMod>,
+    /// Mods from outside Nexus (a website or a bundled file), which Modnip can't fetch.
+    pub skipped: Vec<String>,
+}
+
+/// Read a collection.json.
+pub fn parse_collection_json(text: &str) -> Option<CollectionRecipe> {
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let info = &v["info"];
+    let domain = s(&info["domainName"]).to_ascii_lowercase();
+    let mut mods = Vec::new();
+    let mut skipped = Vec::new();
+    for m in v["mods"].as_array()? {
+        let src = &m["source"];
+        let mod_id = src["modId"].as_u64();
+        let file_id = src["fileId"].as_u64();
+        let mod_domain = m["domainName"].as_str().map(str::to_ascii_lowercase).unwrap_or_else(|| domain.clone());
+        match (src["type"].as_str(), mod_id, file_id) {
+            (Some("nexus"), Some(mid), Some(fid)) => mods.push(crate::platforms::CollectionMod {
+                id: format!("{mid}:{fid}"),
+                name: s(&m["name"]),
+                version: s(&m["version"]),
+                page_url: format!("https://www.nexusmods.com/{mod_domain}/mods/{mid}"),
+                optional: m["optional"].as_bool().unwrap_or(false),
+            }),
+            _ => skipped.push(s(&m["name"])),
+        }
+    }
+    Some(CollectionRecipe { name: s(&info["name"]), author: s(&info["author"]), domain, slug: String::new(), revision: 0, mods, skipped })
+}
+
+/// "collection_tckf0m_114_2026-10-28T18-00-53Z.7z" → ("tckf0m", 114).
+fn recipe_file_name(name: &str) -> Option<(String, u64)> {
+    let rest = name.strip_prefix("collection_")?;
+    let mut parts = rest.split('_');
+    let slug = parts.next()?.to_string();
+    let rev = parts.next()?.parse().ok()?;
+    Some((slug, rev))
+}
+
+/// Read a collection recipe: Vortex's .7z, or a collection.json.
+pub fn read_recipe(path: &Path) -> Result<CollectionRecipe, String> {
+    let file_name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let text = if file_name.to_lowercase().ends_with(".json") {
+        fs::read_to_string(path).map_err(|e| e.to_string())?
+    } else {
+        if fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 64 * 1024 * 1024 {
+            return Err("That file is too big to be a collection.".into());
+        }
+        let tmp = std::env::temp_dir().join(format!("modnip-collection-{}-{}", std::process::id(), crate::service::now()));
+        let unpacked = crate::service::unpack(path, &tmp).map_err(|e| e.to_string());
+        let text = unpacked.and_then(|_| fs::read_to_string(tmp.join("collection.json")).map_err(|_| "That file has no collection.json in it, so it isn't a Nexus collection.".to_string()));
+        let _ = fs::remove_dir_all(&tmp);
+        text?
+    };
+    let mut recipe = parse_collection_json(&text).ok_or("That collection's list couldn't be read.")?;
+    if let Some((slug, rev)) = recipe_file_name(&file_name) {
+        recipe.slug = slug;
+        recipe.revision = rev;
+    }
+    Ok(recipe)
+}
+
+/// Collection recipes Vortex has for a game: downloaded ones in its downloads folder and
+/// installed ones in its staging folder. The newest revision of each collection.
+pub fn vortex_recipes(game: &Game) -> Vec<CollectionRecipe> {
+    let Some(id) = vortex_id(game) else { return Vec::new() };
+    let Some(vortex) = dirs::config_dir().map(|d| d.join("Vortex")) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for e in fs::read_dir(vortex.join("downloads").join(id)).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if n.starts_with("collection_") && n.ends_with(".7z") {
+            files.push(e.path());
+        }
+    }
+    for e in fs::read_dir(vortex.join(id).join("mods")).into_iter().flatten().flatten() {
+        let json = e.path().join("collection.json");
+        if json.is_file() {
+            files.push(json);
+        }
+    }
+    let mut out: Vec<CollectionRecipe> = Vec::new();
+    for f in files {
+        let Ok(r) = read_recipe(&f) else { continue };
+        if r.mods.is_empty() {
+            continue;
+        }
+        // The same collection downloaded and installed: keep the newest revision, and its slug.
+        match out.iter_mut().find(|o| (!r.slug.is_empty() && o.slug == r.slug) || ((o.slug.is_empty() || r.slug.is_empty()) && o.name == r.name)) {
+            Some(o) => {
+                let slug = if o.slug.is_empty() { r.slug.clone() } else { o.slug.clone() };
+                if o.revision < r.revision || (o.slug.is_empty() && !r.slug.is_empty()) {
+                    *o = r;
+                }
+                if o.slug.is_empty() {
+                    o.slug = slug;
+                }
+            }
+            None => out.push(r),
+        }
+    }
+    out
+}
+
 /// Split a Vortex mod folder name into the mod's name and, when it came from Nexus,
 /// its mod id and version. Without that pattern the folder name is used as is.
 pub fn parse_vortex_name(folder: &str) -> (String, Option<(String, String)>) {
@@ -91,6 +206,10 @@ pub fn scan_vortex(dir: &Path, existing: &[String]) -> Vec<ImportItem> {
         }
         let folder = entry.file_name().to_string_lossy().to_string();
         if folder.starts_with("__") || folder.starts_with('.') {
+            continue;
+        }
+        // An installed collection is a folder with its recipe, not a mod: it's offered as a loadout.
+        if entry.path().join("collection.json").is_file() {
             continue;
         }
         let (name, nexus) = parse_vortex_name(&folder);
@@ -288,6 +407,41 @@ pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_collection_recipes() {
+        let text = r#"{"info":{"name":"Very Configured","author":"Someone","domainName":"stardewvalley"},
+          "mods":[{"name":"Content Patcher","version":"2.0","optional":false,"domainName":"stardewvalley","source":{"type":"nexus","modId":1915,"fileId":120000}},
+                  {"name":"Extra","version":"1","optional":true,"source":{"type":"nexus","modId":2400,"fileId":5}},
+                  {"name":"From a website","source":{"type":"browse","url":"https://example.com"}}]}"#;
+        let r = parse_collection_json(text).unwrap();
+        assert_eq!(r.name, "Very Configured");
+        assert_eq!(r.mods.len(), 2);
+        assert_eq!(r.mods[0].id, "1915:120000");
+        assert_eq!(r.mods[0].page_url, "https://www.nexusmods.com/stardewvalley/mods/1915");
+        assert!(r.mods[1].optional);
+        assert_eq!(r.skipped, vec!["From a website".to_string()]);
+        assert_eq!(recipe_file_name("collection_tckf0m_114_2026-10-28T18-00-53Z.7z"), Some(("tckf0m".into(), 114)));
+    }
+
+    #[test]
+    #[ignore = "reads the collection Vortex downloaded on this PC"]
+    fn reads_vortex_recipe_on_this_pc() {
+        let game = crate::games::by_key("stardew").unwrap();
+        for r in vortex_recipes(game) {
+            println!("{} by {} ({} r{}): {} mods, {} skipped", r.name, r.author, r.slug, r.revision, r.mods.len(), r.skipped.len());
+        }
+    }
+
+    #[test]
+    fn leaves_collection_folders_out_of_the_mod_list() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Content Patcher-1915-2-7-2-1700000000")).unwrap();
+        fs::create_dir_all(dir.path().join("collection_tckf0m_114_x")).unwrap();
+        fs::write(dir.path().join("collection_tckf0m_114_x").join("collection.json"), "{}").unwrap();
+        let items = scan_vortex(dir.path(), &[]);
+        assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), vec!["Content Patcher"]);
+    }
 
     #[test]
     fn reads_vortex_folder_names() {

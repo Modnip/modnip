@@ -22,6 +22,30 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A Nexus collection link from "Add collection" or Vortex:
+/// `nxm://stardewvalley/collections/tckf0m/revisions/114`. Returns (domain, slug, revision).
+pub fn parse_collection(url: &str) -> Option<(String, String, Option<u64>)> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "nxm" {
+        return None;
+    }
+    let domain = parsed.host_str()?.to_ascii_lowercase();
+    if domain.is_empty() || !domain.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        return None;
+    }
+    let parts: Vec<&str> = parsed.path().trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["collections", slug, rest @ ..] if !slug.is_empty() && slug.len() <= 32 && slug.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            let revision = match rest {
+                ["revisions", r, ..] => r.parse().ok(),
+                _ => None,
+            };
+            Some((domain, slug.to_string(), revision))
+        }
+        _ => None,
+    }
+}
+
 /// Reads an `nxm://` mod file link. Collection links and anything malformed are refused.
 pub fn parse(url: &str) -> Result<Link, String> {
     let bad = || "That isn't a Nexus Mods download link Modnip understands.".to_string();
@@ -254,6 +278,10 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(parse("nxm://stardewvalley/collections/tckf0m/revisions/3").unwrap_err().contains("Collections"));
+        assert_eq!(parse_collection("nxm://stardewvalley/collections/tckf0m/revisions/114"), Some(("stardewvalley".into(), "tckf0m".into(), Some(114))));
+        assert_eq!(parse_collection("nxm://stardewvalley/collections/tckf0m"), Some(("stardewvalley".into(), "tckf0m".into(), None)));
+        assert_eq!(parse_collection("nxm://stardewvalley/mods/1915/files/2?key=a&expires=1"), None);
+        assert_eq!(parse_collection("nxm://stardewvalley/collections/../x"), None);
     }
 
     #[test]

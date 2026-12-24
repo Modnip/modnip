@@ -32,9 +32,10 @@ pub fn update_of(key: &str, name: &str) -> Option<(bool, String)> {
 }
 
 type Lookup = dyn Fn(&[String]) -> serde_json::Value + Send + Sync;
+type Games = dyn Fn() -> serde_json::Value + Send + Sync;
 
 /// Start the service in the background. Does nothing if the port is taken (another copy of Modnip).
-pub fn start(version: &'static str, lookup: Arc<Lookup>) {
+pub fn start(version: &'static str, lookup: Arc<Lookup>, games: Arc<Games>) {
     let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
         Ok(l) => l,
         Err(e) => {
@@ -44,9 +45,9 @@ pub fn start(version: &'static str, lookup: Arc<Lookup>) {
     };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let lookup = lookup.clone();
+            let (lookup, games) = (lookup.clone(), games.clone());
             std::thread::spawn(move || {
-                let _ = handle(stream, version, &*lookup);
+                let _ = handle(stream, version, &*lookup, &*games);
             });
         }
     });
@@ -122,7 +123,7 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>, body: &st
     );
 }
 
-fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup) -> Option<()> {
+fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup, games: &Games) -> Option<()> {
     let req = read_request(&mut stream)?;
     let host = req.headers.get("host").map(String::as_str).unwrap_or("");
     let origin = req.headers.get("origin").map(String::as_str).unwrap_or("");
@@ -133,6 +134,7 @@ fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup) -> Option<()> {
     let o = Some(origin);
     match (req.method.as_str(), req.path.as_str()) {
         ("OPTIONS", _) => respond(&mut stream, "204 No Content", o, ""),
+        ("GET" | "POST", "/v1/games") => respond(&mut stream, "200 OK", o, &games().to_string()),
         ("GET", "/v1/ping") => respond(&mut stream, "200 OK", o, &serde_json::json!({ "app": "Modnip", "version": version }).to_string()),
         ("POST", "/v1/lookup") => {
             let urls: Vec<String> = serde_json::from_slice::<serde_json::Value>(&req.body)

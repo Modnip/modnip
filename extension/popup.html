@@ -15,6 +15,14 @@
   .site { display: flex; align-items: center; justify-content: space-between; padding: 4px 14px; }
   select { font: inherit; padding: 2px 4px; border-radius: 6px; border: 1px solid #d8d3e8; background: #fff; }
   p { margin: 8px 14px 12px; color: #6e6b78; font-size: 12px; }
+  p.hint { margin-top: 4px; }
+  .add { display: flex; gap: 6px; padding: 4px 14px; }
+  .add input { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; border-radius: 6px; border: 1px solid #d8d3e8; margin: 0; }
+  .add select { max-width: 110px; }
+  button { font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid #d8d3e8; background: #fff; cursor: pointer; }
+  .yours { display: flex; align-items: center; gap: 6px; padding: 3px 14px; }
+  .yours span { flex: 1; }
+  .yours small { color: #6e6b78; }
 </style>
 </head>
 <body>
@@ -24,6 +32,14 @@
   <label><input type="checkbox" id="sendDownloads"><span>Send finished mod downloads to Modnip<small>When you download a mod from its page, Modnip adds it to the right game.</small></span></label>
   <h2>Downloads from each site</h2>
   <div id="sites"></div>
+  <h2>Your sites</h2>
+  <div id="yours"></div>
+  <div class="add">
+    <input id="newHost" type="text" placeholder="flightsim.to" spellcheck="false" aria-label="Site address">
+    <select id="newGame" aria-label="Game"><option value="">Open Modnip first</option></select>
+    <button id="addSite" type="button">Add</button>
+  </div>
+  <p class="hint">Mods you download from these sites go to the game you pick. Modnip can't check them for updates.</p>
   <p>Modnip needs to be installed. Badges and “Installed” only show while Modnip is open.</p>
   <script src="mods.js"></script>
   <script src="popup.js"></script>
