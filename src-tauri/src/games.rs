@@ -434,8 +434,10 @@ fn site_name(url: &str) -> String {
     .to_string()
 }
 
+/// Finds any game, including Windows-only ones that all() leaves out elsewhere, so settings
+/// and backups that mention them still load.
 pub fn by_key(key: &str) -> Option<&'static Game> {
-    all().into_iter().find(|g| g.key == key)
+    GAMES.iter().chain(CUSTOM.read().unwrap().iter().copied()).find(|g| g.key == key)
 }
 
 /// Games added by hand. Kept for the life of the app; replaced when the list changes.
