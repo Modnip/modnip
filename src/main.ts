@@ -2127,12 +2127,15 @@ function watchDownloadsSetting(): HTMLElement {
 
 /** Share one of your loadouts: a link anyone with Modnip can open, or a file. */
 async function shareLoadoutDialog(game: Game, name: string) {
-  const info = await call<{ link: string; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name });
+  const info = await call<{ link: string; short: boolean; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name });
   if (!info) return;
   const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
   field.addEventListener("focus", () => field.select());
   const close = modal(`Share “${name}”`, [
     el("p", {}, `Send this link to a friend. It opens a page showing the loadout's ${plural(info.included, "mod")}, with a button to open it in Modnip, where they can install the mods from their sites. No mod files are sent.`),
+    el("p", { class: "muted small" }, info.short
+      ? "The loadout's name and mod list are kept on modnip.app so the link can be short and show a preview in Discord, iMessage and other apps."
+      : "modnip.app couldn't be reached, so this is a long link that holds the whole loadout. It works the same."),
     field,
     info.leftOut.length ? el("p", { class: "note small" }, `Left out because they were added from a zip or folder, not a mod site: ${info.leftOut.join(", ")}.`) : null,
   ], [

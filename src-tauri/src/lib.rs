@@ -1599,6 +1599,10 @@ async fn resolve_links_for(app: &AppState, key: &str, links: Vec<creator::ModLin
 async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
     let input = input.trim();
     if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
+    if let Some(id) = share::short_id(input) {
+        let shared = share::fetch_short(&id).await?;
+        return open_shared(&app, &key, shared).await;
+    }
     if let Some(shared) = share::read(input) {
         return open_shared(&app, &key, shared).await;
     }
@@ -1636,7 +1640,10 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
 
 /// Which game a shared loadout link or file is for, so the window can switch to it.
 #[tauri::command]
-fn shared_game(input: String) -> Option<String> {
+async fn shared_game(input: String) -> Option<String> {
+    if let Some(id) = share::short_id(&input) {
+        return share::fetch_short(&id).await.ok().map(|s| s.g);
+    }
     let text = if Path::new(input.trim()).is_file() { std::fs::read_to_string(input.trim()).ok()? } else { input };
     share::read(&text).map(|s| s.g)
 }
@@ -1653,6 +1660,8 @@ async fn open_loadout_file(key: String, path: String, app: TauriState<'_, AppSta
 #[serde(rename_all = "camelCase")]
 struct ShareInfo {
     link: String,
+    /// A short modnip.app link; false when modnip.app couldn't be reached and the link holds the whole loadout.
+    short: bool,
     included: usize,
     /// Mods added by hand (not from a mod site), which can't be shared.
     left_out: Vec<String>,
@@ -1688,14 +1697,22 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
     Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods }, left_out))
 }
 
-/// A link that opens one of your loadouts in someone else's Modnip.
+/// A link that opens one of your loadouts in someone else's Modnip: a short modnip.app link,
+/// or, if modnip.app can't be reached, a long one that holds the whole loadout.
 #[tauri::command]
-fn share_loadout(key: String, name: String, app: TauriState<AppState>) -> CmdResult<ShareInfo> {
+async fn share_loadout(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<ShareInfo> {
     let (shared, left_out) = shared_loadout(&app, &key, &name)?;
     if shared.m.is_empty() {
         return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
     }
-    Ok(ShareInfo { link: shared.link(), included: shared.m.len(), left_out })
+    let (link, short) = match share::shorten(&shared).await {
+        Ok(url) => (url, true),
+        Err(e) => {
+            applog::info("share", &format!("No short link, using the long one: {e}"));
+            (shared.link(), false)
+        }
+    };
+    Ok(ShareInfo { link, short, included: shared.m.len(), left_out })
 }
 
 /// Save one of your loadouts as a file to send to someone.

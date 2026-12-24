@@ -68,6 +68,45 @@ pub fn page_url(site: &str, site_game: &str, id: &str) -> String {
     }
 }
 
+/// Short links (modnip.app/l/<id>): the loadout is kept on modnip.app, so the link is short and
+/// Discord, iMessage and the like can show a preview of it.
+pub const SHORT_PAGE: &str = "https://modnip.app/l/";
+const SHARE_API: &str = "https://modnip.app/api/share";
+
+/// The id in a short link, like "EgswHD7y" from "https://modnip.app/l/EgswHD7y".
+pub fn short_id(input: &str) -> Option<String> {
+    let input = input.trim();
+    let rest = ["https://modnip.app/l/", "http://modnip.app/l/", "https://www.modnip.app/l/", "modnip.app/l/"]
+        .iter()
+        .find_map(|p| input.strip_prefix(p))?;
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    (id.len() == 8 && rest[id.len()..].trim_start_matches('/').split(['?', '#']).next() == Some("")).then_some(id)
+}
+
+/// Save a loadout on modnip.app and get its short link.
+pub async fn shorten(shared: &Shared) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Made { url: Option<String>, error: Option<String> }
+    let res = crate::platforms::client().post(SHARE_API).timeout(std::time::Duration::from_secs(10)).json(shared).send().await.map_err(|e| e.to_string())?;
+    let made: Made = res.json().await.map_err(|e| e.to_string())?;
+    match (made.url, made.error) {
+        (Some(url), _) if url.starts_with(SHORT_PAGE) => Ok(url),
+        (_, Some(e)) => Err(e),
+        _ => Err("modnip.app didn't make a link.".into()),
+    }
+}
+
+/// The loadout behind a short link.
+pub async fn fetch_short(id: &str) -> Result<Shared, String> {
+    let res = crate::platforms::client().get(format!("{SHARE_API}/{id}")).timeout(std::time::Duration::from_secs(15)).send().await
+        .map_err(|_| "Couldn't reach modnip.app to open that loadout link. Check your internet connection.".to_string())?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("That loadout link doesn't exist. It may have been copied wrong.".into());
+    }
+    let s: Shared = res.json().await.map_err(|_| "modnip.app sent something that isn't a loadout.".to_string())?;
+    if s.v == 1 { Ok(s) } else { Err("That loadout was made by a newer Modnip.".into()) }
+}
+
 /// Read a shared loadout from a link (web page or modnip://), a bare code, or a file's text.
 pub fn read(input: &str) -> Option<Shared> {
     let input = input.trim();
@@ -181,6 +220,16 @@ pub fn unregister_scheme() {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_short_link_ids() {
+        assert_eq!(super::short_id("https://modnip.app/l/EgswHD7y").as_deref(), Some("EgswHD7y"));
+        assert_eq!(super::short_id(" modnip.app/l/EgswHD7y/ ").as_deref(), Some("EgswHD7y"));
+        assert_eq!(super::short_id("https://modnip.app/l/EgswHD7y?embed").as_deref(), Some("EgswHD7y"));
+        assert!(super::short_id("https://modnip.app/l/short").is_none());
+        assert!(super::short_id("https://evil.example/l/EgswHD7y").is_none());
+        assert!(super::short_id("https://modnip.app/l/EgswHD7y/extra").is_none());
+    }
+
     use super::*;
 
     fn sample() -> Shared {
