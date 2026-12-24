@@ -70,12 +70,12 @@ pub fn is_newer(latest: &str, installed: &str) -> bool {
 }
 
 /// Lowercase letters and digits only, for matching names loosely.
-fn squash(name: &str) -> String {
+pub fn squash(name: &str) -> String {
     name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
 }
 
 /// The part of a site id that names the mod, without a file or version.
-fn base_id(source: &str, id: &str) -> String {
+pub fn base_id(source: &str, id: &str) -> String {
     match source {
         "curseforge" => id.split(':').next().unwrap_or(id).to_string(),
         "thunderstore" => match platforms::split_thunderstore(id) {

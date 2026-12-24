@@ -24,6 +24,7 @@ mod keys;
 mod linker;
 mod minecraft;
 mod loaders;
+mod local;
 mod modinfo;
 mod nxm;
 mod platforms;
@@ -842,6 +843,21 @@ fn edit_preset(key: String, old: String, name: String, mods: Vec<String>, app: T
     finish(&app, &mut data, &key, Vec::new())
 }
 
+/// Add an installed mod to a loadout (from the browser extension's menu). If that loadout
+/// is the one in use, the mod is turned on too.
+#[tauri::command]
+fn add_mod_to_loadout(key: String, loadout: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    if !data.game_ref(&key).is_some_and(|g| g.presets.iter().any(|p| p.name == loadout)) {
+        return Err(format!("There's no loadout called \"{loadout}\" any more."));
+    }
+    add_to_loadout(&mut data, &key, &loadout, &name);
+    if data.game_ref(&key).is_some_and(|g| g.active_preset == loadout) {
+        service::use_preset(&mut data, &key, &loadout)?;
+    }
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 #[tauri::command]
 fn delete_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
@@ -1186,6 +1202,9 @@ struct CreatorDraft {
     mods: Vec<CreatorMod>,
     /// Links to mod sites Modnip doesn't know, or that weren't mod pages.
     found_links: usize,
+    /// A modpack's Minecraft version and loader ("1.20.1-fabric").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minecraft: Option<String>,
 }
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
@@ -1219,6 +1238,130 @@ fn games_for_mod_page(url: String) -> Option<ModPage> {
     let link = creator::parse_url(url.trim())?;
     let keys = games::all().into_iter().filter(|g| source_for_link(g, &link).is_ok()).map(|g| g.key.to_string()).collect();
     Some(ModPage { keys, site: link.site, id: link.id })
+}
+
+/// A collection or modpack page: which games it's for and its id on the site.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionPage {
+    keys: Vec<String>,
+    source: String,
+    id: String,
+    /// Nexus only lets other apps download collections for Premium accounts.
+    can_install: bool,
+}
+
+/// Read a Nexus collection or Modrinth modpack address.
+fn parse_collection_url(url: &str) -> Option<(String, String, String)> {
+    let rest = url.trim().strip_prefix("https://").or_else(|| url.trim().strip_prefix("http://"))?;
+    let rest = rest.split(['?', '#']).next()?;
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let host = parts.next()?.to_lowercase();
+    let path: Vec<&str> = parts.collect();
+    if host.ends_with("nexusmods.com") {
+        // nexusmods.com/games/<domain>/collections/<slug>, or nexusmods.com/<domain>/collections/<slug>
+        let path = if path.first() == Some(&"games") { &path[1..] } else { &path[..] };
+        if path.len() >= 3 && path[1] == "collections" && path[2].chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(("nexus".into(), path[0].to_lowercase(), path[2].to_string()));
+        }
+    } else if host.ends_with("modrinth.com") && path.len() >= 2 && path[0] == "modpack" {
+        return Some(("modrinth".into(), "minecraft".into(), path[1].to_lowercase()));
+    }
+    None
+}
+
+#[tauri::command]
+fn collection_for_page(url: String, app: TauriState<AppState>) -> Option<CollectionPage> {
+    let (site, site_game, id) = parse_collection_url(&url)?;
+    let probe = creator::ModLink { url: url.clone(), site: site.clone(), site_game, id: "1".into(), label: String::new(), group: String::new(), note: String::new() };
+    let keys: Vec<String> = games::all().into_iter().filter(|g| source_for_link(g, &probe).is_ok()).map(|g| g.key.to_string()).collect();
+    let info = key_info(&app);
+    let can_install = site != "nexus" || (info.nexus.is_some() && info.nexus_premium);
+    (!keys.is_empty()).then_some(CollectionPage { keys, source: site, id, can_install })
+}
+
+/// The mods in a Modrinth modpack's newest version, for the review screen.
+#[tauri::command]
+async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let (name, files, target) = platforms::modrinth_modpack(&slug).await?;
+    let found_links = files.len();
+    let links: Vec<creator::ModLink> = files
+        .into_iter()
+        .map(|id| creator::ModLink { url: format!("https://modrinth.com/mod/{id}"), site: "modrinth".into(), site_game: "minecraft".into(), id, label: String::new(), group: String::new(), note: String::new() })
+        .collect();
+    let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()) })
+}
+
+/// One game a mod page belongs to, as the browser extension shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageMatch {
+    key: String,
+    game: String,
+    installed: bool,
+    /// The installed mod's name in Modnip.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    version: String,
+    update: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    latest: String,
+    /// Every loadout of the game, and the ones this mod is in.
+    loadouts: Vec<String>,
+    in_loadouts: Vec<String>,
+}
+
+/// Which installed mod (if any) a mod page is, for one game.
+fn installed_from_page(origins: &std::collections::BTreeMap<String, state::Origin>, names: &[String], link: &creator::ModLink) -> Option<String> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if let Some((n, _)) = origins.iter().find(|(_, o)| {
+        o.source == link.site && (same(&modinfo::base_id(&o.source, &o.id), &link.id) || same(o.id.split(':').next().unwrap_or(""), &link.id))
+    }) {
+        return Some(n.clone());
+    }
+    // CurseForge and Modrinth pages name the mod by slug; Modnip keeps the site's number.
+    if matches!(link.site.as_str(), "curseforge" | "modrinth") {
+        let want = modinfo::squash(&link.id);
+        return names.iter().find(|n| modinfo::squash(&modinfo::without_version(n)) == want).cloned();
+    }
+    None
+}
+
+/// For the browser extension: which games each mod page belongs to, and whether it's installed.
+fn extension_lookup(handle: &tauri::AppHandle, urls: &[String]) -> serde_json::Value {
+    use tauri::Manager;
+    let app = handle.state::<AppState>();
+    let mut out = serde_json::Map::new();
+    let mut cache: std::collections::HashMap<&str, (std::collections::BTreeMap<String, state::Origin>, Vec<String>)> = Default::default();
+    for url in urls {
+        let Some(link) = creator::parse_url(url.trim()) else { continue };
+        let mut found = Vec::new();
+        for g in games::all().into_iter().filter(|g| source_for_link(g, &link).is_ok()) {
+            let (presets, set_up) = {
+                let data = app.data.lock().unwrap();
+                match data.game_ref(g.key) {
+                    Some(s) => (s.presets.clone(), true),
+                    None => (Vec::new(), false),
+                }
+            };
+            if !set_up {
+                continue;
+            }
+            let (origins, names) = cache.entry(g.key).or_insert_with(|| origins_and_names(&app, g.key));
+            let name = installed_from_page(origins, names, &link);
+            let (update, latest) = name.as_deref().and_then(|n| local::update_of(g.key, n)).unwrap_or_default();
+            let version = name.as_deref().and_then(|n| origins.get(n)).map(|o| o.version.clone()).unwrap_or_default();
+            let in_loadouts = name.as_deref().map(|n| presets.iter().filter(|p| p.mods.iter().any(|m| m == n)).map(|p| p.name.clone()).collect()).unwrap_or_default();
+            found.push(PageMatch {
+                key: g.key.into(), game: g.name.into(), installed: name.is_some(), name: name.unwrap_or_default(),
+                version, update, latest, loadouts: presets.iter().map(|p| p.name.clone()).collect(), in_loadouts,
+            });
+        }
+        out.insert(url.clone(), serde_json::to_value(found).unwrap_or_default());
+    }
+    serde_json::Value::Object(out)
 }
 
 /// Look up one mod page for a game: what the browser extension's "Open in Modnip" shows.
@@ -1303,7 +1446,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, name: None, mods, found_links })
+    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None })
 }
 
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
@@ -1314,7 +1457,7 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
     let links = shared.links();
     let found_links = links.len();
     let mods = resolve_links(app, key, links).await?;
-    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links })
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None })
 }
 
 /// Which game a shared loadout link or file is for, so the window can switch to it.
@@ -2007,6 +2150,7 @@ async fn check_mods(key: String, app: TauriState<'_, AppState>) -> CmdResult<Mod
     let game = game_or_err(&key)?;
     let (origins, names) = origins_and_names(&app, &key);
     let (mods, problems) = modinfo::check_game(game, &origins, &names, &key_info(&app)).await;
+    local::remember_updates(&key, &mods);
     Ok(ModCheck { mods, problems })
 }
 
@@ -2021,6 +2165,7 @@ async fn count_mod_updates(app: TauriState<'_, AppState>) -> CmdResult<std::coll
             continue;
         }
         let (mods, _) = modinfo::check_game(game, &origins, &names, &keys).await;
+        local::remember_updates(game.key, &mods);
         counts.insert(game.key.to_string(), mods.iter().filter(|m| m.update).count());
     }
     Ok(counts)
@@ -2147,6 +2292,7 @@ async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUp
             continue;
         }
         let (mods, _) = modinfo::check_game(game, &origins, &names, &keys).await;
+        local::remember_updates(game.key, &mods);
         let mut done = AutoUpdated { key: game.key.into(), game: game.name.into(), updated: Vec::new(), failed: Vec::new() };
         for m in mods.into_iter().filter(|m| m.update && m.update_id.is_some()) {
             if running() {
@@ -2464,6 +2610,10 @@ pub fn run() {
         })
         .setup(move |app| {
             {
+                let handle = app.handle().clone();
+                local::start(env!("CARGO_PKG_VERSION"), std::sync::Arc::new(move |urls: &[String]| extension_lookup(&handle, urls)));
+            }
+            {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     winstate::restore(&window);
@@ -2548,6 +2698,9 @@ pub fn run() {
             use_preset,
             edit_preset,
             delete_preset,
+            add_mod_to_loadout,
+            collection_for_page,
+            modrinth_modpack,
             get_settings,
             finish_setup,
             set_mods_root,
@@ -2592,6 +2745,28 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_collection_and_modpack_pages() {
+        assert_eq!(parse_collection_url("https://www.nexusmods.com/games/stardewvalley/collections/tckf0m?tab=mods"), Some(("nexus".into(), "stardewvalley".into(), "tckf0m".into())));
+        assert_eq!(parse_collection_url("https://next.nexusmods.com/skyrimspecialedition/collections/qdurkx"), Some(("nexus".into(), "skyrimspecialedition".into(), "qdurkx".into())));
+        assert_eq!(parse_collection_url("https://modrinth.com/modpack/Fabulously-Optimized/versions"), Some(("modrinth".into(), "minecraft".into(), "fabulously-optimized".into())));
+        assert_eq!(parse_collection_url("https://www.nexusmods.com/stardewvalley/mods/1915"), None);
+        assert_eq!(parse_collection_url("https://modrinth.com/mod/sodium"), None);
+    }
+
+    #[test]
+    fn matches_mod_pages_to_installed_mods() {
+        let mut origins = std::collections::BTreeMap::new();
+        origins.insert("Content Patcher".to_string(), state::Origin { source: "nexus".into(), id: "1915:12345".into(), ..Default::default() });
+        origins.insert("ModMenu".to_string(), state::Origin { source: "thunderstore".into(), id: "Owner-ModMenu-1.2.0".into(), ..Default::default() });
+        let names: Vec<String> = vec!["Content Patcher".into(), "ModMenu".into(), "Baganator-878".into()];
+        let at = |u: &str| installed_from_page(&origins, &names, &creator::parse_url(u).unwrap());
+        assert_eq!(at("https://www.nexusmods.com/stardewvalley/mods/1915").as_deref(), Some("Content Patcher"));
+        assert_eq!(at("https://thunderstore.io/c/valheim/p/Owner/ModMenu/").as_deref(), Some("ModMenu"));
+        assert_eq!(at("https://www.curseforge.com/wow/addons/baganator").as_deref(), Some("Baganator-878"));
+        assert_eq!(at("https://www.nexusmods.com/stardewvalley/mods/2400"), None);
+    }
 
     fn jars(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();

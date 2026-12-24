@@ -13,7 +13,27 @@ async function recent() {
   return recent.filter((r) => Date.now() - r.at < KEEP_FOR);
 }
 
-api.runtime.onMessage.addListener((msg, sender) => {
+// Modnip's read-only service on this PC: whether mods are installed, for badges and the button.
+const MODNIP = "http://127.0.0.1:47683";
+let offlineUntil = 0;
+
+async function lookup(urls) {
+  if (!Array.isArray(urls) || !urls.length || Date.now() < offlineUntil) return null;
+  try {
+    const res = await fetch(`${MODNIP}/v1/lookup`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls: urls.slice(0, 300).map(String) }), signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    return await res.json();
+  } catch {
+    offlineUntil = Date.now() + 15000; // Modnip isn't running: don't keep asking
+    return null;
+  }
+}
+
+api.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === "lookup") { lookup(msg.urls).then(reply); return true; }
   if (msg?.type !== "mod-page" || !msg.mod) return;
   (async () => {
     const list = (await recent()).filter((r) => r.mod.page !== msg.mod.page);
@@ -48,6 +68,18 @@ async function sendToModnip(link, tabId) {
   }
 }
 
+/** Ask on the page whether to send a download to Modnip; false if no page could ask. */
+async function askOnPage(tabId, msg) {
+  const tabs = [];
+  if (tabId != null) tabs.push(tabId);
+  const [active] = await api.tabs.query({ active: true, lastFocusedWindow: true });
+  if (active?.id != null && active.id !== tabId) tabs.push(active.id);
+  for (const id of tabs) {
+    try { if (await api.tabs.sendMessage(id, msg)) return true; } catch { /* no mod site open there */ }
+  }
+  return false;
+}
+
 api.downloads.onChanged.addListener(async (delta) => {
   if (delta.state?.current !== "complete") return;
   const { sendDownloads = true } = await api.storage.local.get("sendDownloads");
@@ -67,5 +99,10 @@ api.downloads.onChanged.addListener(async (delta) => {
   }
   if (!entry || entry.mod.site === "modrinth") return;
   const name = modName(entry.title) || file;
-  await sendToModnip(modnipLink("download", entry.mod.page, { file, name }), entry.tabId);
+  const link = modnipLink("download", entry.mod.page, { file, name });
+  // Each site: ask the first time, then always or never, as chosen (changeable in the popup).
+  const pref = (await api.storage.local.get(`send:${entry.mod.site}`))[`send:${entry.mod.site}`];
+  if (pref === "never") return;
+  if (pref !== "always" && await askOnPage(entry.tabId, { type: "ask-send", site: entry.mod.site, name, link })) return;
+  await sendToModnip(link, entry.tabId);
 });

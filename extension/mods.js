@@ -41,3 +41,23 @@ function modnipLink(kind, page, extra = {}) {
   return `modnip://${kind}?${q}`;
 }
 
+
+/** A Nexus collection or Modrinth modpack page, as { site, page }, or null. */
+function collectionPage(href) {
+  let u;
+  try { u = new URL(href); } catch { return null; }
+  if (u.protocol !== "https:") return null;
+  const host = u.hostname.toLowerCase();
+  let path = u.pathname.split("/").filter(Boolean);
+  if (host === "nexusmods.com" || host.endsWith(".nexusmods.com")) {
+    if (path[0] === "games") path = path.slice(1);
+    if (path.length >= 3 && path[1] === "collections" && /^[a-z0-9]+$/i.test(path[2]))
+      return { site: "nexus", page: `https://www.nexusmods.com/games/${path[0]}/collections/${path[2]}` };
+  } else if (host === "modrinth.com" && path.length >= 2 && path[0] === "modpack") {
+    return { site: "modrinth", page: `https://modrinth.com/modpack/${path[1]}` };
+  }
+  return null;
+}
+
+/** Site names for people. */
+const SITE_NAMES = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };

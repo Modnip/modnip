@@ -1860,14 +1860,14 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
 };
 type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
 type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
-type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean };
+type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean; heading?: string };
 
 /// "1.7.10-forge" → { version: "1.7.10", loader: "forge" }.
 function parseMcTarget(id?: string): { version: string; loader: string } | null {
@@ -1993,11 +1993,12 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
 }
 
 /** Open the review screen for a draft read from a video, a shared link or a file. */
-function openDraft(game: Game, d: CreatorDraft) {
+function openDraft(game: Game, d: CreatorDraft, heading?: string) {
   const v = d.video;
   creatorDialog(game, {
     title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
     videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
+    minecraft: d.minecraft, heading,
   }, Promise.resolve(d.mods));
 }
 
@@ -2091,7 +2092,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
 
 /** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
 async function openSharedLink(link: string) {
-  if (/^modnip:\/\/(mod|download)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
+  if (/^modnip:\/\/(mod|download|collection|video)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
   const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
   if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
   const game = games.find((g) => g.key === key);
@@ -2106,20 +2107,79 @@ async function openSharedLink(link: string) {
  * A link from the browser extension: modnip://mod?url=<mod page> opens the mod in Modnip;
  * modnip://download?url=<mod page>&file=<file name>&name=<mod> adds a download that just finished.
  */
+/** Pick which game a link is for: one found on this PC, the one open now, or ask. */
+async function pickGameFor(keys: string[], what: string): Promise<Game | undefined> {
+  let options = games.filter((g) => keys.includes(g.key));
+  if (options.some((g) => g.found)) options = options.filter((g) => g.found);
+  const game = options.find((g) => g.key === currentKey) ?? (options.length === 1 ? options[0] : undefined);
+  if (game || !options.length) return game;
+  const pick = await choiceDialog("Which game is it for?", `That ${what} fits more than one game.`, options.map((g) => [g.key, g.name]));
+  return options.find((g) => g.key === pick);
+}
+
+/** A Nexus collection or Modrinth modpack page, from the browser extension. */
+async function openCollectionLink(url: string, name: string) {
+  const page = await invoke<{ keys: string[]; source: string; id: string; canInstall: boolean } | null>("collection_for_page", { url }).catch(() => null);
+  if (!page) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
+  const game = await pickGameFor(page.keys, "collection");
+  if (!game) return;
+  await selectGame(game.key);
+  if (page.source === "modrinth") {
+    toast("Reading the modpack's mod list…");
+    try { openDraft(game, await invoke<CreatorDraft>("modrinth_modpack", { slug: page.id }), "Modrinth modpack"); }
+    catch (e) { toast(await logError("modpack", e), "warn"); }
+    return;
+  }
+  openCollection(game, { source: page.source, id: page.id, name: name || page.id, author: "", summary: "", image: null, modCount: 0, downloads: 0, pageUrl: url }, page.canInstall);
+}
+
+/** A video with mod links, from the browser extension: read it as a creator loadout. */
+async function openVideoLink(url: string, modPage: string) {
+  const page = await invoke<{ keys: string[] } | null>("games_for_mod_page", { url: modPage }).catch(() => null);
+  if (!page?.keys.length) { toast("Modnip doesn't manage mods for the games in that video.", "warn"); return; }
+  const game = await pickGameFor(page.keys, "video's mod list");
+  if (!game) return;
+  await selectGame(game.key);
+  tab = "creators"; renderMain();
+  toast("Reading the video's mod links…");
+  try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: url })); }
+  catch (e) { toast(await logError("creators", e), "warn"); }
+}
+
+/** Add a mod from its page to a loadout, installing it first if needed. */
+async function addPageToLoadout(game: Game, url: string, loadout: string) {
+  const found = await invoke<{ result: Result | null; problem: string | null }>("look_up_mod_page", { key: game.key, url })
+    .catch(async (e) => ({ result: null, problem: await logError("browser link", e) }));
+  const r = found.result;
+  if (!r) { toast(found.problem ?? "Modnip couldn't find that mod.", "warn"); return; }
+  let have = installedAs(r.source, r.id, r.name);
+  if (!have) {
+    if (!r.canInstall) { toast(`${r.name}: ${r.installNote ?? "Modnip can't download it."} Download it on the site first, then add it to “${loadout}”.`, "warn"); return; }
+    if (!await confirmDialog(`Install ${r.name}?`, `Modnip will install ${r.name} for ${game.name} and add it to your “${loadout}” loadout.`, "Install and add")) return;
+    await installResult(game, r);
+    have = installedAs(r.source, r.id, r.name);
+    if (!have) return;
+  }
+  const res = await call<Changed>("add_mod_to_loadout", { key: game.key, loadout, name: have.name });
+  if (res) { detail = res.detail; renderMain(); toast(`${have.name} added to “${loadout}”`); }
+}
+
 async function openSiteLink(link: string) {
   let u: URL;
   try { u = new URL(link); } catch { toast("That Modnip link couldn't be read.", "warn"); return; }
   const kind = (u.hostname || u.pathname.replace(/^\/+/, "").split(/[/?]/)[0]).toLowerCase();
+  if (kind === "collection") { openCollectionLink(u.searchParams.get("url") ?? "", (u.searchParams.get("name") ?? "").slice(0, 120)); return; }
+  if (kind === "video") { openVideoLink(u.searchParams.get("url") ?? "", u.searchParams.get("mod") ?? ""); return; }
   const page = await invoke<{ keys: string[]; site: string; id: string } | null>("games_for_mod_page", { url: u.searchParams.get("url") ?? "" }).catch(() => null);
   if (!page || !page.keys.length) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
-  // Prefer games found on this PC, then the one open now.
-  let options = games.filter((g) => page.keys.includes(g.key));
-  if (options.some((g) => g.found)) options = options.filter((g) => g.found);
-  let game = options.find((g) => g.key === currentKey) ?? (options.length === 1 ? options[0] : undefined);
-  if (!game) {
-    const pick = await choiceDialog("Which game is it for?", "That mod page fits more than one game.", options.map((g) => [g.key, g.name]));
-    game = options.find((g) => g.key === pick);
-    if (!game) return;
+  const forKey = u.searchParams.get("game");
+  const game = forKey && page.keys.includes(forKey) ? games.find((g) => g.key === forKey) : await pickGameFor(page.keys, "mod page");
+  if (!game) return;
+  const loadout = u.searchParams.get("loadout");
+  if (kind === "mod" && loadout) {
+    await selectGame(game.key);
+    addPageToLoadout(game, u.searchParams.get("url") ?? "", loadout.slice(0, 120));
+    return;
   }
   if (kind === "download") {
     const name = (u.searchParams.get("name") || u.searchParams.get("file") || "the mod").slice(0, 120);
@@ -2291,7 +2351,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
   const actions: HTMLElement[] = [];
   if (!info.fromList && !info.shared && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
   actions.push(button("Cancel", null, () => close()), save);
-  const close = modal(info.fromList ? info.title : info.shared ? "Shared loadout" : "New creator loadout", [
+  const close = modal(info.heading ?? (info.fromList ? info.title : info.shared ? "Shared loadout" : "New creator loadout"), [
     head,
     // A loadout from the shared list keeps its creator's name (the dialog's title).
     info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
@@ -2338,7 +2398,7 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean) {
   const actions = [button("Open on site", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button subtle")];
   if (canInstall) actions.push(installBtn);
   modal(c.name, [
-    el("p", { class: "muted small" }, [c.author && `by ${c.author}`, plural(c.modCount, "mod")].filter(Boolean).join(" · ")),
+    el("p", { class: "muted small" }, [c.author && `by ${c.author}`, c.modCount && plural(c.modCount, "mod")].filter(Boolean).join(" · ")),
     rows, status,
   ], actions, { wide: true });
 

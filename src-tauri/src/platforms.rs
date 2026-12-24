@@ -704,6 +704,57 @@ pub(crate) async fn modrinth_get(path: &str) -> Result<Value, String> {
     }
 }
 
+/// A Modrinth modpack's name, the Modrinth projects in its newest version, and its Minecraft
+/// version and loader. Files hosted elsewhere and the pack's own settings files are left out.
+pub async fn modrinth_modpack(slug: &str) -> Result<(String, Vec<String>, crate::minecraft::Target), String> {
+    let project = modrinth_get(&format!("/project/{slug}")).await?;
+    if project["project_type"].as_str() != Some("modpack") {
+        return Err("That Modrinth page isn't a modpack.".into());
+    }
+    let versions = modrinth_get(&format!("/project/{slug}/version")).await?;
+    let version = versions.get(0).ok_or("That modpack has no versions to download.")?;
+    let file = version["files"].as_array().and_then(|f| f.iter().find(|f| f["primary"].as_bool() == Some(true)).or(f.first())).ok_or("That modpack has no file.")?;
+    let url = file["url"].as_str().filter(|u| u.starts_with("https://cdn.modrinth.com/")).ok_or("That modpack's file isn't on Modrinth.")?;
+    let bytes = modrinth_client().get(url).send().await.map_err(err)?.bytes().await.map_err(err)?;
+    let index: Value = {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_ref())).map_err(|_| "That modpack's file couldn't be opened.".to_string())?;
+        let mut entry = zip.by_name("modrinth.index.json").map_err(|_| "That modpack's file has no mod list.".to_string())?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut text).map_err(err)?;
+        serde_json::from_str(&text).map_err(err)?
+    };
+    Ok((s(&project["title"]), modpack_projects(&index), modpack_target(&index).ok_or("That modpack doesn't say which Minecraft version it's for.")?))
+}
+
+/// Modrinth project ids from a modpack's file list (cdn.modrinth.com/data/<project>/versions/…).
+fn modpack_projects(index: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for f in index["files"].as_array().into_iter().flatten() {
+        if f["env"]["client"].as_str() == Some("unsupported") || !s(&f["path"]).starts_with("mods/") {
+            continue;
+        }
+        let id = f["downloads"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).find_map(|d| {
+            let rest = d.strip_prefix("https://cdn.modrinth.com/data/")?;
+            let id = rest.split('/').next()?;
+            (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+        });
+        if let Some(id) = id.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn modpack_target(index: &Value) -> Option<crate::minecraft::Target> {
+    let deps = &index["dependencies"];
+    let version = deps["minecraft"].as_str()?;
+    let loader = [("fabric-loader", "fabric"), ("quilt-loader", "quilt"), ("neoforge", "neoforge"), ("forge", "forge")]
+        .into_iter()
+        .find(|(k, _)| deps[*k].is_string())
+        .map(|(_, l)| l)?;
+    crate::minecraft::Target::new(version, loader)
+}
+
 fn need_target(keys: &KeyInfo) -> Result<&crate::minecraft::Target, String> {
     keys.minecraft.as_ref().ok_or_else(|| "Choose a Minecraft version first, at the top of the Minecraft page.".to_string())
 }
@@ -947,6 +998,30 @@ pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "reaches Modrinth"]
+    async fn modrinth_modpack_live() {
+        let (name, ids, target) = modrinth_modpack("fabulously-optimized").await.unwrap();
+        println!("{name}: {} mods for {}", ids.len(), target.id());
+        assert!(ids.len() > 5);
+    }
+
+    #[test]
+    fn reads_modrinth_modpack_index() {
+        let index = json!({
+            "dependencies": { "minecraft": "1.20.1", "fabric-loader": "0.15.0" },
+            "files": [
+                { "path": "mods/sodium.jar", "downloads": ["https://cdn.modrinth.com/data/AANobbMI/versions/abc/sodium.jar"] },
+                { "path": "mods/sodium-again.jar", "downloads": ["https://cdn.modrinth.com/data/AANobbMI/versions/def/x.jar"] },
+                { "path": "mods/server-only.jar", "env": { "client": "unsupported" }, "downloads": ["https://cdn.modrinth.com/data/SRV12345/versions/a/s.jar"] },
+                { "path": "mods/elsewhere.jar", "downloads": ["https://github.com/x/y/releases/download/1/e.jar"] },
+                { "path": "resourcepacks/pack.zip", "downloads": ["https://cdn.modrinth.com/data/RP123456/versions/a/p.zip"] }
+            ]
+        });
+        assert_eq!(modpack_projects(&index), vec!["AANobbMI".to_string()]);
+        assert_eq!(modpack_target(&index).map(|t| t.id()), Some("1.20.1-fabric".to_string()));
+    }
 
     #[test]
     fn picks_minecraft_files_by_version_and_loader() {

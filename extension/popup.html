@@ -3,20 +3,29 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { margin: 0; width: 280px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #2b2340; background: #fbfaff; }
+  body { margin: 0; width: 300px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #2b2340; background: #fbfaff; }
   header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 4px; font-weight: 700; font-size: 15px; }
   header img { width: 24px; height: 24px; border-radius: 6px; }
-  label { display: flex; gap: 8px; align-items: flex-start; padding: 8px 14px; cursor: pointer; }
+  #status { margin-left: auto; font-size: 11px; font-weight: 600; color: #6e6b78; }
+  #status.on { color: #1f7a45; }
+  label { display: flex; gap: 8px; align-items: flex-start; padding: 7px 14px; cursor: pointer; }
   label small { display: block; color: #6e6b78; }
   input { margin-top: 3px; accent-color: #6d5bd0; }
-  p { margin: 6px 14px 12px; color: #6e6b78; font-size: 12px; }
+  h2 { margin: 10px 14px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6e6b78; }
+  .site { display: flex; align-items: center; justify-content: space-between; padding: 4px 14px; }
+  select { font: inherit; padding: 2px 4px; border-radius: 6px; border: 1px solid #d8d3e8; background: #fff; }
+  p { margin: 8px 14px 12px; color: #6e6b78; font-size: 12px; }
 </style>
 </head>
 <body>
-  <header><img src="icons/32.png" alt="">Modnip</header>
-  <label><input type="checkbox" id="showButton"><span>Show “Open in Modnip” on mod pages<small>On Nexus Mods, CurseForge, Thunderstore and Modrinth.</small></span></label>
+  <header><img src="icons/32.png" alt="">Modnip<span id="status">Checking…</span></header>
+  <label><input type="checkbox" id="showButton"><span>Show the Modnip button on mod pages<small>Shows if you have the mod, opens it in Modnip, and adds it to a loadout. Also on collections, modpacks and YouTube videos with mod links.</small></span></label>
+  <label><input type="checkbox" id="showBadges"><span>Mark mods you have in lists<small>A small “In Modnip” badge in search results and on shared loadouts.</small></span></label>
   <label><input type="checkbox" id="sendDownloads"><span>Send finished mod downloads to Modnip<small>When you download a mod from its page, Modnip adds it to the right game.</small></span></label>
-  <p>Modnip needs to be installed. Your browser asks once before opening it.</p>
+  <h2>Downloads from each site</h2>
+  <div id="sites"></div>
+  <p>Modnip needs to be installed. Badges and “Installed” only show while Modnip is open.</p>
+  <script src="mods.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
