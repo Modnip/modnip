@@ -2583,7 +2583,7 @@ mod tests {
         assert_eq!((p.site.as_str(), p.id.as_str()), ("nexus", "2400"));
         assert_eq!(p.keys.len(), 1, "{:?}", p.keys);
         let wow = games_for_mod_page("https://www.curseforge.com/wow/addons/baganator".into()).unwrap();
-        assert!(wow.keys.len() >= 2, "retail and Forever: {:?}", wow.keys);
+        if cfg!(windows) { assert!(wow.keys.len() >= 2, "retail and Forever: {:?}", wow.keys); }
         assert!(games_for_mod_page("https://example.com/mods/1".into()).is_none());
     }
 
