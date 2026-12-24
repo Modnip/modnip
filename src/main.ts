@@ -31,7 +31,7 @@ type Game = {
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
-type Origin = { source: string; id: string; version: string };
+type Origin = { source: string; id: string; version: string; side?: string };
 type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
@@ -68,6 +68,11 @@ type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: 
 type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
   image: string | null; pageUrl: string; version: string; canInstall: boolean; installNote: string | null;
+  side?: string;
+};
+type ServerPlan = {
+  title: string; label: string; server: [string, string][]; clientOnly: string[]; playersToo: string[];
+  notDownloaded: string[]; handAdded: string[]; compose: string;
 };
 
 const STEAM_ART = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
@@ -80,6 +85,17 @@ const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: 
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
 const mcLoaderName = (id: string) => MC_LOADERS.find(([l]) => l === id)?.[1] ?? id;
+/** Where a Minecraft mod is needed, as Modrinth says. */
+const MC_SIDES: Record<string, [string, string]> = {
+  client: ["Client", "Only needed in your game. Servers don't need it."],
+  server: ["Server", "Only needed on a server. Players don't need it."],
+  both: ["Client + server", "Needed in your game and on the server, so friends joining need it too."],
+  either: ["Either", "Works in your game, on a server, or both."],
+};
+function sideTag(side?: string | null) {
+  const s = side ? MC_SIDES[side] : undefined;
+  return s ? el("span", { class: `side-tag side-${side}`, title: s[1] }, s[0]) : null;
+}
 
 let games: Game[] = [];
 let appVersion = "";
@@ -624,10 +640,71 @@ function minecraftCard(): HTMLElement {
         : "Every mod that's on has a file for this version.",
         fetch),
       step(false, "To play", el("span", {}, "Press Play to open the Minecraft Launcher, choose the ", el("strong", {}, name), " installation, and play.")),
+      step(false, "Playing on a server", "Servers need the same mods, minus the ones only for players' games. Modnip can copy them to a server's mods folder, or make a Docker Compose file that downloads them.",
+        button("Set up a server…", ICONS.folder, () => serverDialog(detail?.activePreset ?? null), "button small")),
     ),
     el("p", { class: "muted setup-foot" }, "Mods are made for one Minecraft version and one loader. Modnip keeps each mod's file for every version you use, so switching back needs no downloads, and each loadout remembers its version."),
   );
   return card;
+}
+
+/** Export a loadout (or the mods that are on) for a Minecraft server. */
+async function serverDialog(preset: string | null) {
+  const d = detail;
+  if (!d) return;
+  const source = el("select", { class: "select", "aria-label": "Which mods" },
+    el("option", { value: "", selected: !preset }, "Mods that are on"),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === preset }, `${p.name}${p.target ? ` · ${p.target}` : ""}`))) as HTMLSelectElement;
+  const body = el("div", { class: "server-plan" }, el("p", { class: "muted" }, "Asking Modrinth where each mod is needed…"));
+  const compose = el("textarea", { class: "text-input compose-text", readonly: true, rows: "12", spellcheck: "false", "aria-label": "Docker Compose file" }) as HTMLTextAreaElement;
+  let plan: ServerPlan | null = null;
+  const chosen = () => source.value || null;
+  const list = (title: string, names: string[], note = "") => names.length
+    ? el("div", { class: "plan-group" }, el("div", { class: "field-label" }, `${title} (${names.length})`), note ? el("p", { class: "muted small" }, note) : null, el("p", { class: "small" }, names.join(", ")))
+    : null;
+  const load = async () => {
+    body.replaceChildren(el("p", { class: "muted" }, "Asking Modrinth where each mod is needed…"));
+    try { plan = await invoke<ServerPlan>("minecraft_server_plan", { preset: chosen() }); }
+    catch (e) { body.replaceChildren(el("p", { class: "note" }, await logError("server", e))); return; }
+    compose.value = plan.compose;
+    body.replaceChildren(...[
+      el("p", {}, plan.server.length
+        ? `${plural(plan.server.length, "mod")} go on a ${plan.label} server.`
+        : "None of these mods go on a server."),
+      list("Friends need these too", plan.playersToo, "They're needed in each player's game as well as on the server. Share the loadout so everyone gets the same versions."),
+      list("Left off the server", plan.clientOnly, "Only needed in players' games."),
+      list("Not downloaded for this version yet", plan.notDownloaded, "The Compose file still gets them. To copy them to a folder, download them first from the Minecraft card."),
+      list("Added by hand", plan.handAdded, "Not from Modrinth, so the Compose file can't download them. Copying to a folder or a zip includes them."),
+      el("div", { class: "form-field" }, el("span", { class: "field-label" }, "Docker Compose file"),
+        el("p", { class: "muted small" }, "For the itzg/minecraft-server image: it downloads these mods from Modrinth, at these versions, each time the server starts. Setting EULA to TRUE means you accept the Minecraft EULA."),
+        compose,
+        el("div", { class: "row-buttons" },
+          button("Copy", null, async () => { await navigator.clipboard.writeText(compose.value); toast("Compose file copied"); }, "button small"),
+          button("Save…", null, async () => {
+            const path = await save({ defaultPath: "docker-compose.yml", filters: [{ name: "Docker Compose", extensions: ["yml", "yaml"] }] });
+            if (path && await call("save_text_file", { path, text: compose.value }) !== undefined) toast("Compose file saved");
+          }, "button small"))),
+    ].filter((x): x is HTMLDivElement | HTMLParagraphElement => !!x) as Node[]);
+  };
+  source.addEventListener("change", load);
+  const exportTo = async (zip: boolean) => {
+    const dest = zip
+      ? await save({ defaultPath: `${(plan?.title ?? "server").replace(/[\\/:*?"<>|]/g, "")} server mods.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] })
+      : await open({ directory: true, title: "Choose the server's mods folder" });
+    if (!dest || Array.isArray(dest)) return;
+    const msg = await call<string>("minecraft_server_export", { preset: chosen(), dest, zip });
+    if (msg) toast(msg);
+  };
+  let close = () => {};
+  close = modal("Set up a Minecraft server", [
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Which mods"), source),
+    body,
+  ], [
+    button("Done", null, () => close(), "button subtle"),
+    button("Save as zip…", null, () => exportTo(true), "button"),
+    button("Copy to a folder…", ICONS.folder, () => exportTo(false), "button primary"),
+  ], { wide: true });
+  load();
 }
 
 function minecraftVersionDialog(game: Game) {
@@ -1307,6 +1384,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
             missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
+            game.key === MINECRAFT ? sideTag(mod.origin?.side) : null,
             mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
           upd,
           ver,
@@ -1933,6 +2011,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
 
 /** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
 async function openSharedLink(link: string) {
+  if (/^modnip:\/\/(mod|download)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
   const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
   if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
   const game = games.find((g) => g.key === key);
@@ -1941,6 +2020,39 @@ async function openSharedLink(link: string) {
   tab = "creators"; renderMain();
   try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key, input: link })); }
   catch (e) { toast(await logError("creators", e), "warn"); }
+}
+
+/**
+ * A link from the browser extension: modnip://mod?url=<mod page> opens the mod in Modnip;
+ * modnip://download?url=<mod page>&file=<file name>&name=<mod> adds a download that just finished.
+ */
+async function openSiteLink(link: string) {
+  let u: URL;
+  try { u = new URL(link); } catch { toast("That Modnip link couldn't be read.", "warn"); return; }
+  const kind = (u.hostname || u.pathname.replace(/^\/+/, "").split(/[/?]/)[0]).toLowerCase();
+  const page = await invoke<{ keys: string[]; site: string; id: string } | null>("games_for_mod_page", { url: u.searchParams.get("url") ?? "" }).catch(() => null);
+  if (!page || !page.keys.length) { toast("Modnip doesn't manage mods for the game on that page.", "warn"); return; }
+  // Prefer games found on this PC, then the one open now.
+  let options = games.filter((g) => page.keys.includes(g.key));
+  if (options.some((g) => g.found)) options = options.filter((g) => g.found);
+  let game = options.find((g) => g.key === currentKey) ?? (options.length === 1 ? options[0] : undefined);
+  if (!game) {
+    const pick = await choiceDialog("Which game is it for?", "That mod page fits more than one game.", options.map((g) => [g.key, g.name]));
+    game = options.find((g) => g.key === pick);
+    if (!game) return;
+  }
+  if (kind === "download") {
+    const name = (u.searchParams.get("name") || u.searchParams.get("file") || "the mod").slice(0, 120);
+    const file = u.searchParams.get("file") ?? "";
+    if (await call("watch_download", { key: game.key, source: page.site, id: page.id, name, file }) !== undefined)
+      toast(`Adding ${name} to ${game.name} from Downloads`);
+    return;
+  }
+  await selectGame(game.key);
+  const found = await invoke<{ result: Result | null; problem: string | null }>("look_up_mod_page", { key: game.key, url: u.searchParams.get("url") })
+    .catch(async (e) => ({ result: null, problem: await logError("browser link", e) }));
+  if (found.result?.canInstall) resultDetails(game, found.result);
+  else toast(found.result?.installNote ? `${found.result.name}: ${found.result.installNote} Download it on the site, and Modnip adds it when the download finishes.` : (found.problem ?? "Modnip couldn't find that mod."), "warn");
 }
 
 /** Before opening a mod's page to download it by hand, offer to watch Downloads for it. */
@@ -1955,7 +2067,7 @@ async function openForDownload(game: Game, source: string, id: string, name: str
     if (c === "never" || c === "always") localStorage.setItem("watchDownloads", c);
     watch = c === "yes" || c === "always";
   }
-  if (watch && await call("watch_download", { key: game.key, source, id, name }) !== undefined) toast(`Watching Downloads for ${name}`);
+  if (watch && await call("watch_download", { key: game.key, source, id, name, file: null }) !== undefined) toast(`Watching Downloads for ${name}`);
   call("open_page", { url: pageUrl });
 }
 
@@ -2210,6 +2322,7 @@ async function resultDetails(game: Game, r: Result) {
       fact("Newest version", r.version || null),
       fact("Downloads", r.downloads ? fmt.format(r.downloads) : null),
       fact("From", site),
+      r.side && MC_SIDES[r.side] ? fact("Needed", MC_SIDES[r.side][1]) : null,
     ),
     deps,
   ];
@@ -2266,7 +2379,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
   },
     img,
     el("div", { class: "result-text" },
-      el("div", { class: "result-name" }, r.name, installed ? el("span", { class: "installed-badge" }, "Installed") : null),
+      el("div", { class: "result-name" }, r.name, sideTag(r.side), installed ? el("span", { class: "installed-badge" }, "Installed") : null),
       el("div", { class: "result-meta" }, meta),
       el("p", { class: "result-summary" }, r.summary),
       !r.canInstall && r.installNote ? el("p", { class: "result-note" }, r.installNote) : null,

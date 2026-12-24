@@ -35,6 +35,9 @@ pub struct Origin {
     /// Minecraft: the version of the mod kept for each Minecraft version and loader ("1.21.4-fabric").
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, String>,
+    /// Minecraft: where it's needed ("client", "server", "both" or "either"), from Modrinth.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub side: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

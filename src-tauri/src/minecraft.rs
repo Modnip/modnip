@@ -347,8 +347,83 @@ async fn get_json(url: &str) -> Result<Value, String> {
     resp.json().await.map_err(crate::platforms::err)
 }
 
+// Client and server
+
+/// Where a mod is needed, from Modrinth's `client_side` and `server_side`
+/// ("required", "optional", "unsupported" or "unknown"):
+/// "client" (only the player's game), "server" (only the server), "both", or "either"
+/// (works on one side alone). Empty when Modrinth doesn't say.
+pub fn side_of(client: &str, server: &str) -> &'static str {
+    match (client, server) {
+        (_, "unsupported") if client != "unsupported" => "client",
+        ("unsupported", _) if server != "unsupported" => "server",
+        ("required", "required") => "both",
+        ("required", "optional") => "client",
+        ("optional", "required") => "server",
+        ("optional", "optional") => "either",
+        _ => "",
+    }
+}
+
+/// The server's mods: everything not just for the player's game.
+pub fn for_server(side: &str) -> bool {
+    side != "client"
+}
+
+/// The `TYPE` the itzg/minecraft-server image uses for a loader.
+fn server_type(loader: &str) -> &'static str {
+    match loader {
+        "fabric" => "FABRIC",
+        "quilt" => "QUILT",
+        "neoforge" => "NEOFORGE",
+        "forge" => "FORGE",
+        _ => "VANILLA",
+    }
+}
+
+/// A Docker Compose file for the itzg/minecraft-server image that downloads the given
+/// Modrinth projects ("slug" or "slug:version") for the target at start-up.
+pub fn compose(title: &str, target: &Target, projects: &[String], hand_added: &[String]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# Minecraft server for \"{}\" ({}), made by Modnip.\n", title.replace(['\n', '\r', '"'], " "), target.label()));
+    out.push_str("# Setting EULA to TRUE means you accept the Minecraft EULA: https://aka.ms/MinecraftEULA\n");
+    if !hand_added.is_empty() {
+        out.push_str("# Not from Modrinth, so copy these into ./data/mods yourself:\n");
+        for n in hand_added {
+            out.push_str(&format!("#   {}\n", n.replace(['\n', '\r'], " ")));
+        }
+    }
+    out.push_str("services:\n  minecraft:\n    image: itzg/minecraft-server\n    container_name: minecraft\n    environment:\n");
+    out.push_str("      EULA: \"TRUE\"\n");
+    out.push_str(&format!("      TYPE: \"{}\"\n      VERSION: \"{}\"\n", server_type(&target.loader), target.version));
+    out.push_str("      MEMORY: \"4G\"\n");
+    if !projects.is_empty() {
+        out.push_str("      MODRINTH_PROJECTS: |-\n");
+        for p in projects {
+            out.push_str(&format!("        {p}\n"));
+        }
+    }
+    out.push_str("    ports:\n      - \"25565:25565\"\n    volumes:\n      - ./data:/data\n    restart: unless-stopped\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sides_and_server_compose() {
+        assert_eq!(side_of("required", "unsupported"), "client");
+        assert_eq!(side_of("unsupported", "required"), "server");
+        assert_eq!(side_of("required", "required"), "both");
+        assert_eq!(side_of("optional", "optional"), "either");
+        assert_eq!(side_of("unknown", "unknown"), "");
+        assert!(!for_server("client") && for_server("both") && for_server(""));
+        let t = Target::parse("1.21.4-fabric").unwrap();
+        let c = compose("My \"pack\"", &t, &["fabric-api:0.119.2+1.21.4".into(), "lithium".into()], &["mine.jar".into()]);
+        assert!(c.contains("TYPE: \"FABRIC\"") && c.contains("VERSION: \"1.21.4\""));
+        assert!(c.contains("        fabric-api:0.119.2+1.21.4\n        lithium\n"));
+        assert!(c.contains("#   mine.jar") && c.contains("My  pack "));
+    }
     use super::*;
 
     #[test]

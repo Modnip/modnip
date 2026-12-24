@@ -19,6 +19,9 @@ pub struct Watch {
     pub source: String,
     pub id: String,
     pub name: String,
+    /// The exact file name, when the browser extension said which download it is.
+    #[serde(default)]
+    pub file: Option<String>,
     #[serde(skip, default = "SystemTime::now")]
     pub since: SystemTime,
 }
@@ -37,8 +40,9 @@ pub fn folder() -> Option<PathBuf> {
 
 /// Start watching for one mod. Returns true when the watcher loop needs starting.
 pub fn add(mut watch: Watch) -> bool {
-    // A little slack, for a download that started just before the watch.
-    watch.since = SystemTime::now() - Duration::from_secs(5);
+    // A little slack, for a download that started just before the watch. The browser
+    // extension says once a download has finished, so give it longer (Modnip may be starting).
+    watch.since = SystemTime::now() - Duration::from_secs(if watch.file.is_some() { 120 } else { 5 });
     let mut list = WATCHES.lock().unwrap();
     list.retain(|w| !(w.watch.key == watch.key && w.watch.source == watch.source && w.watch.id == watch.id));
     list.push(Watching { watch, started: Instant::now() });
@@ -69,9 +73,14 @@ fn words(text: &str) -> Vec<String> {
 /// The watch a file most likely belongs to: the one sharing the most words with its name,
 /// or the only watch there is.
 fn best_match<'a>(file: &str, watches: &'a [Watching]) -> Option<&'a Watching> {
+    // A watch for an exact file (from the browser extension) takes only that file.
+    if let Some(w) = watches.iter().find(|w| w.watch.file.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(file))) {
+        return Some(w);
+    }
+    let watches: Vec<&Watching> = watches.iter().filter(|w| w.watch.file.is_none()).collect();
     let file_words = words(file);
     let score = |w: &Watching| words(&w.watch.name).iter().filter(|x| file_words.contains(x)).count();
-    let best = watches.iter().max_by_key(|w| score(w))?;
+    let best = *watches.iter().max_by_key(|w| score(w))?;
     if score(best) > 0 || watches.len() == 1 { Some(best) } else { None }
 }
 
@@ -134,7 +143,7 @@ mod tests {
     use super::*;
 
     fn watching(name: &str) -> Watching {
-        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), since: SystemTime::now() }, started: Instant::now() }
+        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), file: None, since: SystemTime::now() }, started: Instant::now() }
     }
 
     #[test]
@@ -145,6 +154,12 @@ mod tests {
         assert!(best_match("something-else.zip", &list).is_none(), "unclear with two watches");
         let one = vec![watching("Questie")];
         assert!(best_match("x7.zip", &one).is_some(), "the only watch takes it");
+        let mut exact = watching("Some mod");
+        exact.watch.file = Some("SomeMod-12-1-0.zip".into());
+        let list = vec![exact, watching("Questie")];
+        assert_eq!(best_match("somemod-12-1-0.zip", &list).unwrap().watch.name, "Some mod");
+        assert_eq!(best_match("Questie-9.zip", &list).unwrap().watch.name, "Questie");
+        assert!(best_match("x7.zip", &list).unwrap().watch.name == "Questie", "a watch for an exact file takes nothing else");
     }
 
     #[test]

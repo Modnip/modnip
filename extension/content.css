@@ -1,0 +1,15 @@
+.modnip-open {
+  position: fixed; right: 20px; bottom: 20px; z-index: 2147483000;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 10px 8px 12px; border-radius: 999px;
+  background: #2b2340; color: #fff !important; text-decoration: none !important;
+  font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); opacity: 0.92;
+}
+.modnip-open:hover { opacity: 1; background: #3c315b; }
+.modnip-open img { width: 18px; height: 18px; border-radius: 4px; }
+.modnip-hide {
+  margin-left: 2px; width: 20px; height: 20px; border: 0; border-radius: 50%;
+  background: transparent; color: #cfc6e6; font: 16px/18px system-ui, sans-serif; cursor: pointer;
+}
+.modnip-hide:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }

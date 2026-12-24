@@ -28,6 +28,14 @@ pub struct SearchResult {
     pub can_install: bool,
     /// Why it can't, when it can't.
     pub install_note: Option<String>,
+    /// Minecraft: where the mod is needed ("client", "server", "both" or "either").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+}
+
+/// Where a Modrinth project is needed, from its client_side and server_side.
+pub(crate) fn modrinth_side(p: &Value) -> String {
+    crate::minecraft::side_of(p["client_side"].as_str().unwrap_or(""), p["server_side"].as_str().unwrap_or("")).to_string()
 }
 
 pub(crate) fn client() -> reqwest::Client {
@@ -118,6 +126,7 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
         install_note: (!premium).then(|| {
             "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
         }),
+        side: None,
     }
 }
 
@@ -344,6 +353,7 @@ fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
         version: file.as_ref().map(|f| s(&f["filename"])).unwrap_or_default(),
         can_install: allowed && file_id.is_some(),
         install_note,
+        side: None,
     }
 }
 
@@ -415,6 +425,7 @@ fn thunderstore_result(p: &Value) -> Option<SearchResult> {
         version: s(&latest["version_number"]),
         can_install: true,
         install_note: None,
+        side: None,
     })
 }
 
@@ -601,6 +612,7 @@ fn modrinth_hit(h: &Value) -> SearchResult {
         version: String::new(),
         can_install: true,
         install_note: None,
+        side: Some(modrinth_side(h)).filter(|x| !x.is_empty()),
     }
 }
 
@@ -637,6 +649,7 @@ fn modrinth_project_result(p: &Value) -> SearchResult {
         version: String::new(),
         can_install: kind == "mod",
         install_note: (kind != "mod").then(|| "Modnip installs mods. This is another kind of Modrinth project, so get it from its page.".into()),
+        side: Some(modrinth_side(p)).filter(|x| !x.is_empty()),
     }
 }
 
