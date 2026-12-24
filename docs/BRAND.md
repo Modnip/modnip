@@ -29,9 +29,8 @@ Parsnip is Modnip's mascot (the name is a play on his). Keep him the same everyw
 
 - `public/brand/parsnip.png`: the portrait on navy (512×512, from the full-size original).
 - `public/brand/parsnip-cutout.png`: the same portrait with the navy removed, for animation (256×256).
-- `docs/brand/app-icon-1024.png`: the app icon master, his face on a rounded navy square. Every app icon size is made from it with `npx tauri icon docs/brand/app-icon-1024.png -o src-tauri/icons`.
-- `public/brand/icon.png`: the app icon at 128 px, used in the sidebar.
--
+- `docs/brand/app-icon.svg`: the app icon master, the Modnip logo (Parsnip's head as a white pixel mark, `#fdfcfe`) on a lavender circle (`#ab9ff2`). Every app icon size is made from it with `npx tauri icon docs/brand/app-icon.svg` (then delete the `android` and `ios` folders it adds). Until 0.12 the app icon was Parsnip's full-colour face on navy; that version is in the Git history.
+- `public/brand/icon.png`: the app icon at 128 px.
 - Don't blow up the small files; scale down from the originals instead.
 
 ## Prompt for new images of him
