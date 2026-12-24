@@ -38,7 +38,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -1556,7 +1556,7 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
     el("option", { value: "" }, d.presets.length ? "No loadout" : "No loadouts yet"),
-    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})`)),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.shared ? " · shared" : ""}`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
@@ -1579,6 +1579,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
       if (r) { applyChange(r); toast(`Updated ${active}`); }
     }, "button small"));
   }
+  actions.push(iconButton("Add a loadout someone shared", ICONS.plus, () => sharedLoadoutDialog(game), "icon-button subtle"));
   actions.push(button("Save as loadout", null, async () => {
     const name = await promptDialog("Save loadout", "Name", "", "Save");
     if (!name) return;
@@ -1866,7 +1867,7 @@ type CreatorEntry = {
 };
 type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
 type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
-type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string };
+type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean };
 
 /// "1.7.10-forge" → { version: "1.7.10", loader: "forge" }.
 function parseMcTarget(id?: string): { version: string; loader: string } | null {
@@ -1900,7 +1901,7 @@ function avatar(cr: Creator, cls: string): HTMLElement {
 function renderCreators(game: Game): HTMLElement[] {
   if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}. Add a loadout from a video link, or open one someone shared with you.`),
+    el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}, kept up to date for everyone. Add one from a video link.`),
     button("Add a loadout…", ICONS.plus, () => addLoadoutDialog(game), "button primary"),
   );
   let content: HTMLElement;
@@ -1996,17 +1997,17 @@ function openDraft(game: Game, d: CreatorDraft) {
   const v = d.video;
   creatorDialog(game, {
     title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
-    videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false,
+    videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
   }, Promise.resolve(d.mods));
 }
 
-/** Paste a video link, its description, or a shared loadout link; or open a loadout file. */
+/** Paste a video link or its description to make a creator loadout. */
 function addLoadoutDialog(game: Game) {
-  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link, description or loadout link",
-    placeholder: "https://www.youtube.com/watch?v=…\n\nor the video's description, or a shared Modnip loadout link" }) as HTMLTextAreaElement;
+  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link or description",
+    placeholder: "https://www.youtube.com/watch?v=…\n\nor the video's description" }) as HTMLTextAreaElement;
   const status = el("p", { class: "muted small" }, "");
   const busy = (on: boolean, text = "") => {
-    (read as HTMLButtonElement).disabled = on; (file as HTMLButtonElement).disabled = on;
+    (read as HTMLButtonElement).disabled = on;
     status.className = "muted small"; status.textContent = text;
   };
   const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("creators", e); };
@@ -2015,16 +2016,43 @@ function addLoadoutDialog(game: Game) {
     try { const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value }); close(); openDraft(game, d); }
     catch (e) { await fail(e); }
   }, "button primary");
+  const close = modal("Add a loadout", [
+    el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
+    el("p", { class: "muted small" }, "Got a loadout from a friend? Add it with the + next to Loadout on the Installed tab."),
+    input, status,
+  ], [button("Cancel", null, () => close()), read]);
+  input.focus();
+}
+
+/** Add a loadout someone shared: paste its link, or open its file. It's saved for you only. */
+function sharedLoadoutDialog(game: Game) {
+  const input = el("input", { class: "text-input", type: "text", spellcheck: "false", "aria-label": "Shared loadout link",
+    placeholder: "https://modnip.github.io/creator-loadouts/share/#…" }) as HTMLInputElement;
+  const status = el("p", { class: "muted small" }, "");
+  const busy = (on: boolean, text = "") => {
+    (read as HTMLButtonElement).disabled = on; (file as HTMLButtonElement).disabled = on;
+    status.className = "muted small"; status.textContent = text;
+  };
+  const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("loadouts", e); };
+  const show = (d: CreatorDraft) => {
+    if (d.video || d.name === null) { busy(false); status.className = "note warn small"; status.textContent = "That's not a shared Modnip loadout. Video links go in the Creators tab."; return; }
+    close(); openDraft(game, d);
+  };
+  const read = button("Open", null, async () => {
+    busy(true, "Reading the loadout…");
+    try { show(await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value })); }
+    catch (e) { await fail(e); }
+  }, "button primary");
   const file = button("Open file…", ICONS.folder, async () => {
     const path = await open({ multiple: false, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout", "json"] }] });
     if (typeof path !== "string") return;
     busy(true, "Reading the loadout…");
-    try { const d = await invoke<CreatorDraft>("open_loadout_file", { key: game.key, path }); close(); openDraft(game, d); }
+    try { show(await invoke<CreatorDraft>("open_loadout_file", { key: game.key, path })); }
     catch (e) { await fail(e); }
   }, "button subtle");
-  const close = modal("Add a loadout", [
-    el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
-    el("p", { class: "muted small" }, "A loadout link someone shared with you works here too, or open a .modnip-loadout file."),
+  input.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") (read as HTMLButtonElement).click(); });
+  const close = modal("Add a shared loadout", [
+    el("p", {}, "Paste the loadout link a friend sent you, or open the .modnip-loadout file. You'll see its mods before anything is installed, and it's saved as one of your own loadouts."),
     input, status,
   ], [file, button("Cancel", null, () => close()), read]);
   input.focus();
@@ -2069,7 +2097,7 @@ async function openSharedLink(link: string) {
   const game = games.find((g) => g.key === key);
   if (!game) { toast("That loadout is for a game this version of Modnip doesn't know.", "warn"); return; }
   await selectGame(key);
-  tab = "creators"; renderMain();
+  tab = "installed"; renderMain();
   try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key, input: link })); }
   catch (e) { toast(await logError("creators", e), "warn"); }
 }
@@ -2152,7 +2180,8 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
       const title = m.result?.name || m.link.label || m.link.id;
       const label = state.get(i) ?? (installed ? "Installed" : ready(m) ? "Ready to install" : m.problem ?? m.result?.installNote ?? "Download from the site");
       const box = el("input", { type: "checkbox", "aria-label": `Install ${title}` }) as HTMLInputElement;
-      box.checked = chosen.has(i) && !installed;
+      // Mods already installed go in the loadout too.
+      box.checked = (chosen.has(i) && !installed) || !!installed;
       box.disabled = !!installed || !ready(m);
       box.addEventListener("change", () => { box.checked ? chosen.add(i) : chosen.delete(i); update(); });
       out.push(el("li", { class: "mod-row" },
@@ -2210,7 +2239,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     const names = mods.map((m) => have(m)?.name).filter((n): n is string => !!n);
     delete status.dataset.busy;
     if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
-    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null });
+    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null, shared: !!info.shared });
     if (r) {
       detail = r.detail;
       close();
@@ -2260,9 +2289,9 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     ),
   );
   const actions: HTMLElement[] = [];
-  if (!info.fromList && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
+  if (!info.fromList && !info.shared && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
   actions.push(button("Cancel", null, () => close()), save);
-  const close = modal(info.fromList ? info.title : "New creator loadout", [
+  const close = modal(info.fromList ? info.title : info.shared ? "Shared loadout" : "New creator loadout", [
     head,
     // A loadout from the shared list keeps its creator's name (the dialog's title).
     info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
@@ -2595,7 +2624,7 @@ async function openSettings() {
       el("p", { class: "muted small" }, "If Modnip saves you time, you can buy Parsnip a treat. Donations are optional."),
       el("div", { class: "row-buttons" },
         button("Support on Ko-fi", ICONS.heart, () => call("open_page", { url: "https://ko-fi.com/modnip" }), "button small primary"),
-        button("modnip.app · coming soon", ICONS.globe, () => {}, "button small", true),
+        button("modnip.app", ICONS.globe, () => call("open_page", { url: "https://modnip.app" }), "button small"),
       ),
     el("h3", { class: "section-title" }, "Welcome screen"),
     el("p", { class: "muted small" }, "See the first-launch screen again, with Parsnip, the theme and the folder choices."),

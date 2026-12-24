@@ -808,7 +808,7 @@ fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResul
 
 /// Turn on exactly these mods and save them as a preset (used after installing a collection).
 #[tauri::command]
-fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
     data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
@@ -817,6 +817,11 @@ fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<
         let name = name.trim();
         if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == name) {
             p.creator = c.trim().to_string();
+        }
+    } else if shared == Some(true) {
+        let name = name.trim();
+        if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == name) {
+            p.shared = true;
         }
     }
     finish(&app, &mut data, &key, Vec::new())

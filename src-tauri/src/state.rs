@@ -25,6 +25,9 @@ pub struct Preset {
     /// creator's name: only its mods can be changed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub creator: String,
+    /// Added from a loadout link or file someone shared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 /// Where an installed mod came from, so the app can tell which version you have.

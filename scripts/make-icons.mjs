@@ -101,3 +101,5 @@ for (const s of [30, 44, 71, 89, 107, 142, 150, 284, 310]) files[`Square${s}x${s
 for (const [name, size] of Object.entries(files)) writeFileSync(`${icons}${name}.png`, png(size));
 writeFileSync(`${root}/public/brand/icon.png`, png(128));
 writeFileSync(`${root}/docs/brand/app-icon-1024.png`, png(1024));
+// The browser extension's toolbar, menu and store icons, and the in-page button's.
+for (const size of [16, 32, 48, 64, 128]) writeFileSync(`${root}/extension/icons/${size}.png`, png(size));

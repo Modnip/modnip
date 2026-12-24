@@ -1,26 +1,77 @@
 {
   "manifest_version": 3,
   "name": "Modnip",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Open mods in Modnip from Nexus Mods, CurseForge, Thunderstore and Modrinth, and add mods you download by hand to the right game.",
   "homepage_url": "https://github.com/Modnip/modnip",
-  "icons": { "32": "icons/32.png", "64": "icons/64.png", "128": "icons/128.png" },
-  "action": { "default_title": "Modnip", "default_popup": "popup.html", "default_icon": { "32": "icons/32.png", "64": "icons/64.png" } },
-  "permissions": ["downloads", "storage"],
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Modnip",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "storage"
+  ],
   "host_permissions": [
     "https://*.nexusmods.com/*",
     "https://*.curseforge.com/*",
     "https://thunderstore.io/*",
     "https://modrinth.com/*"
   ],
-  "background": { "service_worker": "background.js", "scripts": ["mods.js", "background.js"] },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": [
+      "mods.js",
+      "background.js"
+    ]
+  },
   "content_scripts": [
     {
-      "matches": ["https://*.nexusmods.com/*", "https://*.curseforge.com/*", "https://thunderstore.io/*", "https://modrinth.com/*"],
-      "js": ["mods.js", "content.js"],
-      "css": ["content.css"],
+      "matches": [
+        "https://*.nexusmods.com/*",
+        "https://*.curseforge.com/*",
+        "https://thunderstore.io/*",
+        "https://modrinth.com/*"
+      ],
+      "js": [
+        "mods.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle"
     }
   ],
-  "browser_specific_settings": { "gecko": { "id": "extension@modnip.app", "strict_min_version": "121.0" } }
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "extension@modnip.app",
+      "strict_min_version": "121.0"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/32.png",
+        "icons/64.png"
+      ],
+      "matches": [
+        "https://*.nexusmods.com/*",
+        "https://*.curseforge.com/*",
+        "https://thunderstore.io/*",
+        "https://modrinth.com/*"
+      ]
+    }
+  ]
 }
