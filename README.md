@@ -118,9 +118,21 @@ Modnip updates itself. When a new version is out, an **Update ready · Restart**
 
 **Nightly builds** are marked *Pre-release* on the Releases page. They have the newest features before they're finished. A nightly install updates to newer nightlies and to the next stable version; stable installs never get nightlies.
 
+### Linux (alpha)
+
+An early Linux build is on the [Releases](https://github.com/Modnip/modnip/releases) page as a pre-release.
+
+- **AppImage** (`Modnip_<version>_amd64.AppImage`): runs on most distributions, including Bazzite, SteamOS desktop mode and other immutable systems. Make it executable (file manager → Properties → Permissions → *Allow executing as program*, or `chmod +x`), then run it.
+- **.deb** (`Modnip_<version>_amd64.deb`): for Ubuntu, Debian, Linux Mint and Pop!_OS.
+- Finds Steam in `~/.steam/steam` and `~/.local/share/Steam`, with extra library drives. Windows games run through Proton work: mods go in the game's folder as usual, and games that keep mods under Documents (Farming Simulator) use the Documents folder inside the game's Proton prefix.
+- SMAPI is recognised both as the Linux version (native Stardew Valley) and the Windows version (Stardew Valley through Proton).
+- Not in the alpha yet: World of Warcraft, Halo and Freelancer; Nexus's *Mod Manager Download* button; signing in to network shares (point the backup folder at a share that's already mounted); automatic updates. API keys are kept in a file only your user can read, not in the system keyring.
+
 ## Build it
 
 Needs Rust (rustup), Node.js LTS, and the Visual Studio C++ build tools. WebView2 is already part of Windows 11.
+
+On Linux (or WSL with Ubuntu), install Tauri's libraries first: `sudo apt install build-essential curl wget file pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`. Then `npx tauri build --bundles appimage,deb` makes the AppImage and .deb (add `--config '{"bundle":{"createUpdaterArtifacts":false}}'` if you don't have the update signing key).
 
     npm install
     npm run tauri dev       # run with live reload while developing
@@ -213,7 +225,8 @@ Soon:
 Later:
 - Mod ratings that other Modnip users can see. Needs sign-in and somewhere shared to store them; a start could use reactions on the GitHub catalogue's entries.
 - Game servers: match a server's mods (for example Valheim or Minecraft) so friends joining get the same mods and versions.
-- Mac and Linux, including the Steam Deck (symlinks instead of junctions, Proton game paths).
+- Mac, and finishing Linux: the Steam Deck, Nexus's Mod Manager Download button (an nxm:// handler), network share sign-in, the system keyring for API keys, signed builds with automatic updates, and the Windows-only games through Wine or Lutris.
+- On Linux, guide setting up SMAPI for Stardew Valley run through Proton (the Windows SMAPI installer run inside the game's Proton prefix).
 - Minecraft Java and Bedrock with Modrinth, CurseForge modpacks, and other launchers (Epic, GOG, Xbox app, Prism).
 - List games in your Steam library that support mods, not just installed ones (needs a Steam Web API key).
 - Match existing mod or backup folders to games when their names don't follow Modnip's scheme.
