@@ -66,7 +66,7 @@ async function addPageScript(host) {
   const granted = await api.permissions.request({ origins: origins(host) }).catch(() => false);
   if (!granted) return; // Modnip asks instead
   await api.scripting.unregisterContentScripts({ ids: [scriptId(host)] }).catch(() => {});
-  await api.scripting.registerContentScripts([{ id: scriptId(host), matches: origins(host), js: ["mods.js", "sites.js"], css: ["content.css"], runAt: "document_idle", persistAcrossSessions: true }]).catch(() => {});
+  await api.scripting.registerContentScripts([{ id: scriptId(host), matches: origins(host), js: ["mods.js", "ui.js", "sites.js"], runAt: "document_idle", persistAcrossSessions: true }]).catch(() => {});
 }
 
 async function removePageScript(host) {

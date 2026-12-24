@@ -31,7 +31,7 @@
     const key = id && pages.length ? `${id}:${pages.length}` : null;
     if (key === shownFor) return;
     shownFor = key;
-    document.querySelector(".modnip-open")?.remove();
+    modnipLayer().querySelector(".modnip-open")?.remove();
     if (!key) return;
     const { showButton = true } = await ext.storage.local.get("showButton");
     if (!showButton) return;
@@ -50,7 +50,7 @@
     close.textContent = "×";
     close.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); b.remove(); });
     b.append(close);
-    document.body.append(b);
+    modnipLayer().append(b);
   }
 
   setInterval(update, 1500);

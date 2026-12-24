@@ -41,6 +41,7 @@ It only talks to Modnip on your own PC: `modnip://` links it opens, and question
 | `manifest.json` | Manifest V3. Permissions: `downloads` (to see finished downloads) and `storage` (settings and recent mod pages), on the four sites and Modnip's local service only. |
 | `mods.js` | Which mod or collection a page address is: the same rules Modnip uses for mod links. |
 | `content.js`, `content.css` | The Modnip button and loadout menu, the collection button, the "send to Modnip?" question, and opening links for the background script. |
+| `ui.js` | Puts the button, its menu and the questions in their own shadow root, so a site's styles can't stretch or restyle them. |
 | `badges.js` | The "In Modnip" badges next to links to mods you have. |
 | `youtube.js` | The button on YouTube videos with mod links. |
 | `background.js` | Asks Modnip's local service about mod pages, and matches a finished `.zip` or `.7z` download to the mod page it came from (the download's referrer, or the latest mod page on the same site), then opens `modnip://download?url=…&file=…&name=…`. |

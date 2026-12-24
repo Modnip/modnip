@@ -59,14 +59,20 @@ function loadoutMenu(wrap, mod, matches) {
     menu.append(a);
   }
   caret.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); menu.hidden = !menu.hidden; });
-  document.addEventListener("click", (e) => { if (!wrap.contains(e.target)) menu.hidden = true; });
+  document.addEventListener("click", (e) => { if (!e.composedPath().includes(wrap)) menu.hidden = true; });
   wrap.querySelector(".modnip-hide").before(caret);
   wrap.append(menu);
 }
 
+/** A version short enough for the button ("2.1.0"), or "" for long ones like file names (they stay in the tooltip). */
+function short(version) {
+  const v = String(version ?? "").replace(/\.(zip|7z|jar)$/i, "").trim();
+  return v.length <= 14 ? v : "";
+}
+
 async function showMod(mod) {
   const wrap = pill(modnipLink("mod", mod.page), "Open in Modnip", "Open this mod in Modnip");
-  document.body.append(wrap);
+  modnipLayer().append(wrap);
   const res = await api.runtime.sendMessage({ type: "lookup", urls: [mod.page] }).catch(() => null);
   const matches = res?.[mod.page];
   if (!matches || shown !== mod.page) return; // Modnip isn't running, or the page changed
@@ -74,13 +80,13 @@ async function showMod(mod) {
   const label = wrap.querySelector(".modnip-main span");
   if (have.some((m) => m.update)) {
     const m = have.find((x) => x.update);
-    label.textContent = m.latest ? `Update available · ${m.latest}` : "Update available";
+    label.textContent = short(m.latest) ? `Update available · ${short(m.latest)}` : "Update available";
     wrap.classList.add("update");
   } else if (have.length) {
-    label.textContent = have[0].version ? `Installed · ${have[0].version}` : "Installed in Modnip";
+    label.textContent = short(have[0].version) ? `Installed · ${short(have[0].version)}` : "Installed in Modnip";
     wrap.classList.add("installed");
   }
-  if (have.length) wrap.querySelector(".modnip-main").title = have.map((m) => `${m.game}: ${m.name}${m.version ? ` ${m.version}` : ""}`).join("\n");
+  if (have.length) wrap.querySelector(".modnip-main").title = have.map((m) => `${m.game}: ${m.name}${m.version ? ` ${m.version}` : ""}${m.update && m.latest ? ` (${m.latest} available)` : ""}`).join("\n");
   loadoutMenu(wrap, mod, matches);
 }
 
@@ -94,21 +100,21 @@ async function update() {
   const key = mod?.page ?? pack?.page ?? null;
   if (key === shown) return;
   shown = key;
-  document.querySelector(".modnip-open")?.remove();
+  modnipLayer().querySelector(".modnip-open")?.remove();
   if (!key) return;
   // Remember the mod page, so a download that starts from it can be matched to the mod.
   if (mod) api.runtime.sendMessage({ type: "mod-page", mod, title: document.title }).catch(() => {});
   const { showButton = true } = await api.storage.local.get("showButton");
   if (!showButton) return;
   if (mod) showMod(mod);
-  else document.body.append(pill(modnipLink("collection", pack.page, { name: pageName() }),
+  else modnipLayer().append(pill(modnipLink("collection", pack.page, { name: pageName() }),
     pack.site === "modrinth" ? "Open modpack in Modnip" : "Open collection in Modnip",
     "See this list's mods in Modnip and install the ones you're missing"));
 }
 
 /** Ask before sending a finished download to Modnip, the first time for each site. */
 function askToSend(msg) {
-  document.querySelector(".modnip-ask")?.remove();
+  modnipLayer().querySelector(".modnip-ask")?.remove();
   const box = document.createElement("div");
   box.className = "modnip-ask";
   const p = document.createElement("p");
@@ -130,7 +136,7 @@ function askToSend(msg) {
   const site = SITE_NAMES[msg.site] ?? msg.site;
   row.append(btn("Add", "once", true), btn(`Always for ${site}`, "always"), btn(`Never for ${site}`, "never"), btn("Not now", "no"));
   box.append(p, row);
-  document.body.append(box);
+  modnipLayer().append(box);
 }
 
 api.runtime.onMessage.addListener((msg, _sender, reply) => {

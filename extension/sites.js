@@ -32,7 +32,7 @@
   }
 
   function ask(msg, fit) {
-    document.querySelector(".modnip-ask")?.remove();
+    modnipLayer().querySelector(".modnip-ask")?.remove();
     const box = document.createElement("div");
     box.className = "modnip-ask";
     const p = document.createElement("p");
@@ -56,7 +56,7 @@
     row.append(btn(msg.games.length === 2 ? "Both" : "All of them", msg.games.map((g) => g.key), !!(fit && fit.length > 1)));
     row.append(btn("Not now", null, false));
     box.append(p, row, label);
-    document.body.append(box);
+    modnipLayer().append(box);
   }
 
   ext.runtime.onMessage.addListener((msg, _sender, reply) => {

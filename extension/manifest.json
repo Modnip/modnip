@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Modnip",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "See which mods you have in Modnip on Nexus Mods, CurseForge, Thunderstore and Modrinth, add mods to loadouts, and send downloads to the right game, from those sites, flightsim.to and sites you add.",
   "homepage_url": "https://modnip.app",
   "icons": {
@@ -53,6 +53,7 @@
       ],
       "js": [
         "mods.js",
+        "ui.js",
         "content.js",
         "badges.js"
       ],
@@ -67,10 +68,8 @@
       ],
       "js": [
         "mods.js",
+        "ui.js",
         "youtube.js"
-      ],
-      "css": [
-        "content.css"
       ],
       "run_at": "document_idle"
     },
@@ -81,10 +80,8 @@
       ],
       "js": [
         "mods.js",
+        "ui.js",
         "sites.js"
-      ],
-      "css": [
-        "content.css"
       ],
       "run_at": "document_idle"
     },
