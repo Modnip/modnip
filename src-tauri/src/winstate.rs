@@ -33,9 +33,22 @@ pub fn on_screen(saved: &Saved, screens: &[(i32, i32, u32, u32)]) -> bool {
 pub fn restore(window: &WebviewWindow) {
     let Some(saved) = load() else { return };
     let screens: Vec<_> = window.available_monitors().unwrap_or_default().iter()
-        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height)).collect();
+        .map(|m| { let a = m.work_area(); (a.position.x, a.position.y, a.size.width, a.size.height) }).collect();
     if on_screen(&saved, &screens) {
-        let _ = window.set_size(PhysicalSize::new(saved.width, saved.height));
+        // Never bigger than the screen it's on (older versions let the size creep up).
+        let (width, height) = screens.iter().find(|&&(x, y, w, h)| saved.x >= x && saved.x < x + w as i32 && saved.y >= y && saved.y < y + h as i32)
+            .map(|&(x, y, w, h)| {
+                // The saved size is the inside of the window; leave room for its frame and title bar.
+                let (fw, fh) = match (window.outer_size(), window.inner_size()) {
+                    (Ok(o), Ok(i)) => (o.width.saturating_sub(i.width), o.height.saturating_sub(i.height)),
+                    _ => (0, 0),
+                };
+                let room_w = (w as i32 - (saved.x - x) - fw as i32).max(400) as u32;
+                let room_h = (h as i32 - (saved.y - y) - fh as i32).max(300) as u32;
+                (saved.width.min(room_w), saved.height.min(room_h))
+            })
+            .unwrap_or((saved.width, saved.height));
+        let _ = window.set_size(PhysicalSize::new(width, height));
         let _ = window.set_position(PhysicalPosition::new(saved.x, saved.y));
     }
     if saved.maximized {
@@ -51,7 +64,9 @@ pub fn save(window: &WebviewWindow) {
         (Some(old), true) => Saved { maximized, ..old },
         (None, true) if minimized => return,
         _ => {
-            let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return };
+            // Inner size, because set_size sets the inner size: saving the outer size made the
+            // window grow by its frame every time Modnip opened.
+            let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
             Saved { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized }
         }
     };

@@ -343,8 +343,8 @@ function applyAppearance() {
 }
 applyAppearance();
 
-// Theme: the look used in light and dark. Modnip (warm clay), Lilac, Orbit (indigo, with its own type and corners), or Kettle (slate and blue, square and compact).
-const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["orbit", "Orbit"], ["kettle", "Kettle"], ["buddy", "Buddy"], ["nudge", "Nudge"], ["lounge", "Lounge"]] as const;
+// Theme: the look used in light and dark. Modnip (warm clay), Lilac, Kettle (slate and blue, square and compact).
+const PALETTES = [["modnip", "Modnip"], ["lilac", "Lilac"], ["kettle", "Kettle"], ["buddy", "Buddy"], ["nudge", "Nudge"], ["lounge", "Lounge"]] as const;
 type Palette = (typeof PALETTES)[number][0];
 let palette: Palette = PALETTES.find(([id]) => id === localStorage.getItem("palette"))?.[0] ?? "modnip";
 function applyPalette() {
