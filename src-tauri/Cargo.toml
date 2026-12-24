@@ -1,6 +1,6 @@
 [package]
 name = "modnip"
-version = "0.11.0"
+version = "0.12.0"
 description = "One place to manage game mods"
 authors = ["Modnip"]
 edition = "2024"
