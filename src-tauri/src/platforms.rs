@@ -379,6 +379,54 @@ fn cf_file_fits(game_versions: &[String], target: &crate::minecraft::Target) -> 
     if named.is_empty() { target.loader == "forge" } else { named.iter().any(|v| **v == target.loader) }
 }
 
+/// A full Minecraft release ("1.20.1", "26.4.1"), not a snapshot or pre-release.
+pub fn is_mc_release(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    (2..=3).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Add a (version, loader) pair; Quilt also loads Fabric mods.
+fn add_support(set: &mut std::collections::BTreeSet<(String, String)>, version: &str, loader: &str) {
+    if !is_mc_release(version) || !["forge", "fabric", "quilt", "neoforge"].contains(&loader) {
+        return;
+    }
+    set.insert((version.to_string(), loader.to_string()));
+    if loader == "fabric" {
+        set.insert((version.to_string(), "quilt".to_string()));
+    }
+}
+
+/// Every Minecraft release and loader a mod has files for, from Modrinth or CurseForge.
+pub async fn mc_support(source: &str, id: &str, cf_key: Option<&str>) -> Result<std::collections::BTreeSet<(String, String)>, String> {
+    let mut set = std::collections::BTreeSet::new();
+    match source {
+        "modrinth" => {
+            let v = modrinth_get(&format!("/project/{}/version", url_encode(id))).await?;
+            for ver in v.as_array().into_iter().flatten() {
+                for gv in ver["game_versions"].as_array().into_iter().flatten().filter_map(|g| g.as_str()) {
+                    for l in ver["loaders"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+                        add_support(&mut set, gv, l);
+                    }
+                }
+            }
+        }
+        "curseforge" => {
+            let key = cf_key.ok_or("Add a CurseForge API key in Settings → Mod sites.")?;
+            let v = curseforge_get(&format!("/v1/mods/{}", url_encode(id.split(':').next().unwrap_or(id))), key).await?;
+            add_cf_support(&mut set, &v["data"]);
+        }
+        _ => return Err("Only Modrinth and CurseForge mods can be checked.".into()),
+    }
+    Ok(set)
+}
+
+fn add_cf_support(set: &mut std::collections::BTreeSet<(String, String)>, m: &Value) {
+    for f in m["latestFilesIndexes"].as_array().into_iter().flatten() {
+        let loader = match f["modLoader"].as_u64() { Some(4) => "fabric", Some(5) => "quilt", Some(6) => "neoforge", _ => "forge" };
+        add_support(set, &s(&f["gameVersion"]), loader);
+    }
+}
+
 /// The newest file in a mod's own index for this target: (file id, file name).
 fn cf_mc_index(m: &Value, target: &crate::minecraft::Target) -> Option<(u64, String)> {
     let want = cf_loader_type(&target.loader).map(u64::from);

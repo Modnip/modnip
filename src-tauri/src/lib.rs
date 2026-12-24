@@ -1240,6 +1240,13 @@ fn games_for_mod_page(url: String) -> Option<ModPage> {
     Some(ModPage { keys, site: link.site, id: link.id })
 }
 
+/// Look up mod links again for another Minecraft version and loader (the review screen's version picker).
+#[tauri::command]
+async fn resolve_mod_links(key: String, links: Vec<creator::ModLink>, target: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
+    let target = minecraft::Target::parse(&target).ok_or("That Minecraft version couldn't be read.")?;
+    resolve_links_for(&app, &key, links, Some(target)).await
+}
+
 /// A collection or modpack page: which games it's for and its id on the site.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1291,6 +1298,79 @@ async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdRes
         .collect();
     let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
     Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()) })
+}
+
+/// A Minecraft mod to check versions for.
+#[derive(serde::Deserialize)]
+struct McModRef {
+    source: String,
+    id: String,
+    name: String,
+}
+
+/// A Minecraft version and loader, and how many of the mods have files for it.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct VersionFit {
+    /// "1.20.1-fabric"
+    target: String,
+    version: String,
+    loader: String,
+    count: usize,
+    total: usize,
+    /// Mods with no file for it.
+    missing: Vec<String>,
+}
+
+fn version_key(v: &str) -> Vec<u64> {
+    v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+/// The best versions for a set of mods: most mods first, then the newest version.
+fn best_fits(support: &[(String, std::collections::BTreeSet<(String, String)>)], loader: Option<&str>, limit: usize) -> Vec<VersionFit> {
+    let mut candidates: std::collections::BTreeSet<(String, String)> = Default::default();
+    for (_, s) in support {
+        candidates.extend(s.iter().filter(|(_, l)| loader.is_none_or(|w| w == l)).cloned());
+    }
+    let mut fits: Vec<VersionFit> = candidates
+        .into_iter()
+        .map(|(version, loader)| {
+            let missing: Vec<String> = support.iter().filter(|(_, s)| !s.contains(&(version.clone(), loader.clone()))).map(|(n, _)| n.clone()).collect();
+            VersionFit { target: format!("{version}-{loader}"), count: support.len() - missing.len(), total: support.len(), missing, version, loader }
+        })
+        .collect();
+    fits.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| version_key(&b.version).cmp(&version_key(&a.version))).then_with(|| a.loader.cmp(&b.loader)));
+    fits.truncate(limit);
+    fits
+}
+
+/// For Minecraft mods: which versions and loaders all (or most) of them have files for.
+#[tauri::command]
+async fn minecraft_versions_for(mods: Vec<McModRef>, loader: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    let cf = key_info(&app).curseforge;
+    let mods: Vec<McModRef> = mods.into_iter().filter(|m| is_mc_source(&m.source)).take(400).collect();
+    let mut support = Vec::new();
+    let mut unchecked = Vec::new();
+    // Eight at a time, so the sites aren't flooded.
+    for chunk in mods.chunks(8) {
+        let tasks: Vec<_> = chunk
+            .iter()
+            .map(|m| {
+                let (source, id, name, cf) = (m.source.clone(), m.id.clone(), m.name.clone(), cf.clone());
+                tauri::async_runtime::spawn(async move { (name, platforms::mc_support(&source, &id, cf.as_deref()).await) })
+            })
+            .collect();
+        for task in tasks {
+            match task.await {
+                Ok((name, Ok(s))) => support.push((name, s)),
+                Ok((name, Err(_))) => unchecked.push(name),
+                Err(_) => {}
+            }
+        }
+    }
+    support.sort_by(|a, b| a.0.cmp(&b.0));
+    let fits = best_fits(&support, loader.as_deref().filter(|l| !l.is_empty()), 12);
+    Ok(serde_json::json!({ "fits": fits, "unchecked": unchecked }))
 }
 
 /// One game a mod page belongs to, as the browser extension shows it.
@@ -2701,6 +2781,8 @@ pub fn run() {
             add_mod_to_loadout,
             collection_for_page,
             modrinth_modpack,
+            minecraft_versions_for,
+            resolve_mod_links,
             get_settings,
             finish_setup,
             set_mods_root,
@@ -2745,6 +2827,24 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_version_most_mods_fit() {
+        let set = |pairs: &[(&str, &str)]| pairs.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect::<std::collections::BTreeSet<_>>();
+        let support = vec![
+            ("A".to_string(), set(&[("1.20.1", "fabric"), ("1.21.1", "fabric"), ("1.21.4", "fabric")])),
+            ("B".to_string(), set(&[("1.20.1", "fabric"), ("1.21.1", "fabric")])),
+            ("C".to_string(), set(&[("1.20.1", "fabric"), ("1.21.1", "fabric"), ("1.20.1", "forge")])),
+        ];
+        let fits = best_fits(&support, None, 5);
+        assert_eq!(fits[0].target, "1.21.1-fabric");
+        assert_eq!(fits[0].count, 3);
+        assert_eq!(fits[1].target, "1.20.1-fabric");
+        assert_eq!(fits[2].target, "1.21.4-fabric");
+        assert_eq!(fits[2].missing, vec!["B".to_string(), "C".to_string()]);
+        assert!(best_fits(&support, Some("forge"), 5).iter().all(|f| f.loader == "forge"));
+        assert!(platforms::is_mc_release("26.4.1") && platforms::is_mc_release("1.20") && !platforms::is_mc_release("24w14a") && !platforms::is_mc_release("1.21-pre1"));
+    }
 
     #[test]
     fn reads_collection_and_modpack_pages() {

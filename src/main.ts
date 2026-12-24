@@ -1579,6 +1579,19 @@ function presetBar(game: Game, d: Detail): HTMLElement {
       if (r) { applyChange(r); toast(`Updated ${active}`); }
     }, "button small"));
   }
+  if (game.key === MINECRAFT) {
+    actions.push(iconButton(active ? `Find a Minecraft version for “${active}”` : "Find a Minecraft version for your mods", ICONS.search, async () => {
+      const inUse = d.presets.find((p) => p.name === active);
+      const refs = d.mods.filter((m) => m.origin && ["modrinth", "curseforge"].includes(m.origin.source) && (!inUse || inUse.mods.includes(m.name)))
+        .map((m) => ({ source: m.origin!.source, id: m.origin!.id, name: m.name }));
+      if (!refs.length) { toast("None of these mods are from Modrinth or CurseForge, so their versions can't be checked.", "warn"); return; }
+      const now = d.mcTarget ? `${d.mcTarget.version}-${d.mcTarget.loader}` : undefined;
+      const fit = await pickMinecraftVersion(refs, now);
+      if (!fit || fit.target === now) return;
+      const r = await call<Changed>("set_minecraft_target", { version: fit.version, loader: fit.loader });
+      if (r) { applyChange(r); toast(`Now playing ${fit.version} · ${mcLoaderName(fit.loader)}`); minecraftSwitched(game); }
+    }, "icon-button subtle"));
+  }
   actions.push(iconButton("Add a loadout someone shared", ICONS.plus, () => sharedLoadoutDialog(game), "icon-button subtle"));
   actions.push(button("Save as loadout", null, async () => {
     const name = await promptDialog("Save loadout", "Name", "", "Save");
@@ -1961,6 +1974,49 @@ function creatorPage(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
 }
 
 /// Says which Minecraft version a creator loadout is for, and that installing switches to it.
+type VersionFit = { target: string; version: string; loader: string; count: number; total: number; missing: string[] };
+type McModRef = { source: string; id: string; name: string };
+
+/** Check which Minecraft versions and loaders a set of mods has files for, and pick one. */
+function pickMinecraftVersion(mods: McModRef[], current?: string): Promise<VersionFit | null> {
+  return new Promise((resolve) => {
+    let picked: VersionFit | null = null;
+    const loader = el("select", { class: "select", "aria-label": "Mod loader" },
+      el("option", { value: "" }, "Any loader"),
+      ...MC_LOADERS.map(([id, label]) => el("option", { value: id, selected: !!current && current.endsWith(`-${id}`) }, label))) as HTMLSelectElement;
+    const list = el("ul", { class: "card mod-list version-fits" });
+    const status = el("p", { class: "muted small" }, "");
+    const run = async () => {
+      status.className = "muted small";
+      status.textContent = `Checking which versions ${plural(mods.length, "mod")} have files for…`;
+      list.replaceChildren();
+      try {
+        const r = await invoke<{ fits: VersionFit[]; unchecked: string[] }>("minecraft_versions_for", { mods, loader: loader.value || null });
+        status.textContent = r.unchecked.length ? `Couldn't check ${r.unchecked.join(", ")}, so ${r.unchecked.length === 1 ? "it isn't" : "they aren't"} counted.` : "";
+        if (!r.fits.length) { status.textContent = "None of these mods list a Minecraft version Modnip can use."; return; }
+        list.replaceChildren(...r.fits.map((f) => {
+          const all = f.count === f.total;
+          const row = el("li", { class: `mod-row clickable${all ? "" : " partial"}`, tabindex: "0", role: "button" },
+            el("span", { class: "mod-name" }, `${f.version} · ${mcLoaderName(f.loader)}`, f.target === current ? el("span", { class: "muted small" }, " · current") : null),
+            el("span", { class: `mod-state${all ? " ok" : " warn"}`, title: f.missing.join(", ") },
+              all ? `All ${plural(f.total, "mod")}` : `${f.count} of ${f.total} · no ${f.missing.slice(0, 3).join(", ")}${f.missing.length > 3 ? ` +${f.missing.length - 3}` : ""}`));
+          const choose = () => { picked = f; close(); };
+          row.addEventListener("click", choose);
+          row.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") choose(); });
+          return row;
+        }));
+      } catch (e) { status.className = "note warn small"; status.textContent = await logError("minecraft", e); }
+    };
+    loader.addEventListener("change", run);
+    const close = modal("Find a version for these mods", [
+      el("p", { class: "muted small" }, "Newest versions that the most mods have files for come first. Pick one to use it."),
+      el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Mod loader"), loader),
+      list, status,
+    ], [button("Cancel", null, () => close(), "button subtle")], { wide: true, onClose: () => resolve(picked) });
+    run();
+  });
+}
+
 function mcNote(id?: string): HTMLElement | null {
   const mc = parseMcTarget(id);
   if (!mc) return null;
@@ -2351,11 +2407,31 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
   const actions: HTMLElement[] = [];
   if (!info.fromList && !info.shared && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
   actions.push(button("Cancel", null, () => close()), save);
+  const noteBox = el("div", { class: "mc-fit" }, mcNote(info.minecraft));
+  if (game.key === MINECRAFT) {
+    noteBox.append(button("Find a version for all mods", ICONS.search, async () => {
+      if (!mods) return;
+      const refs = mods.filter((m) => m.result && ["modrinth", "curseforge"].includes(m.result.source)).map((m) => ({ source: m.result!.source, id: m.result!.id, name: m.result!.name }));
+      const fit = await pickMinecraftVersion(refs, info.minecraft ?? (detail?.mcTarget ? `${detail.mcTarget.version}-${detail.mcTarget.loader}` : undefined));
+      if (!fit) return;
+      info.minecraft = fit.target;
+      noteBox.firstElementChild?.matches("p") ? noteBox.firstElementChild.replaceWith(mcNote(fit.target)!) : noteBox.prepend(mcNote(fit.target)!);
+      const links = mods.map((m) => m.link);
+      mods = null;
+      rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "muted" }, `Looking up the mods for ${fit.version} · ${mcLoaderName(fit.loader)}…`)));
+      try {
+        const list = await invoke<CreatorMod[]>("resolve_mod_links", { key: game.key, links, target: fit.target });
+        mods = list; chosen.clear(); state.clear();
+        list.forEach((m, i) => { if (ready(m) && !have(m)) chosen.add(i); });
+        draw();
+      } catch (e) { rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "note warn small" }, await logError("creators", e)))); }
+    }, "button small subtle"));
+  }
   const close = modal(info.heading ?? (info.fromList ? info.title : info.shared ? "Shared loadout" : "New creator loadout"), [
     head,
     // A loadout from the shared list keeps its creator's name (the dialog's title).
     info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
-    mcNote(info.minecraft),
+    noteBox,
     rows,
     el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
     status,
