@@ -1072,6 +1072,20 @@ fn mod_local_info(key: String, name: String, app: TauriState<AppState>) -> CmdRe
     Ok(LocalMod { path: dir.to_string_lossy().to_string(), added, files, bytes })
 }
 
+/// Details of a mod from a search, before it's installed: the site's description and what it needs.
+#[tauri::command]
+async fn site_details(key: String, source: String, id: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<Option<modinfo::ModSiteInfo>> {
+    let game = game_or_err(&key)?;
+    let (_, names) = origins_and_names(&app, &key);
+    let one = std::collections::BTreeMap::from([(name, state::Origin { source, id, version: String::new() })]);
+    let (mods, problems) = modinfo::check_game(game, &one, &names, &key_info(&app)).await;
+    match mods.into_iter().next() {
+        Some(info) => Ok(Some(info)),
+        None if problems.is_empty() => Ok(None),
+        None => Err(problems[0].clone()),
+    }
+}
+
 /// Replace a mod with the newest version from its site, keeping its name and on/off state.
 #[tauri::command]
 async fn update_mod(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
@@ -1370,6 +1384,7 @@ pub fn run() {
             count_mod_updates,
             mod_local_info,
             update_mod,
+            site_details,
             open_mod_folder,
             check_loader_update,
             add_mod,

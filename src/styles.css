@@ -1253,3 +1253,8 @@ body:has(.overlay) .kofi-link { display: none; }
 .swatch-lounge span:nth-child(2) { background: #303137; }
 .swatch-lounge span:nth-child(3) { background: #7682f5; }
 .welcome-theme { margin-top: 10px; }
+
+/* Mod cards in Browse and Top mods open the mod when clicked. */
+.result.clickable { cursor: pointer; transition: border-color .12s, background .12s; }
+.result.clickable:hover { border-color: var(--accent); }
+.result.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

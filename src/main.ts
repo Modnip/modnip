@@ -1538,6 +1538,60 @@ async function runSearch(game: Game, query: string) {
   if (currentKey === game.key && tab === "browse") renderMain();
 }
 
+async function installResult(game: Game, r: Result) {
+  const installKey = `${r.source}:${r.id}`;
+  busy.add(installKey); renderMain();
+  const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
+  busy.delete(installKey);
+  if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); }
+  renderMain();
+}
+
+/** A mod from Browse or Top mods that Modnip can download: its details, what it needs, and Install. */
+async function resultDetails(game: Game, r: Result) {
+  const installed = !!installedAs(r.source, r.id, r.name);
+  const site = SOURCE_NAMES[r.source] ?? r.source;
+  const deps = el("div", {}, el("p", { class: "muted small" }, `Asking ${site} what it needs…`));
+  const fact = (label: string, value: string | null) => value ? el("div", { class: "fact" }, el("span", { class: "muted small" }, label), el("span", {}, value)) : null;
+  let close = () => {};
+  const body = [
+    el("div", { class: "details-head" },
+      r.image ? el("img", { class: "details-image", src: r.image, alt: "" }) : null,
+      el("div", {},
+        el("strong", { class: "details-title" }, r.name),
+        r.author ? el("p", { class: "muted small" }, `by ${r.author}`) : null,
+        installed ? el("span", { class: "installed-badge" }, "Installed") : null,
+      )),
+    r.summary ? el("p", { class: "details-summary" }, r.summary) : null,
+    el("div", { class: "facts" },
+      fact("Newest version", r.version || null),
+      fact("Downloads", r.downloads ? fmt.format(r.downloads) : null),
+      fact("From", site),
+    ),
+    deps,
+  ];
+  const actions = [
+    button(`Open on ${site}`, ICONS.arrow, () => call("open_page", { url: r.pageUrl }), "button"),
+    button(installed ? "Reinstall" : "Install", ICONS.download, () => { close(); installResult(game, r); }, installed ? "button" : "button primary"),
+  ];
+  close = modal(r.name, body, actions, { wide: true });
+  try {
+    const info = await invoke<ModSiteInfo | null>("site_details", { key: game.key, source: r.source, id: r.id, name: r.name });
+    const list = info?.dependencies ?? [];
+    if (info?.summary && info.summary !== r.summary) body[1]?.replaceWith(el("p", { class: "details-summary" }, info.summary));
+    deps.replaceChildren(...(list.length
+      ? [el("h3", { class: "section-title" }, "Needs"), el("ul", { class: "dep-list" }, ...list.map((d) => el("li", { class: "dep-row" },
+          el("span", { class: `dep-dot${d.installed || (d.loader && game.loader?.version) ? " ok" : ""}` }),
+          el("span", { class: "dep-name" }, d.name, d.required ? null : el("span", { class: "muted small" }, " · optional")),
+          el("span", { class: `dep-status${d.installed || d.loader ? " ok" : ""}` },
+            d.installed ? "Installed" : d.loader ? (game.loader?.version ? `${game.loader.name} ${game.loader.version} found` : "Mod loader") : "Not installed"),
+        )))]
+      : [el("p", { class: "muted small" }, info ? "The site lists nothing this mod needs." : "")]));
+  } catch (e) {
+    deps.replaceChildren(el("p", { class: "muted small" }, `Couldn't ask ${site} what it needs: ${e}`));
+  }
+}
+
 function resultCard(game: Game, r: Result): HTMLElement {
   const installed = !!installedAs(r.source, r.id, r.name);
   const installKey = `${r.source}:${r.id}`;
@@ -1546,16 +1600,18 @@ function resultCard(game: Game, r: Result): HTMLElement {
   const meta = [r.author && `by ${r.author}`, r.downloads ? `${fmt.format(r.downloads)} downloads` : "", r.version].filter(Boolean).join(" · ");
   const actions = el("div", { class: "result-actions" });
   if (r.canInstall) {
-    actions.append(button(busy.has(installKey) ? "Installing…" : installed ? "Reinstall" : "Install", ICONS.download, async () => {
-      busy.add(installKey); renderMain();
-      const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
-      busy.delete(installKey);
-      if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); }
-      renderMain();
-    }, installed ? "button small" : "button small primary", busy.has(installKey)));
+    actions.append(button(busy.has(installKey) ? "Installing…" : installed ? "Reinstall" : "Install", ICONS.download, () => installResult(game, r),
+      installed ? "button small" : "button small primary", busy.has(installKey)));
   }
   actions.append(button("View", ICONS.arrow, () => call("open_page", { url: r.pageUrl }), "button small subtle"));
-  return el("li", { class: "result" },
+  // The whole card opens the mod: its details when Modnip can download it, otherwise its page on the site.
+  const open = () => r.canInstall ? resultDetails(game, r) : call("open_page", { url: r.pageUrl });
+  return el("li", {
+    class: "result clickable", tabindex: "0", role: "button",
+    title: r.canInstall ? "Show details" : `Open on ${SOURCE_NAMES[r.source] ?? "the site"}`,
+    onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
+    onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
+  },
     img,
     el("div", { class: "result-text" },
       el("div", { class: "result-name" }, r.name, installed ? el("span", { class: "installed-badge" }, "Installed") : null),
