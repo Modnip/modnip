@@ -2224,7 +2224,15 @@ function baseId(source: string, id: string) {
 function installedAs(source: string, id: string, name: string): Mod | undefined {
   const want = baseId(source, id);
   return detail?.mods.find((m) => m.origin?.source === source && baseId(source, m.origin.id) === want)
-    ?? detail?.mods.find((m) => !m.origin && m.name.toLowerCase() === name.toLowerCase());
+    ?? detail?.mods.find((m) => !m.origin && [squashName(m.name), squashName(withoutVersion(m.name))].includes(squashName(name)));
+}
+
+const squashName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** A mod's name without the version a zip's name often ends with: "Syndicator-296-1-g7a8aa34" is Syndicator. */
+function withoutVersion(name: string): string {
+  const m = /^(.+?)[-_ ](?=[vV]?\d)/.exec(name);
+  return m ? m[1] : name;
 }
 
 async function openCollection(game: Game, c: Collection, canInstall: boolean) {
