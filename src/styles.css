@@ -1167,6 +1167,7 @@ body:has(.overlay) .kofi-link { display: none; }
 .creator-head-thumb { width: 128px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; }
 .creator-head-text { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .creator-head-text a { color: var(--accent); }
+.collection-mods.creator-mods { max-height: none; overflow: visible; }
 .creator-mods .creator-group { padding: 10px 14px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); list-style: none; }
 .creator-mods .mod-row input[type="checkbox"] { flex: none; margin: 0 4px 0 0; }
 .creator-note { font-weight: normal; }
