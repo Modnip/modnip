@@ -34,6 +34,29 @@ pub struct SearchResult {
     /// Minecraft: "mod", "resourcepack" or "shader".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Likes, endorsements or thumbs up, as the site counts them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub likes: Option<u64>,
+    /// When it was last updated (ISO 8601), when the site says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// The site's categories, and Minecraft loaders.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// A date the site gave, if it looks like one.
+fn date_of(v: &Value) -> Option<String> {
+    v.as_str().filter(|d| d.len() >= 10 && d.as_bytes()[4] == b'-').map(str::to_string)
+}
+
+/// Category names from a list of strings or of objects with a name, without loaders when those are shown apart.
+fn names_of(v: &Value, key: Option<&str>) -> Vec<String> {
+    v.as_array().into_iter().flatten()
+        .filter_map(|x| match key { Some(k) => x[k].as_str(), None => x.as_str() })
+        .map(str::to_string)
+        .take(6)
+        .collect()
 }
 
 /// Where a Modrinth project is needed, from its client_side and server_side.
@@ -101,7 +124,7 @@ pub(crate) async fn nexus_graphql(query: &str, variables: Value) -> Result<Value
 
 /// Search a game's mods. An empty search lists the most endorsed mods.
 async fn nexus_search(domain: &str, query: &str, premium: bool) -> Result<Vec<SearchResult>, String> {
-    const FIELDS: &str = "nodes { modId name summary author version downloads pictureUrl }";
+    const FIELDS: &str = "nodes { modId name summary author version downloads pictureUrl endorsements updatedAt category }";
     let v = if query.trim().is_empty() {
         let gql = format!("query($domain: String!) {{ mods(filter: {{ gameDomainName: [{{ value: $domain }}] }}, sort: [{{ endorsements: {{ direction: DESC }} }}], count: 25) {{ {FIELDS} }} }}");
         nexus_graphql(&gql, json!({ "domain": domain })).await?
@@ -131,6 +154,9 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
         }),
         side: None,
         kind: None,
+        likes: m["endorsements"].as_u64(),
+        updated: date_of(&m["updatedAt"]),
+        tags: m["category"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default(),
     }
 }
 
@@ -138,7 +164,7 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
 async fn nexus_by_ids(domain: &str, ids: &[String], premium: bool) -> Result<Vec<SearchResult>, String> {
     let list: Vec<Value> = ids.iter().filter_map(|i| i.parse::<u64>().ok()).map(|i| json!({ "gameDomain": domain, "modId": i })).collect();
     if list.is_empty() { return Ok(Vec::new()) }
-    let gql = "query($ids: [CompositeDomainWithIdInput!]!) { legacyModsByDomain(ids: $ids) { nodes { modId name summary author version downloads pictureUrl } } }";
+    let gql = "query($ids: [CompositeDomainWithIdInput!]!) { legacyModsByDomain(ids: $ids) { nodes { modId name summary author version downloads pictureUrl endorsements updatedAt category } } }";
     let v = nexus_graphql(gql, json!({ "ids": list })).await?;
     let nodes = v["data"]["legacyModsByDomain"]["nodes"].as_array().cloned().unwrap_or_default();
     Ok(nodes.iter().map(|m| nexus_result(domain, m, premium)).collect())
@@ -362,6 +388,9 @@ fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
         install_note,
         side: None,
         kind: None,
+        likes: m["thumbsUpCount"].as_u64().filter(|n| *n > 0),
+        updated: date_of(&m["dateModified"]),
+        tags: names_of(&m["categories"], Some("name")),
     }
 }
 
@@ -474,6 +503,9 @@ fn curseforge_mc_result(m: &Value, target: &crate::minecraft::Target) -> SearchR
         install_note,
         side: (kind != "mod").then(|| "client".to_string()),
         kind: Some(kind.to_string()),
+        likes: m["thumbsUpCount"].as_u64().filter(|n| *n > 0),
+        updated: date_of(&m["dateModified"]),
+        tags: names_of(&m["categories"], Some("name")),
     }
 }
 
@@ -601,6 +633,9 @@ fn thunderstore_result(p: &Value) -> Option<SearchResult> {
         install_note: None,
         side: None,
         kind: None,
+        likes: p["rating_score"].as_u64(),
+        updated: date_of(&p["date_updated"]),
+        tags: names_of(&p["categories"], None),
     })
 }
 
@@ -854,6 +889,9 @@ fn modrinth_hit(h: &Value) -> SearchResult {
         install_note: None,
         side: Some(modrinth_side(h)).filter(|x| !x.is_empty()),
         kind: Some(kind.to_string()),
+        likes: h["follows"].as_u64(),
+        updated: date_of(&h["date_modified"]),
+        tags: names_of(&h["display_categories"], None),
     }
 }
 
@@ -872,7 +910,10 @@ async fn modrinth_search(query: &str, target: &crate::minecraft::Target, kind: &
     }.to_string();
     let index = if query.trim().is_empty() { "downloads" } else { "relevance" };
     let v = modrinth_get(&format!("/search?limit=30&index={index}&query={}&facets={}", url_encode(query.trim()), url_encode(&facets))).await?;
-    Ok(v["hits"].as_array().cloned().unwrap_or_default().iter().map(modrinth_hit).collect())
+    // Projects can be several things; show them as what was searched for (a data pack that's also a mod).
+    Ok(v["hits"].as_array().cloned().unwrap_or_default().iter().map(modrinth_hit)
+        .map(|mut r| { if kind != "mod" { r.kind = Some(kind.to_string()); r.side = Some(if kind == "datapack" { "server" } else { "client" }.to_string()); } r })
+        .collect())
 }
 
 /// Modrinth projects by id or slug, as search results.
@@ -898,10 +939,13 @@ fn modrinth_project_result(p: &Value) -> SearchResult {
         image: p["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
         page_url: format!("https://modrinth.com/{kind}/{slug}"),
         version: String::new(),
-        can_install: matches!(kind, "mod" | "resourcepack" | "shader"),
-        install_note: (!matches!(kind, "mod" | "resourcepack" | "shader")).then(|| "Modnip installs mods, resource packs and shaders. This is another kind of Modrinth project, so get it from its page.".into()),
+        can_install: matches!(kind, "mod" | "resourcepack" | "shader" | "datapack"),
+        install_note: (!matches!(kind, "mod" | "resourcepack" | "shader" | "datapack")).then(|| "Modnip installs mods, resource packs, shaders and data packs. This is another kind of Modrinth project, so get it from its page.".into()),
         side: Some(modrinth_side(p)).filter(|x| !x.is_empty()),
         kind: Some(modrinth_kind(kind).to_string()),
+        likes: p["followers"].as_u64(),
+        updated: date_of(&p["updated"]),
+        tags: { let mut t = names_of(&p["categories"], None); t.extend(names_of(&p["loaders"], None)); t.dedup(); t },
     }
 }
 
@@ -917,6 +961,22 @@ pub struct ModrinthFile {
     pub kind: String,
 }
 
+/// The file of one kind: a project can be both a mod and a data pack (or resource pack).
+pub async fn modrinth_file_as(project: &str, target: &crate::minecraft::Target, kind: &str) -> Result<Option<ModrinthFile>, String> {
+    let loaders: &[&str] = match kind {
+        "resourcepack" => &["minecraft"],
+        "shader" => &["iris", "optifine", "canvas", "vanilla"],
+        "datapack" => &["datapack"],
+        _ => return modrinth_file(project, target).await,
+    };
+    if let Some(f) = modrinth_file_with(project, loaders, Some(&target.version), kind).await? {
+        return Ok(Some(f));
+    }
+    // Packs made for another version usually still load; data packs are stricter, so only resource packs and shaders.
+    if kind == "datapack" { return Ok(None); }
+    modrinth_file_with(project, loaders, None, kind).await
+}
+
 pub async fn modrinth_file(project: &str, target: &crate::minecraft::Target) -> Result<Option<ModrinthFile>, String> {
     if let Some(f) = modrinth_file_with(project, &[target.loader.as_str()], Some(&target.version), "mod").await? {
         return Ok(Some(f));
@@ -926,6 +986,7 @@ pub async fn modrinth_file(project: &str, target: &crate::minecraft::Target) -> 
     let (kind, loaders): (&str, &[&str]) = match p["project_type"].as_str() {
         Some("resourcepack") => ("resourcepack", &["minecraft"]),
         Some("shader") => ("shader", &["iris", "optifine", "canvas", "vanilla"]),
+        Some("datapack") => ("datapack", &["datapack"]),
         _ => return Ok(None),
     };
     if let Some(f) = modrinth_file_with(project, loaders, Some(&target.version), kind).await? {
@@ -979,7 +1040,7 @@ pub struct KeyInfo {
 }
 
 fn mc_kind(keys: &KeyInfo) -> &str {
-    match keys.mc_kind.as_str() { "resourcepack" | "shader" => keys.mc_kind.as_str(), _ => "mod" }
+    match keys.mc_kind.as_str() { "resourcepack" | "shader" | "datapack" => keys.mc_kind.as_str(), _ => "mod" }
 }
 
 pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<SearchResult>, String> {

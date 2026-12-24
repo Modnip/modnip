@@ -31,7 +31,7 @@ type Game = {
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
-type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string>; kind?: string };
+type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string>; kind?: string; world?: string };
 type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
@@ -68,7 +68,7 @@ type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: 
 type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
   image: string | null; pageUrl: string; version: string; canInstall: boolean; installNote: string | null;
-  side?: string; kind?: string;
+  side?: string; kind?: string; likes?: number; updated?: string; tags?: string[];
 };
 type ServerPlan = {
   title: string; label: string; server: [string, string][]; clientOnly: string[]; playersToo: string[];
@@ -93,16 +93,27 @@ const MC_SIDES: Record<string, [string, string]> = {
   either: ["Either", "Works in your game, on a server, or both."],
 };
 // Minecraft: mods, resource packs and shaders.
-const MC_KINDS: [string, string][] = [["mod", "Mods"], ["resourcepack", "Resource packs"], ["shader", "Shaders"]];
-const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", shader: "Shader" };
+const MC_KINDS: [string, string][] = [["mod", "Mods"], ["resourcepack", "Resource packs"], ["datapack", "Data packs"], ["shader", "Shaders"]];
+const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", shader: "Shader", datapack: "Data pack" };
 /** What Browse and Top mods look for on Minecraft. */
 let mcKind = "mod";
+/** Settings → Profile: your display name and picture. */
+let profile: { name: string; avatar: string | null } = { name: "", avatar: null };
+invoke<{ name: string; avatar: string | null }>("get_profile").then((p) => { profile = p; }).catch(() => {});
 /** Which type the Minecraft Installed list shows ("all", "mod", "resourcepack", "shader"). */
 let mcShown = "all";
 const kindOf = (m: { origin?: Origin | null }) => m.origin?.kind || "mod";
 
-function kindTag(kind?: string | null) {
-  return kind && MC_KIND_ONE[kind] ? el("span", { class: "side-tag kind-tag" }, MC_KIND_ONE[kind]) : null;
+function kindTag(kind?: string | null, world?: string | null) {
+  if (!kind || !MC_KIND_ONE[kind]) return null;
+  return el("span", { class: "side-tag kind-tag", title: world ? `In the world “${world}”` : "" }, world ? `${MC_KIND_ONE[kind]} · ${world}` : MC_KIND_ONE[kind]);
+}
+
+/** Which world a data pack goes in: one of the worlds in Minecraft's saves folder. */
+async function pickWorld(game: Game, what: string): Promise<string | null> {
+  const worlds = (await invoke<string[]>("mc_worlds", { key: game.key }).catch(() => [])) ?? [];
+  if (!worlds.length) { toast("Data packs go in a world, and Minecraft has no worlds yet. Make one in Minecraft first.", "warn"); return null; }
+  return choiceDialog("Which world is it for?", `A data pack works in one world. Choose where ${what} goes. Newest played first.`, worlds.slice(0, 8).map((w) => [w, w]));
 }
 
 /** Mods, Resource packs, Shaders: for Browse and Top mods on Minecraft. */
@@ -188,6 +199,7 @@ const ICONS = {
   gear: "M8.58 4.27L8.93 2.48L11.07 2.48L11.42 4.27L13.04 4.95L14.56 3.92L16.08 5.44L15.05 6.96L15.73 8.58L17.52 8.93L17.52 11.07L15.73 11.42L15.05 13.04L16.08 14.56L14.56 16.08L13.04 15.05L11.42 15.73L11.07 17.52L8.93 17.52L8.58 15.73L6.96 15.05L5.44 16.08L3.92 14.56L4.95 13.04L4.27 11.42L2.48 11.07L2.48 8.93L4.27 8.58L4.95 6.96L3.92 5.44L5.44 3.92L6.96 4.95L8.58 4.27|M10 7.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5",
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
+  eye: "M2.5 10S5.5 4.5 10 4.5 17.5 10 17.5 10 14.5 15.5 10 15.5 2.5 10 2.5 10ZM10 12.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8Z",
   share: "M10 3v9M6.5 6.5L10 3l3.5 3.5M5 10v6h10v-6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
@@ -1270,8 +1282,10 @@ function renderMain() {
     toolbar.append(button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button primary"));
   }
   toolbar.append(
-    button("Add zip", ICONS.zip, () => addMod(game, false)),
-    button("Add folder", ICONS.plus, () => addMod(game, true)),
+    // Minecraft keeps files as they are (.jar mods, .zip packs), so there's no folder to add.
+    ...(game.key === MINECRAFT
+      ? [button("Add file", ICONS.zip, () => addMod(game, false))]
+      : [button("Add zip", ICONS.zip, () => addMod(game, false)), button("Add folder", ICONS.plus, () => addMod(game, true))]),
     el("div", { class: "toolbar-spacer" }),
   );
   if (game.modSites.length) toolbar.append(modSiteButton(game));
@@ -1397,7 +1411,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     parts.push(el("div", { class: "card empty-list" },
       el("p", { class: "empty-title" }, "No mods yet"),
       el("p", { class: "empty-body" }, game.sources.length
-        ? "Find some in Browse mods, drag a zip here, or use Add zip."
+        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : "Find some in Browse mods, drag a zip here, or use Add zip.")
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
       canImport(game) ? el("div", { class: "row-buttons center" }, button(game.key === "freelancer" ? "Import your Freelancer Mod Manager mods" : "Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
     ));
@@ -1468,7 +1482,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
             missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
-            game.key === MINECRAFT ? kindTag(mod.origin?.kind) : null,
+            game.key === MINECRAFT ? kindTag(mod.origin?.kind, mod.origin?.world) : null,
             game.key === MINECRAFT ? sideTag(mod.origin?.side) : null,
             mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
           upd,
@@ -1660,6 +1674,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
+    actions.push(iconButton(`View loadout ${active}`, ICONS.eye, () => viewLoadout(game, active), "icon-button subtle"));
     actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
@@ -1935,14 +1950,18 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
 };
 type Creator = { id: string; name: string; url: string; bio: string; avatar: string; links: { label: string; url: string }[] };
 type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
-type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean; heading?: string };
+type CreatorInfo = {
+  title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean; heading?: string;
+  /** Shown in the side panel. */ summary?: string; avatar?: string;
+  /** One of your own loadouts, just to look at. */ own?: boolean;
+};
 
 /// "1.7.10-forge" → { version: "1.7.10", loader: "forge" }.
 function parseMcTarget(id?: string): { version: string; loader: string } | null {
@@ -2087,7 +2106,8 @@ function mcNote(id?: string): HTMLElement | null {
 function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
   const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
   img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
-  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true, minecraft: e.minecraft };
+  const avatar = creators.list?.creators.find((c) => c.id === e.creatorId)?.avatar;
+  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true, minecraft: e.minecraft, summary: e.summary, avatar };
   const open = () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id }));
   // The whole card opens the loadout; its own buttons still do their own thing.
   return el("li", {
@@ -2112,7 +2132,7 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
 function openDraft(game: Game, d: CreatorDraft, heading?: string) {
   const v = d.video;
   creatorDialog(game, {
-    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
+    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? "",
     videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
     minecraft: d.minecraft, heading,
   }, Promise.resolve(d.mods));
@@ -2338,7 +2358,10 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
   const chosen = new Set<number>();
   const state = new Map<number, string>();
   const name = el("input", { class: "text-input", type: "text", value: info.title.slice(0, 60), maxlength: "60", "aria-label": "Loadout name" }) as HTMLInputElement;
-  const rows = el("ul", { class: "card mod-list collection-mods creator-mods" }, el("li", { class: "mod-row" }, el("span", { class: "muted" }, "Looking up the mods…")));
+  const rows = el("ul", { class: "lv-list" }, el("li", { class: "lv-empty muted" }, "Looking up the mods…"));
+  const tabs = el("div", {});
+  let tabKind = "all";
+  const countLine = el("span", {}, "");
   const status = el("p", { class: "muted small" }, "");
   const save = button("Install and save", ICONS.download, () => installAndSave(), "button primary", true);
   const ready = (m: CreatorMod) => !!m.result?.canInstall;
@@ -2347,11 +2370,23 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
   const draw = () => {
     if (!mods) return;
     const out: HTMLElement[] = [];
+    // Minecraft: All, Mods, Resource Packs, Data Packs, Shaders, for the types this list has.
+    const kinds = [...new Set(mods.map((m) => m.result?.kind || "mod"))];
+    if (game.key === MINECRAFT && kinds.length > 1) {
+      if (tabKind !== "all" && !kinds.includes(tabKind)) tabKind = "all";
+      tabs.replaceChildren(el("div", { class: "segmented lv-tabs", role: "radiogroup", "aria-label": "Show" },
+        ...[["all", "All"], ...MC_KINDS.filter(([k]) => kinds.includes(k))].map(([k, label]) => el("button", {
+          class: k === tabKind ? "active" : "", type: "button", role: "radio", "aria-checked": String(k === tabKind),
+          onClick: () => { tabKind = k; draw(); },
+        }, label))));
+    } else tabs.replaceChildren();
+    countLine.textContent = `${plural(mods.length, game.key === MINECRAFT ? "project" : "mod")} · ${game.name}`;
     let group = "\u0000";
     mods.forEach((m, i) => {
+      if (tabKind !== "all" && (m.result?.kind || "mod") !== tabKind) return;
       if (m.link.group !== group) {
         group = m.link.group;
-        if (group) out.push(el("li", { class: "creator-group" }, group));
+        if (group) out.push(el("li", { class: "lv-group" }, group));
       }
       const installed = have(m);
       const title = m.result?.name || m.link.label || m.link.id;
@@ -2361,20 +2396,37 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
       box.checked = (chosen.has(i) && !installed) || !!installed;
       box.disabled = !!installed || !ready(m);
       box.addEventListener("change", () => { box.checked ? chosen.add(i) : chosen.delete(i); update(); });
-      out.push(el("li", { class: "mod-row" },
+      const r = m.result;
+      const img = r?.image ? el("img", { class: "lv-img", src: r.image, alt: "", loading: "lazy" }) : el("div", { class: "lv-img lv-initial" }, title.slice(0, 1).toUpperCase());
+      img.addEventListener("error", () => img.replaceWith(el("div", { class: "lv-img lv-initial" }, title.slice(0, 1).toUpperCase())));
+      const stats = [
+        r?.downloads ? el("span", { title: "Downloads" }, icon(ICONS.download), fmtShort(r.downloads)) : null,
+        r?.likes ? el("span", { title: r.source === "nexus" ? "Endorsements" : "Likes" }, icon(ICONS.heart), fmtShort(r.likes)) : null,
+        r?.updated ? el("span", { title: `Updated ${new Date(r.updated).toLocaleDateString()}` }, icon(ICONS.sync), ago(r.updated)) : null,
+      ].filter(Boolean) as HTMLElement[];
+      const tags = (r?.tags ?? []).filter((x) => !["minecraft", "datapack", "iris", "optifine", "vanilla", "canvas"].includes(x)).slice(0, 5);
+      out.push(el("li", { class: `lv-card${installed ? " have" : ""}` },
         box,
-        el("span", { class: "mod-name", title }, title, m.link.note ? el("span", { class: "muted small creator-note" }, ` · ${m.link.note}`) : null),
-        el("span", { class: `mod-state${installed ? " ok" : ready(m) ? "" : " warn"}`, title: label }, label),
-        iconButton(`Open ${title} on its site`, ICONS.arrow, () => !installed && !ready(m) && m.result
-          ? openForDownload(game, m.result.source, m.result.id, title, m.result.pageUrl)
-          : call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
+        img,
+        el("div", { class: "lv-body" },
+          el("div", { class: "lv-name" }, el("span", { title }, title), game.key === MINECRAFT ? kindTag(r?.kind) : null, game.key === MINECRAFT ? sideTag(r?.side) : null),
+          r?.summary || m.link.note ? el("p", { class: "lv-summary" }, m.link.note ? `${m.link.note}${r?.summary ? " · " : ""}` : "", r?.summary ?? "") : null,
+          tags.length ? el("div", { class: "lv-tags" }, ...tags.map((x) => el("span", { class: "lv-tag" }, x.replace(/-/g, " ")))) : null,
+        ),
+        el("div", { class: "lv-side-col" },
+          stats.length ? el("div", { class: "lv-stats" }, ...stats) : null,
+          el("span", { class: `mod-state${installed ? " ok" : ready(m) ? "" : " warn"}`, title: label }, label),
+          iconButton(`Open ${title} on its site`, ICONS.arrow, () => !installed && !ready(m) && m.result
+            ? openForDownload(game, m.result.source, m.result.id, title, m.result.pageUrl)
+            : call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
+        ),
       ));
     });
-    rows.replaceChildren(...out);
+    rows.replaceChildren(...(out.length ? out : [el("li", { class: "lv-empty muted" }, "Nothing of this type.")]));
     update();
   };
   const update = () => {
-    if (!mods) return;
+    if (!mods || info.own) return;
     const todo = [...chosen].filter((i) => !have(mods![i])).length;
     const kept = mods.filter((m) => have(m)).length;
     save.lastChild!.textContent = todo ? `Install ${plural(todo, "mod")} and save` : "Save loadout";
@@ -2443,17 +2495,40 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     toast(`Watching Downloads for ${plural(manual.length, "mod")}`);
   }
 
-  const head = el("div", { class: "creator-head" },
-    info.thumbnail ? el("img", { class: "creator-head-thumb", src: info.thumbnail, alt: "" }) : null,
-    el("div", { class: "creator-head-text" },
-      info.creator ? el("div", {}, "by ", info.creatorUrl
-        ? el("a", { href: "#", onClick: (e: Event) => { e.preventDefault(); call("open_page", { url: info.creatorUrl }); } }, info.creator)
-        : info.creator) : null,
+  const headImg = info.thumbnail ? el("img", { class: "lv-head-img", src: info.thumbnail, alt: "" }) : thumb(game, "lv-head-img lv-head-game");
+  const head = el("div", { class: "lv-head" },
+    headImg,
+    el("div", { class: "lv-head-text" },
+      el("h3", { class: "lv-title" }, info.title),
+      el("p", { class: "muted small" }, countLine),
+    ),
+  );
+  // Who put it together: the creator, you, or Modnip until shared loadouts have accounts.
+  const curator = info.own ? { name: profile.name || "You", avatar: profile.avatar ?? "", url: "" }
+    : info.creator ? { name: info.creator, avatar: info.avatar ?? "", url: info.creatorUrl }
+    : { name: "Modnip", avatar: "/brand/icon.png", url: "" };
+  const curatorImg = curator.avatar ? el("img", { class: "lv-avatar", src: curator.avatar, alt: "" }) : el("div", { class: "lv-avatar lv-initial" }, curator.name.slice(0, 1).toUpperCase());
+  curatorImg.addEventListener("error", () => curatorImg.replaceWith(el("div", { class: "lv-avatar lv-initial" }, curator.name.slice(0, 1).toUpperCase())));
+  const description = info.summary
+    || (info.videoUrl ? `The mods linked in ${info.creator ? `${info.creator}'s` : "the"} video.` : "")
+    || (info.shared ? "A loadout someone shared with you. Install the mods you're missing, and it's saved as one of your loadouts." : "")
+    || (info.own ? "One of your loadouts. Turn it on from the Loadout list on the Installed tab." : "");
+  const side = el("aside", { class: "lv-side" },
+    description || info.videoUrl ? el("div", { class: "lv-panel" },
+      el("h4", {}, "Description"),
+      description ? el("p", {}, description) : null,
       info.videoUrl ? button("Watch the video", ICONS.arrow, () => call("open_page", { url: info.videoUrl }), "button small subtle") : null,
+    ) : null,
+    el("div", { class: "lv-panel" },
+      el("h4", {}, "Curated by"),
+      el("div", { class: "lv-curator" }, curatorImg, curator.url
+        ? el("a", { href: "#", onClick: (e: Event) => { e.preventDefault(); call("open_page", { url: curator.url }); } }, curator.name)
+        : el("span", {}, curator.name)),
     ),
   );
   const actions: HTMLElement[] = [];
-  actions.push(button("Cancel", null, () => close()), save);
+  if (info.own) actions.push(button("Share…", ICONS.share, () => { close(); shareLoadoutDialog(game, info.title); }, "button subtle"), button("Close", null, () => close(), "button primary"));
+  else actions.push(button("Cancel", null, () => close()), save);
   const noteBox = el("div", { class: "mc-fit" }, mcNote(info.minecraft));
   if (game.key === MINECRAFT) {
     noteBox.append(button("Find a version for all mods", ICONS.search, async () => {
@@ -2465,23 +2540,26 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
       noteBox.firstElementChild?.matches("p") ? noteBox.firstElementChild.replaceWith(mcNote(fit.target)!) : noteBox.prepend(mcNote(fit.target)!);
       const links = mods.map((m) => m.link);
       mods = null;
-      rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "muted" }, `Looking up the mods for ${fit.version} · ${mcLoaderName(fit.loader)}…`)));
+      rows.replaceChildren(el("li", { class: "lv-empty muted" }, `Looking up the mods for ${fit.version} · ${mcLoaderName(fit.loader)}…`));
       try {
         const list = await invoke<CreatorMod[]>("resolve_mod_links", { key: game.key, links, target: fit.target });
         mods = list; chosen.clear(); state.clear();
         list.forEach((m, i) => { if (ready(m) && !have(m)) chosen.add(i); });
         draw();
-      } catch (e) { rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "note warn small" }, await logError("creators", e)))); }
+      } catch (e) { rows.replaceChildren(el("li", { class: "lv-empty" }, el("span", { class: "note warn small" }, await logError("creators", e)))); }
     }, "button small subtle"));
   }
-  const close = modal(info.heading ?? (info.fromList ? info.title : info.shared ? "Shared loadout" : "New creator loadout"), [
-    head,
-    // A loadout from the shared list keeps its creator's name (the dialog's title).
-    info.fromList ? null : el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
+  if (info.own) { side.append(noteBox); }
+  else side.append(
+    // A loadout from the shared list keeps its creator's name (the header).
+    info.fromList ? el("span", {}) : el("label", { class: "form-field lv-panel" }, el("span", { class: "muted small" }, "Save it as"), name),
     noteBox,
-    rows,
     el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
     status,
+  );
+  const close = modal(info.heading ?? (info.own ? "Loadout" : info.fromList ? "Creator loadout" : info.shared ? "Shared loadout" : "New loadout"), [
+    head,
+    el("div", { class: "lv" }, el("div", { class: "lv-main" }, tabs, rows), side),
   ], actions, { wide: true, onClose: () => document.removeEventListener("detail-changed", draw) });
   document.addEventListener("detail-changed", draw);
 
@@ -2490,8 +2568,30 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     list.forEach((m, i) => { if (ready(m) && !have(m)) chosen.add(i); });
     draw();
   }).catch(async (e) => {
-    rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "note warn small" }, await logError("creators", e))));
+    rows.replaceChildren(el("li", { class: "lv-empty" }, el("span", { class: "note warn small" }, await logError("creators", e))));
   });
+}
+
+/** 1234567 → "1.2M". */
+function fmtShort(n: number): string {
+  return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(n);
+}
+
+/** "3 days ago", from an ISO date. */
+function ago(iso: string): string {
+  const days = Math.round((Date.now() - new Date(iso).getTime()) / 86400000);
+  if (!Number.isFinite(days)) return "";
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  if (Math.abs(days) < 1) return rtf.format(0, "day");
+  if (days < 30) return rtf.format(-days, "day");
+  if (days < 365) return rtf.format(-Math.round(days / 30), "month");
+  return rtf.format(-Math.round(days / 365), "year");
+}
+
+/** One of your loadouts, shown like a collection: its mods with what their sites say about them. */
+async function viewLoadout(game: Game, name: string) {
+  creatorDialog(game, { title: name, creator: "", creatorUrl: "", videoUrl: "", thumbnail: "", fromList: false, own: true },
+    invoke<CreatorDraft>("view_loadout", { key: game.key, name }).then((d) => d.mods));
 }
 
 /** The site's id for a mod without its version, so different versions of one mod match. */
@@ -2633,8 +2733,11 @@ async function runSearch(game: Game, query: string) {
 
 async function installResult(game: Game, r: Result) {
   const installKey = `${r.source}:${r.id}`;
+  // A data pack goes in one world.
+  const world = game.key === MINECRAFT && r.kind === "datapack" ? await pickWorld(game, r.name) : null;
+  if (game.key === MINECRAFT && r.kind === "datapack" && !world) return;
   busy.add(installKey); renderMain();
-  const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
+  const res = await call<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version, world, kind: game.key === MINECRAFT ? r.kind ?? null : null });
   busy.delete(installKey);
   if (res) { detail = res.detail; res.warnings.forEach((w) => toast(w, "warn")); toast(`${r.name} installed and turned on`); res.notes?.forEach((n) => toast(n)); }
   renderMain();
@@ -2748,6 +2851,48 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
 };
 
+/** Settings → Profile: a display name and picture, shown as Curated by on your loadouts. */
+function profilePane(): HTMLElement {
+  const preview = el("div", {});
+  const drawPreview = () => {
+    const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar", src: profile.avatar, alt: "" })
+      : el("div", { class: "lv-avatar profile-avatar lv-initial" }, (profile.name || "You").slice(0, 1).toUpperCase());
+    preview.replaceChildren(el("div", { class: "lv-curator" }, pic, el("span", {}, profile.name || "You")));
+  };
+  drawPreview();
+  const nameInput = el("input", { class: "text-input", type: "text", maxlength: "40", value: profile.name, placeholder: "Your name", "aria-label": "Display name" }) as HTMLInputElement;
+  const saveName = async () => {
+    const v = nameInput.value.trim();
+    if (v === profile.name) return;
+    if (await call("set_display_name", { name: v }) !== undefined) { profile.name = v; drawPreview(); toast(v ? `Display name set to ${v}` : "Display name removed"); }
+  };
+  nameInput.addEventListener("change", saveName);
+  nameInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") nameInput.blur(); });
+  const choose = button("Choose picture…", ICONS.folder, async () => {
+    const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }] });
+    if (typeof path !== "string") return;
+    if (await call("set_avatar", { path }) === undefined) return;
+    profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
+    drawPreview(); toast("Picture set");
+  }, "button small");
+  const remove = button("Remove picture", null, async () => {
+    if (await call("set_avatar", { path: null }) === undefined) return;
+    profile.avatar = null; drawPreview(); toast("Picture removed");
+  }, "button small subtle");
+  return el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Display name and picture"),
+    el("p", { class: "muted small" }, "Shown as Curated by on your loadouts. Your name is also sent with loadouts you share, so friends see who they're from. Your picture stays on this PC."),
+    preview,
+    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput),
+    el("div", { class: "row-buttons" }, choose, remove),
+    el("h3", { class: "section-title" }, "Account"),
+    el("p", { class: "muted small" }, "Signing in will let your name and picture show on loadouts you share, and let you edit or delete your shared links."),
+    el("div", { class: "row-buttons" },
+      el("button", { class: "button small", type: "button", disabled: true, title: "Coming soon" }, "Sign in with Discord"),
+      el("span", { class: "coming-soon" }, "Coming soon")),
+  );
+}
+
 type ExtensionStatus = { enabled: boolean; listening: boolean; version: string | null; seenAgo: number | null; latest: string };
 const EXTENSION_DOWNLOAD = "https://github.com/Modnip/modnip/releases";
 
@@ -2858,6 +3003,7 @@ async function openSettings() {
     el("p", { class: "muted" }, "Keys are encrypted with your Windows account and kept in the app's data folder, so uninstalling with “Delete the application data” removes them."),
     list,
     )],
+    profile: ["Profile", profilePane()],
     extension: ["Browser extension", extensionPane()],
     folders: ["Folders", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Global mods folder"),
@@ -3356,9 +3502,25 @@ async function selectGame(key: string) {
   if (key === MINECRAFT) loadMinecraft();
 }
 
+/** Minecraft: add .jar mods and .zip resource packs, shaders and data packs as they are. */
+async function addMinecraftFile(game: Game, path: string): Promise<boolean> {
+  const file = path.split(/[\\/]/).pop() ?? path;
+  let kind = await invoke<string | null>("inspect_mc_file", { path }).catch(() => null);
+  if (!kind && /\.zip$/i.test(file)) {
+    kind = await choiceDialog(`What is ${file}?`, "Modnip couldn't tell from what's inside it.", [["resourcepack", "Resource pack"], ["shader", "Shader"], ["datapack", "Data pack"]]);
+    if (!kind) return false;
+  }
+  if (!kind) { toast(`${file}: Minecraft mods are .jar files, and resource packs, shaders and data packs are .zip files.`, "warn"); return false; }
+  const world = kind === "datapack" ? await pickWorld(game, file) : null;
+  if (kind === "datapack" && !world) return false;
+  return !!(await call<string>("add_mc_file", { key: game.key, path, kind, world }));
+}
+
 async function addPaths(game: Game, paths: string[]) {
   let added = 0;
-  for (const path of paths) if (await call<string>("add_mod", { key: game.key, path })) added++;
+  for (const path of paths) {
+    if (game.key === MINECRAFT ? await addMinecraftFile(game, path) : await call<string>("add_mod", { key: game.key, path })) added++;
+  }
   if (added) {
     toast(added === 1 ? "Mod added. Turn it on below." : `${added} mods added. Turn them on below.`);
     tab = "installed";
@@ -3370,7 +3532,9 @@ async function addMod(game: Game, folder: boolean) {
   const downloads = folder ? undefined : await downloadDir().catch(() => undefined);
   const picked = await open(folder
     ? { directory: true, multiple: true, title: "Choose mod folders" }
-    : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
+    : game.key === MINECRAFT
+      ? { multiple: true, title: "Choose mods, resource packs, shaders or data packs", defaultPath: downloads, filters: [{ name: "Minecraft mods (.jar) and packs (.zip)", extensions: ["jar", "zip"] }] }
+      : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
   if (!picked) return;
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
 }

@@ -26,6 +26,9 @@ pub struct Shared {
     pub g: String,
     /// Mods: [site, site's game, id, name].
     pub m: Vec<[String; 4]>,
+    /// Who shared it: the display name from Settings → Profile, when one is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub c: String,
 }
 
 impl Shared {
@@ -241,6 +244,7 @@ mod tests {
                 ["nexus".into(), "stardewvalley".into(), "2400".into(), "SMAPI".into()],
                 ["thunderstore".into(), "valheim".into(), "denikson-BepInExPack_Valheim".into(), "BepInEx".into()],
             ],
+            c: String::new(),
         }
     }
 

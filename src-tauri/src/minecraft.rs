@@ -489,13 +489,57 @@ pub fn open_launcher() -> Result<(), String> {
 // What a Minecraft item is
 
 /// Where an item's files go, relative to the mods folder: mods in it, resource packs and shaders
-/// in the folders beside it. None for kinds Modnip doesn't place (data packs belong to one world).
-pub fn kind_prefix(kind: &str) -> Option<&'static str> {
+/// in the folders beside it, data packs in their world's datapacks folder. None when it can't be
+/// placed (a data pack with no world, or an unknown kind).
+pub fn kind_prefix(kind: &str, world: &str) -> Option<String> {
     match kind {
-        "" | "mod" => Some(""),
-        "resourcepack" => Some("../resourcepacks/"),
-        "shader" => Some("../shaderpacks/"),
+        "" | "mod" => Some(String::new()),
+        "resourcepack" => Some("../resourcepacks/".into()),
+        "shader" => Some("../shaderpacks/".into()),
+        "datapack" if valid_world(world) => Some(format!("../saves/{world}/datapacks/")),
         _ => None,
+    }
+}
+
+/// A world's folder name, safe to put in a path (no separators or "..").
+pub fn valid_world(world: &str) -> bool {
+    !world.trim().is_empty() && world != "." && world != ".." && !world.contains(['/', '\\', ':']) && world.len() <= 120
+}
+
+/// The worlds in .minecraft/saves, newest played first.
+pub fn worlds(dir: &Path) -> Vec<String> {
+    let mut list: Vec<(std::time::SystemTime, String)> = fs::read_dir(dir.join("saves")).into_iter().flatten().flatten()
+        .filter(|e| e.path().join("level.dat").is_file())
+        .map(|e| (e.path().join("level.dat").metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.file_name().to_string_lossy().to_string()))
+        .filter(|(_, n)| valid_world(n))
+        .collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.into_iter().map(|(_, n)| n).collect()
+}
+
+/// What a file is, from its name and (for a .zip) what's inside: a .jar is a mod; a .zip with
+/// shaders/ is a shader; with pack.mcmeta and data/ a data pack; with pack.mcmeta a resource pack.
+/// None when it can't tell.
+pub fn detect_kind(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    if name.ends_with(".jar") {
+        return Some("mod");
+    }
+    if !name.ends_with(".zip") {
+        return None;
+    }
+    let zip = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
+    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok()).map(|n| n.replace('\\', "/").to_lowercase()).collect();
+    // Some packs are zipped with their folder inside: look one level down too.
+    let top = |want: &str| names.iter().any(|n| n.starts_with(want) || n.split_once('/').is_some_and(|(_, rest)| rest.starts_with(want)));
+    if top("shaders/") {
+        Some("shader")
+    } else if top("pack.mcmeta") && top("data/") && !top("assets/") {
+        Some("datapack")
+    } else if top("pack.mcmeta") {
+        Some("resourcepack")
+    } else {
+        None
     }
 }
 
@@ -515,6 +559,7 @@ pub fn cf_class(kind: &str) -> u64 {
     match kind {
         "resourcepack" => 12,
         "shader" => 6552,
+        "datapack" => 6945,
         _ => 6,
     }
 }
@@ -522,7 +567,7 @@ pub fn cf_class(kind: &str) -> u64 {
 /// A file of the right type for its kind: mods are .jar files, packs and shaders .zip files.
 pub fn file_fits_kind(kind: &str, filename: &str) -> bool {
     let lower = filename.to_lowercase();
-    if kind == "resourcepack" || kind == "shader" { lower.ends_with(".zip") } else { lower.ends_with(".jar") }
+    if matches!(kind, "resourcepack" | "shader" | "datapack") { lower.ends_with(".zip") } else { lower.ends_with(".jar") }
 }
 
 // Files kept for each target
@@ -660,10 +705,13 @@ mod tests {
 
     #[test]
     fn kinds_go_in_their_folders() {
-        assert_eq!(kind_prefix(""), Some(""));
-        assert_eq!(kind_prefix("resourcepack"), Some("../resourcepacks/"));
-        assert_eq!(kind_prefix("shader"), Some("../shaderpacks/"));
-        assert_eq!(kind_prefix("datapack"), None);
+        assert_eq!(kind_prefix("", "").as_deref(), Some(""));
+        assert_eq!(kind_prefix("resourcepack", "").as_deref(), Some("../resourcepacks/"));
+        assert_eq!(kind_prefix("shader", "").as_deref(), Some("../shaderpacks/"));
+        assert_eq!(kind_prefix("datapack", "").as_deref(), None);
+        assert_eq!(kind_prefix("datapack", "My World").as_deref(), Some("../saves/My World/datapacks/"));
+        assert_eq!(kind_prefix("datapack", "../evil").as_deref(), None);
+        assert_eq!(kind_prefix("datapack", "a\\b").as_deref(), None);
         assert_eq!(cf_kind(12), "resourcepack");
         assert_eq!(cf_kind(6552), "shader");
         assert_eq!(cf_class("shader"), 6552);
@@ -671,8 +719,35 @@ mod tests {
         assert!(file_fits_kind("shader", "Complementary.zip") && !file_fits_kind("resourcepack", "x.jar"));
         // A pack's place, worked out from the mods folder.
         let mods = Path::new("C:/mc/mods");
-        let placed = mods.join(format!("{}Faithful.zip", kind_prefix("resourcepack").unwrap()));
+        let placed = mods.join(format!("{}Faithful.zip", kind_prefix("resourcepack", "").unwrap()));
         assert!(placed.to_string_lossy().replace('\\', "/").ends_with("mods/../resourcepacks/Faithful.zip"));
+    }
+
+    #[test]
+    fn tells_packs_from_their_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, entries: &[&str]| {
+            let p = dir.path().join(name);
+            let mut z = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+            for e in entries {
+                z.start_file(*e, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut z, b"x").unwrap();
+            }
+            z.finish().unwrap();
+            p
+        };
+        assert_eq!(detect_kind(&make("a.zip", &["pack.mcmeta", "assets/minecraft/x.png"])), Some("resourcepack"));
+        assert_eq!(detect_kind(&make("b.zip", &["pack.mcmeta", "data/ns/function/x.mcfunction"])), Some("datapack"));
+        assert_eq!(detect_kind(&make("c.zip", &["Complementary/shaders/final.fsh"])), Some("shader"));
+        assert_eq!(detect_kind(&make("d.zip", &["readme.txt"])), None);
+        fs::write(dir.path().join("m.jar"), "x").unwrap();
+        assert_eq!(detect_kind(&dir.path().join("m.jar")), Some("mod"));
+        // Worlds: folders in saves with a level.dat.
+        let mc = dir.path().join(".minecraft");
+        fs::create_dir_all(mc.join("saves/Survival")).unwrap();
+        fs::write(mc.join("saves/Survival/level.dat"), "x").unwrap();
+        fs::create_dir_all(mc.join("saves/not a world")).unwrap();
+        assert_eq!(worlds(&mc), vec!["Survival"]);
     }
 
     #[test]

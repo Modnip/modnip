@@ -1250,6 +1250,9 @@ struct CreatorDraft {
     /// A modpack's Minecraft version and loader ("1.20.1-fabric").
     #[serde(skip_serializing_if = "Option::is_none")]
     minecraft: Option<String>,
+    /// A shared loadout's sender, when they set a display name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
 }
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
@@ -1389,7 +1392,7 @@ async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdRes
         .map(|id| creator::ModLink { url: format!("https://modrinth.com/mod/{id}"), site: "modrinth".into(), site_game: "minecraft".into(), id, label: String::new(), group: String::new(), note: String::new() })
         .collect();
     let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()) })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None })
 }
 
 /// A Minecraft mod to check versions for.
@@ -1639,7 +1642,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None })
+    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None })
 }
 
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
@@ -1650,7 +1653,76 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
     let links = shared.links();
     let found_links = links.len();
     let mods = resolve_links(app, key, links).await?;
-    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None })
+    let by = Some(shared.c.trim().chars().take(40).collect::<String>()).filter(|c| !c.is_empty());
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by })
+}
+
+/// One of your loadouts with what its mods' sites say about them, to show like a collection.
+#[tauri::command]
+async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let (shared, left_out) = shared_loadout(&app, &key, &name)?;
+    let links = shared.links();
+    let found_links = links.len();
+    let mut mods = resolve_links(&app, &key, links).await?;
+    // Mods added from a zip or folder have no site: list them by name.
+    for n in left_out {
+        mods.push(CreatorMod { link: creator::ModLink { url: String::new(), site: String::new(), site_game: String::new(), id: n.clone(), label: n, group: String::new(), note: "Added by hand".into() }, result: None, problem: None });
+    }
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None })
+}
+
+/// Settings → Profile: your display name, and your picture as a data URL.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    name: String,
+    avatar: Option<String>,
+}
+
+fn avatar_path() -> PathBuf {
+    state::app_dir().join("avatar.png")
+}
+
+#[tauri::command]
+fn get_profile(app: TauriState<AppState>) -> Profile {
+    let name = app.data.lock().unwrap().display_name.clone();
+    let avatar = std::fs::read(avatar_path()).ok().map(|b| format!("data:image/png;base64,{}", base64_std(&b)));
+    Profile { name, avatar }
+}
+
+#[tauri::command]
+fn set_display_name(name: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let clean: String = name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    let mut data = app.data.lock().unwrap();
+    data.display_name = clean;
+    state::save(&data, &app.path).map_err(err)
+}
+
+/// Your picture: any image, made into a 128 × 128 PNG kept in the app's data folder. None removes it.
+#[tauri::command]
+fn set_avatar(path: Option<String>) -> CmdResult<()> {
+    let Some(path) = path else {
+        let _ = std::fs::remove_file(avatar_path());
+        return Ok(());
+    };
+    let img = image::open(&path).map_err(|_| "That picture couldn't be read. Choose a PNG or JPG.".to_string())?;
+    let side = img.width().min(img.height());
+    let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    let small = square.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    std::fs::create_dir_all(state::app_dir()).map_err(err)?;
+    small.save_with_format(avatar_path(), image::ImageFormat::Png).map_err(err)
+}
+
+fn base64_std(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Which game a shared loadout link or file is for, so the window can switch to it.
@@ -1709,7 +1781,8 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
             None => left_out.push(m.clone()),
         }
     }
-    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods }, left_out))
+    let c = data.display_name.clone();
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c }, left_out))
 }
 
 /// A link that opens one of your loadouts in someone else's Modnip: a short modnip.app link,
@@ -1795,6 +1868,67 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
             let _ = handle.emit("download-unmatched", serde_json::json!({ "file": file(&path) }));
         }
     }
+}
+
+/// The worlds in Minecraft's saves folder, for data packs.
+#[tauri::command]
+fn mc_worlds(key: String, app: TauriState<AppState>) -> Vec<String> {
+    let data = app.data.lock().unwrap();
+    current_status(&key, &data).ok().and_then(|s| s.install_dir).map(|d| minecraft::worlds(Path::new(&d))).unwrap_or_default()
+}
+
+/// What a file added by hand to Minecraft is: "mod", "resourcepack", "shader", "datapack", or None.
+#[tauri::command]
+fn inspect_mc_file(path: String) -> Option<String> {
+    minecraft::detect_kind(Path::new(&path)).map(str::to_string)
+}
+
+/// Add a file to Minecraft by hand, kept as it is: a .jar mod for the chosen version, or a
+/// resource pack, shader or data pack (.zip) for every version. Data packs go in `world`.
+#[tauri::command]
+fn add_mc_file(key: String, path: String, kind: String, world: Option<String>, app: TauriState<AppState>) -> CmdResult<String> {
+    if !minecraft::is_minecraft(&key) { return Err("Only for Minecraft.".into()); }
+    let path = Path::new(&path);
+    let filename = path.file_name().map(|f| f.to_string_lossy().to_string()).ok_or("That isn't a file.")?;
+    if !path.is_file() { return Err("That isn't a file. Zip a pack's folder first, then add the zip.".into()); }
+    let kind = match kind.as_str() { "mod" | "resourcepack" | "shader" | "datapack" => kind, _ => return Err("Choose what it is.".into()) };
+    if !minecraft::file_fits_kind(&kind, &filename) {
+        return Err(if kind == "mod" { "Minecraft mods are .jar files.".into() } else { "Resource packs, shaders and data packs are added as .zip files.".into() });
+    }
+    let world = world.unwrap_or_default();
+    if kind == "datapack" && !minecraft::valid_world(&world) { return Err("Choose the world the data pack goes in.".into()); }
+    let mut data = app.data.lock().unwrap();
+    let stem = filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(&filename);
+    let mut folder = clean_name(stem);
+    if folder.is_empty() { folder = "Added by hand".into(); }
+    let central = data.central_dir(&key);
+    // Don't mix two different things into one folder.
+    let base = folder.clone();
+    let mut n = 2;
+    while central.join(&folder).exists() && data.game_ref(&key).and_then(|g| g.origins.get(&folder)).is_none_or(|o| o.kind != if kind == "mod" { "" } else { kind.as_str() }) {
+        folder = format!("{base} ({n})");
+        n += 1;
+    }
+    // Mods are made for one version: keep it for the chosen one. Packs work across versions.
+    let keep = if kind == "mod" {
+        let target = service::mc_target(&data, &key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
+        central.join(&folder).join(target.id())
+    } else {
+        central.join(&folder)
+    };
+    let _ = std::fs::remove_dir_all(&keep);
+    std::fs::create_dir_all(&keep).map_err(err)?;
+    std::fs::copy(path, keep.join(&filename)).map_err(err)?;
+    let target_id = service::mc_target(&data, &key).map(|t| t.id());
+    let origin = data.game(&key).origins.entry(folder.clone()).or_default();
+    origin.version = stem.to_string();
+    if kind == "mod" { if let Some(t) = target_id { origin.versions.insert(t, stem.to_string()); } }
+    origin.kind = if kind == "mod" { String::new() } else { kind.clone() };
+    if kind != "mod" { origin.side = "client".into(); }
+    if kind == "datapack" { origin.world = world; origin.side = "server".into(); }
+    state::save(&data, &app.path).map_err(err)?;
+    applog::info("minecraft", &format!("added {folder} ({kind}) by hand"));
+    Ok(folder)
 }
 
 /// Keep a Minecraft .jar from Downloads the way downloaded ones are: in
@@ -1889,10 +2023,12 @@ async fn install_mod(
     id: String,
     name: String,
     version: String,
+    world: Option<String>,
+    kind: Option<String>,
     app: TauriState<'_, AppState>,
 ) -> CmdResult<Changed> {
     if key == minecraft::KEY && is_mc_source(&source) {
-        return install_mc(&app, &key, &source, &id, &name).await;
+        return install_mc_in(&app, &key, &source, &id, &name, world.as_deref(), kind.as_deref()).await;
     }
     let src = source_for(&key, &source)?;
     let url = platforms::download_url(src, &id, &key_info(&app)).await?;
@@ -1920,6 +2056,11 @@ async fn install_modrinth(app: &AppState, key: &str, project: &str, name: &str) 
 }
 
 async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name: &str) -> CmdResult<Changed> {
+    install_mc_in(app, key, source, project, name, None, None).await
+}
+
+/// Like install_mc; `world` is the world a data pack goes in (it keeps its world when updated).
+async fn install_mc_in(app: &AppState, key: &str, source: &str, project: &str, name: &str, world: Option<&str>, want: Option<&str>) -> CmdResult<Changed> {
     let target = service::mc_target(&app.data.lock().unwrap(), key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
     let cf_key = if source == "curseforge" {
         Some(key_info(app).curseforge.ok_or("Add a CurseForge API key in Settings to install CurseForge mods.")?)
@@ -1952,7 +2093,11 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
         }
         let file = match &cf_key {
             Some(k) => platforms::curseforge_mc_file(&id, &target, k).await?,
-            None => platforms::modrinth_file(&id, &target).await?,
+            // The first item as the kind picked in Browse (a data pack that's also a mod); what it needs as mods.
+            None => match want.filter(|_| first) {
+                Some(k) => platforms::modrinth_file_as(&id, &target, k).await?,
+                None => platforms::modrinth_file(&id, &target).await?,
+            },
         };
         let Some(file) = file else {
             let msg = format!("{title} has no version for Minecraft {} yet.", target.label());
@@ -1972,12 +2117,26 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
             warnings.push(msg);
             continue;
         }
+        // A data pack goes in one world: the one chosen now, or the one it was in before.
+        let pack_world = if file.kind == "datapack" {
+            let before = existing.as_ref().and_then(|n| app.data.lock().unwrap().game_ref(key).and_then(|g| g.origins.get(n)).map(|o| o.world.clone()));
+            let w = world.map(str::to_string).or(before).filter(|w| minecraft::valid_world(w));
+            match w {
+                Some(w) => w,
+                None => {
+                    let msg = format!("{title} is a data pack: choose the world it goes in.");
+                    if first { return Err(msg); }
+                    warnings.push(msg);
+                    continue;
+                }
+            }
+        } else { String::new() };
         let folder = existing.unwrap_or_else(|| {
             let clean = clean_name(&title);
             if clean.is_empty() { id.clone() } else { clean }
         });
         // CurseForge doesn't say whether a mod is for players or servers. Packs and shaders are for players.
-        let side = if file.kind != "mod" { "client".to_string() } else if cf_key.is_some() { String::new() } else {
+        let side = if file.kind == "datapack" { "server".to_string() } else if file.kind != "mod" { "client".to_string() } else if cf_key.is_some() { String::new() } else {
             platforms::modrinth_projects(std::slice::from_ref(&id)).await.ok()
                 .and_then(|v| v.first().map(platforms::modrinth_side)).unwrap_or_default()
         };
@@ -2002,6 +2161,7 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
             origin.versions.insert(target.id(), file.version.clone());
             if !side.is_empty() { origin.side = side.clone(); }
             origin.kind = if file.kind == "mod" { String::new() } else { file.kind.clone() };
+            if !pack_world.is_empty() { origin.world = pack_world.clone(); }
         }
         applog::info("minecraft", &format!("installed {folder} {} for {}", file.version, target.id()));
         if let Some(by) = &needed_by {
@@ -2178,6 +2338,8 @@ async fn server_plan(app: &AppState, preset: Option<&str>) -> CmdResult<ServerPl
     let mut plan = ServerPlan { title: title.clone(), label: target.label(), server: vec![], client_only: vec![], players_too: vec![], not_downloaded: vec![], hand_added: vec![], compose: String::new() };
     let mut entries = Vec::new();
     for (name, origin) in &mods {
+        // Resource packs, shaders and data packs aren't server mods (data packs live in a world).
+        if origin.as_ref().is_some_and(|o| !o.kind.is_empty()) { continue; }
         let modrinth = origin.as_ref().filter(|o| o.source == "modrinth");
         let side = modrinth.and_then(|o| project(&o.id).map(platforms::modrinth_side)).or_else(|| modrinth.map(|o| o.side.clone())).unwrap_or_default();
         if !minecraft::for_server(&side) {
@@ -2223,7 +2385,7 @@ fn server_export(app: &AppState, preset: Option<&str>, dest: &str, zip: bool) ->
     let mut names = std::collections::BTreeSet::new();
     for (name, origin) in &mods {
         let side = origin.as_ref().map(|o| o.side.as_str()).unwrap_or("");
-        if !minecraft::for_server(side) { continue; }
+        if !minecraft::for_server(side) || origin.as_ref().is_some_and(|o| !o.kind.is_empty()) { continue; }
         for f in minecraft::files_for(&central.join(name), Some(&target)) {
             if let Some(n) = f.file_name().map(|n| n.to_string_lossy().to_string()) {
                 if names.insert(n.to_lowercase()) { files.push(f); }
@@ -2867,6 +3029,13 @@ pub fn run() {
             uninstall_other_manager,
             set_open_at_login,
             set_close_to_tray,
+            view_loadout,
+            get_profile,
+            set_display_name,
+            set_avatar,
+            mc_worlds,
+            inspect_mc_file,
+            add_mc_file,
             open_discord,
             extension_status,
             set_extension_service,
@@ -3157,8 +3326,27 @@ mod tests {
             let g = data.game_ref(minecraft::KEY).unwrap();
             let kinds: Vec<&str> = g.origins.values().map(|o| o.kind.as_str()).collect();
             assert!(kinds.contains(&"resourcepack") && kinds.contains(&"shader"), "{kinds:?}");
-            assert!(g.origins.values().all(|o| o.side == "client"));
+            assert!(g.origins.values().filter(|o| o.kind != "datapack").all(|o| o.side == "client"));
         }
+        // A data pack goes in the chosen world, as the data pack (Terralith is also a mod).
+        std::fs::create_dir_all(mc.join("saves/Test World")).unwrap();
+        std::fs::write(mc.join("saves/Test World/level.dat"), "x").unwrap();
+        assert!(install_mc_in(&app, minecraft::KEY, "modrinth", "terralith", "Terralith", None, Some("datapack")).await.is_err(), "needs a world");
+        install_mc_in(&app, minecraft::KEY, "modrinth", "terralith", "Terralith", Some("Test World"), Some("datapack")).await.unwrap();
+        let dp = jars(&mc.join("saves/Test World/datapacks"));
+        assert!(dp.iter().any(|p| p.to_lowercase().contains("terralith") && p.ends_with(".zip")), "{dp:?}");
+        assert!(jars(&mc.join("mods")).is_empty(), "not as a mod");
+        // A pack added by hand: told apart by what's inside.
+        let hand = tmp.path().join("MyPack.zip");
+        {
+            let mut z = ::zip::ZipWriter::new(std::fs::File::create(&hand).unwrap());
+            z.start_file("pack.mcmeta", ::zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b"{}").unwrap();
+            z.start_file("assets/minecraft/x.png", ::zip::write::SimpleFileOptions::default()).unwrap();
+            z.finish().unwrap();
+        }
+        assert_eq!(minecraft::detect_kind(&hand), Some("resourcepack"));
+
         // Packs and shaders are only for players' games, never the server.
         let plan = server_plan(&app, None).await.unwrap();
         assert!(plan.server.is_empty(), "{:?}", plan.server);
@@ -3166,7 +3354,7 @@ mod tests {
         // Turning them off and removing them takes only Modnip's files out.
         {
             let mut data = app.data.lock().unwrap();
-            let names: Vec<String> = data.game_ref(minecraft::KEY).unwrap().origins.keys().cloned().collect();
+            let names: Vec<String> = data.game_ref(minecraft::KEY).unwrap().origins.iter().filter(|(_, o)| o.kind != "datapack").map(|(n, _)| n.clone()).collect();
             service::set_enabled(&mut data, minecraft::KEY, &names[0], false);
             finish(&app, &mut data, minecraft::KEY, Vec::new()).unwrap();
             for n in &names { service::remove_mod(&mut data, minecraft::KEY, n).unwrap(); }

@@ -408,8 +408,8 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
             for t in minecraft::targets_of(&dir) {
                 files.extend(minecraft::files_for(&dir.join(t), None));
             }
-            let kind = game.origins.get(name).map(|o| o.kind.clone()).unwrap_or_default();
-            let prefix = minecraft::kind_prefix(&kind).unwrap_or("");
+            let (kind, world) = game.origins.get(name).map(|o| (o.kind.clone(), o.world.clone())).unwrap_or_default();
+            let prefix = minecraft::kind_prefix(&kind, &world).unwrap_or_default();
             files.iter()
                 .filter_map(|p| p.file_name().map(|f| format!("{prefix}{}", f.to_string_lossy())))
                 .filter(|f| game.placed.contains_key(f))
@@ -524,9 +524,9 @@ fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<St
     let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
     for name in &enabled {
         // Mods go in the mods folder; resource packs and shaders in the folders beside it.
-        let kind = state.game_ref(key).and_then(|g| g.origins.get(name)).map(|o| o.kind.clone()).unwrap_or_default();
-        let Some(prefix) = minecraft::kind_prefix(&kind) else {
-            warnings.push(format!("{name} is a kind of Minecraft item Modnip can't put in place, so it was skipped."));
+        let (kind, world) = state.game_ref(key).and_then(|g| g.origins.get(name)).map(|o| (o.kind.clone(), o.world.clone())).unwrap_or_default();
+        let Some(prefix) = minecraft::kind_prefix(&kind, &world) else {
+            warnings.push(if kind == "datapack" { format!("{name} is a data pack with no world chosen, so it was skipped.") } else { format!("{name} is a kind of Minecraft item Modnip can't put in place, so it was skipped.") });
             continue;
         };
         for file in minecraft::files_for(&central.join(name), chosen.as_ref()) {
