@@ -1325,6 +1325,9 @@ function tabButton(id: typeof tab, label: string) {
   }, label);
 }
 
+/** Games showing every mod rather than just the loadout in use's. */
+const showAllMods = new Set<string>();
+
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
@@ -1350,11 +1353,17 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       canImport(game) ? el("div", { class: "row-buttons center" }, button(game.key === "freelancer" ? "Import your Freelancer Mod Manager mods" : "Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
     ));
   } else {
-    for (const name of [...selected]) if (!d.mods.some((m) => m.name === name)) selected.delete(name);
+    // With a loadout in use, the list shows its mods (and any turned on since); the rest fold away.
+    const preset = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
+    const inLoadout = (m: Mod) => !preset || preset.mods.includes(m.name) || m.enabled;
+    const hidden = preset && !showAllMods.has(game.key) ? d.mods.filter((m) => !inLoadout(m)) : [];
+    const shownMods = d.mods.filter((m) => !hidden.includes(m));
+    const others = preset ? d.mods.filter((m) => !inLoadout(m)).length : 0;
+    for (const name of [...selected]) if (!shownMods.some((m) => m.name === name)) selected.delete(name);
     const all = el("input", { type: "checkbox", "aria-label": "Select all mods" });
-    all.checked = selected.size > 0 && selected.size === d.mods.length;
-    all.indeterminate = selected.size > 0 && selected.size < d.mods.length;
-    all.addEventListener("change", () => { selected = all.checked ? new Set(d.mods.map((m) => m.name)) : new Set(); renderMain(); });
+    all.checked = selected.size > 0 && selected.size === shownMods.length;
+    all.indeterminate = selected.size > 0 && selected.size < shownMods.length;
+    all.addEventListener("change", () => { selected = all.checked ? new Set(shownMods.map((m) => m.name)) : new Set(); renderMain(); });
     const head = el("li", { class: "mod-row mod-head" },
       el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
       el("div", { class: "toolbar-spacer" }),
@@ -1368,8 +1377,19 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       })() : null,
       selected.size ? button(`Delete ${selected.size === 1 ? "mod" : `${selected.size} mods`}`, ICONS.trash, () => removeSelected(game), "button small danger") : null,
     );
+    const foot = others
+      ? el("li", { class: "mod-row mod-foot" },
+        el("span", { class: "muted small" }, showAllMods.has(game.key)
+          ? `Showing every mod, including ${plural(others, "mod")} not in “${preset!.name}”.`
+          : `${plural(others, "other mod")} installed but not in “${preset!.name}”.`),
+        el("div", { class: "toolbar-spacer" }),
+        button(showAllMods.has(game.key) ? `Only “${preset!.name}”` : "Show all mods", null, () => {
+          if (showAllMods.has(game.key)) showAllMods.delete(game.key); else showAllMods.add(game.key);
+          renderMain();
+        }, "button small subtle"))
+      : null;
     parts.push(el("ul", { class: "card mod-list" }, head,
-      ...d.mods.map((mod) => {
+      ...shownMods.map((mod) => {
         const box = el("input", { type: "checkbox", "aria-label": `Select ${mod.name}` });
         box.checked = selected.has(mod.name);
         box.addEventListener("change", () => { if (box.checked) selected.add(mod.name); else selected.delete(mod.name); renderMain(); });
@@ -1398,6 +1418,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           toggle(game, mod),
         );
       }),
+      foot,
     ));
   }
   if (!game.found && d.mods.length) parts.push(el("p", { class: "note" }, "Mods can be turned on once the game is installed."));
@@ -1542,6 +1563,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (!select.value) return;
     const r = await call<Changed>("use_preset", { key: game.key, name: select.value });
     if (r) {
+      showAllMods.delete(game.key);
       const before = detail?.mcTarget;
       applyChange(r);
       toast(`Switched to ${select.value}`);
