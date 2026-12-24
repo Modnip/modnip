@@ -120,9 +120,9 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
             let off_file = dir.join(crate::halo::VR_OFF_FILE);
-            let off = game.key == "halo-ce" && !dir.join(loader.version_file).exists() && off_file.exists();
+            let off = game.key == "halo-ce" && !games::rel(dir, loader.version_file).exists() && off_file.exists();
             let version = games::loader_present(dir, loader.file).then(|| {
-                let version_file = if off { off_file.clone() } else { dir.join(loader.version_file) };
+                let version_file = if off { off_file.clone() } else { games::rel(dir, loader.version_file) };
                 fileinfo::file_version(&version_file)
                     .or_else(|| {
                         // Loaders whose files carry no version: the one Modnip installed, if it's still there.
@@ -408,6 +408,10 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     // If the game's mods folder moved, take the old links down first.
     if !game.linked_dir.is_empty() && Path::new(&game.linked_dir) != Path::new(target) {
         linker::remove_named(Path::new(&game.linked_dir), &game.links);
+        // Before 0.12, Linux builds made a folder literally named "BepInEx\plugins". Tidy it if empty.
+        if !cfg!(windows) && Path::new(&game.linked_dir).file_name().is_some_and(|n| n.to_string_lossy().contains('\\')) {
+            let _ = fs::remove_dir(&game.linked_dir);
+        }
     }
     let previous = if Path::new(&game.linked_dir) == Path::new(target) { previous } else { BTreeSet::new() };
     let (present, more) = linker::sync(Path::new(target), &entries, &previous)?;

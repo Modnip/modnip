@@ -511,7 +511,7 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
             let _ = std::fs::remove_file(target.join(halo::VR_OFF_FILE));
         }
         let mut data = app.data.lock().unwrap();
-        let size = std::fs::metadata(target.join(loader.version_file)).map(|m| m.len()).unwrap_or_default();
+        let size = std::fs::metadata(games::rel(&target, loader.version_file)).map(|m| m.len()).unwrap_or_default();
         let saved = data.game(&key);
         saved.loader_version = tag;
         saved.loader_size = size;
@@ -549,7 +549,7 @@ async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdR
         let (Some(repo), Some(dir)) = (loader.github, status.install_dir) else { return Ok(None) };
         let (tag, url) = loaders::github_latest_zip(repo).await?;
         let bytes = icons::download_large(&url).await.ok_or("The download didn't finish.")?;
-        let mut path = std::path::Path::new(&dir).join(loader.version_file);
+        let mut path = games::rel(std::path::Path::new(&dir), loader.version_file);
         if !path.exists() && key == "halo-ce" {
             path = std::path::Path::new(&dir).join(halo::VR_OFF_FILE);
         }

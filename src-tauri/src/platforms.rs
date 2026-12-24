@@ -264,8 +264,16 @@ pub async fn curseforge_validate(key: &str) -> Result<(), String> {
             // CurseForge gives no reason for a refused key, so list what's likely.
             format!("{e} The key looks right, so it may be cut short, deleted or replaced, or from a different CurseForge account. Open API keys in the CurseForge console, copy the key there with its copy button, and paste it again.")
         }
+    })?;
+    // Some keys can read CurseForge but aren't allowed to search mods, which Modnip needs, so
+    // try one small search (World of Warcraft addons) before calling the key good.
+    curseforge_get("/v1/mods/search?gameId=1&pageSize=1", key).await.map(|_| ()).map_err(|e| {
+        if e.starts_with("CurseForge refused") { CURSEFORGE_NO_SEARCH.to_string() } else { e }
     })
 }
+
+/// A key that works for CurseForge's basic calls but is refused for mod search.
+pub(crate) const CURSEFORGE_NO_SEARCH: &str = "CurseForge accepted this key but refused a mod search with it (HTTP 403), so Modnip can't use it. Keys made in the CurseForge for Studios console are sometimes limited this way. CurseForge gives keys for mod managers through the application form on its API documentation page (docs.curseforge.com/rest-api).";
 
 /// CurseForge API keys are bcrypt-style strings: "$2a$10$" and about 60 characters.
 fn looks_like_curseforge_key(key: &str) -> bool {
@@ -555,7 +563,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
                 Err(e) => Err(e),
             };
             // A key that worked when it was saved can stop working (deleted or replaced on CurseForge).
-            found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced: paste it again in Settings → Mod sites.") } else { e })
+            found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced, or it may not be allowed to search mods: paste it again in Settings → Mod sites, where Modnip checks it.") } else { e })
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
     }

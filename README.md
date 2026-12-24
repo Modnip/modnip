@@ -134,6 +134,9 @@ An early Linux build is on the [Releases](https://github.com/Modnip/modnip/relea
 - **.deb** (`Modnip_<version>_amd64.deb`): for Ubuntu, Debian, Linux Mint and Pop!_OS.
 - Finds Steam in `~/.steam/steam` and `~/.local/share/Steam`, with extra library drives. Windows games run through Proton work: mods go in the game's folder as usual, and games that keep mods under Documents (Farming Simulator) use the Documents folder inside the game's Proton prefix.
 - SMAPI is recognised both as the Linux version (native Stardew Valley) and the Windows version (Stardew Valley through Proton).
+- **BepInEx games (Valheim, Silksong) need one Steam setting on Linux**, or BepInEx won't load and mods do nothing. In Steam, right-click the game → Properties → Launch options:
+  - native Linux game (like Valheim): `./start_game_bepinex.sh %command%`. That script comes with Valheim's BepInEx pack; if the file isn't in the game's folder, use the Linux BepInEx pack instead.
+  - through Proton: `WINEDLLOVERRIDES="winhttp=n,b" %command%`
 - Not in the alpha yet: World of Warcraft, Halo and Freelancer; Nexus's *Mod Manager Download* button; signing in to network shares (point the backup folder at a share that's already mounted); automatic updates. API keys are kept in a file only your user can read, not in the system keyring.
 
 ## Build it

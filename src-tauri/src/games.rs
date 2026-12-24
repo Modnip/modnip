@@ -513,8 +513,18 @@ fn proton_documents(game: &Game, install_dir: &Path) -> Option<PathBuf> {
 
 /// Whether a loader's main file is there. Native Linux builds drop the ".exe"
 /// (SMAPI installs "StardewModdingAPI" next to the game).
+/// Joins a path written Windows-style (r"BepInEx\core") onto a folder. On Linux a backslash is
+/// an ordinary character in a file name, so each part is joined separately.
+pub fn rel(dir: &Path, path: &str) -> PathBuf {
+    // A full path (a custom game's own mods folder) is used as it is.
+    if Path::new(path).is_absolute() || path.starts_with('/') {
+        return PathBuf::from(path);
+    }
+    path.split(['\\', '/']).filter(|p| !p.is_empty()).fold(dir.to_path_buf(), |p, part| p.join(part))
+}
+
 pub fn loader_present(dir: &Path, file: &str) -> bool {
-    dir.join(file).exists() || (!cfg!(windows) && file.ends_with(".exe") && dir.join(&file[..file.len() - 4]).exists())
+    rel(dir, file).exists() || (!cfg!(windows) && file.ends_with(".exe") && rel(dir, &file[..file.len() - 4]).exists())
 }
 
 /// Folder the enabled mods are linked into.
@@ -528,13 +538,22 @@ pub fn mods_target(game: &Game, install_dir: &Path) -> PathBuf {
     if game.mods_subdir.is_empty() {
         install_dir.to_path_buf()
     } else {
-        install_dir.join(game.mods_subdir)
+        rel(install_dir, game.mods_subdir)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_loaders_written_with_backslashes_on_every_system() {
+        let dir = std::env::temp_dir().join(format!("modnip-rel-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BepInEx").join("core")).unwrap();
+        assert!(loader_present(&dir, r"BepInEx\core"));
+        assert_eq!(rel(&dir, r"BepInEx\plugins"), dir.join("BepInEx").join("plugins"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn makes_custom_games() {
