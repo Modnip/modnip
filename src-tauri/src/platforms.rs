@@ -256,9 +256,14 @@ pub(crate) fn curseforge_refusal(code: u16, body: &str) -> String {
 pub async fn curseforge_validate(key: &str) -> Result<(), String> {
     if key.is_empty() { return Err("Paste a CurseForge API key first.".into()); }
     curseforge_get("/v1/games?index=0&pageSize=1", key).await.map(|_| ()).map_err(|e| {
-        if e.starts_with("CurseForge refused") && !looks_like_curseforge_key(key) {
+        if !e.starts_with("CurseForge refused") {
+            e
+        } else if !looks_like_curseforge_key(key) {
             format!("{e} That doesn't look like a CurseForge API key: keys start with $2a$10$ and are about 60 characters. Copy it from API keys in the CurseForge console, not an account or organization ID.")
-        } else { e }
+        } else {
+            // CurseForge gives no reason for a refused key, so list what's likely.
+            format!("{e} The key looks right, so it may be cut short, deleted or replaced, or from a different CurseForge account. Open API keys in the CurseForge console, copy the key there with its copy button, and paste it again.")
+        }
     })
 }
 
@@ -545,8 +550,12 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         Source::Nexus(domain) => nexus_search(domain, query, keys.nexus.is_some() && keys.nexus_premium).await,
         Source::CurseForge { game_id, version_type } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
-            let version_type = curseforge_flavor(game_id, version_type, key).await?;
-            curseforge_search(game_id, version_type, query, key).await
+            let found = match curseforge_flavor(game_id, version_type, key).await {
+                Ok(version_type) => curseforge_search(game_id, version_type, query, key).await,
+                Err(e) => Err(e),
+            };
+            // A key that worked when it was saved can stop working (deleted or replaced on CurseForge).
+            found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced: paste it again in Settings → Mod sites.") } else { e })
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
     }
