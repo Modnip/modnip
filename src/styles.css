@@ -1160,3 +1160,13 @@ body:has(.overlay) .kofi-link { display: none; }
 .launch-hint .muted { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .launch-hint-row { display: flex; gap: 8px; align-items: center; }
 .launch-hint-row code { flex: 1; padding: 6px 8px; border-radius: 6px; background: var(--input-bg, rgba(127,127,127,.12)); font-family: var(--mono); user-select: all; }
+
+/* Creator loadouts */
+.creator-thumb { object-fit: cover; }
+.creator-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.creator-head-thumb { width: 128px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; }
+.creator-head-text { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.creator-head-text a { color: var(--accent); }
+.creator-mods .creator-group { padding: 10px 14px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); list-style: none; }
+.creator-mods .mod-row input[type="checkbox"] { flex: none; margin: 0 4px 0 0; }
+.creator-note { font-weight: normal; }

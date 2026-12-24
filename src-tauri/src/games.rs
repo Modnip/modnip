@@ -21,7 +21,7 @@ pub struct Loader {
 }
 
 /// A site the app can search for this game's mods.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// Nexus Mods, by the game's domain name in Nexus URLs.
     Nexus(&'static str),

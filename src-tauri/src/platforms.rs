@@ -90,27 +90,36 @@ async fn nexus_search(domain: &str, query: &str, premium: bool) -> Result<Vec<Se
         nexus_graphql(&gql, json!({ "domain": domain, "name": query })).await?
     };
     let nodes = v["data"]["mods"]["nodes"].as_array().cloned().unwrap_or_default();
-    Ok(nodes
-        .iter()
-        .map(|m| {
-            let id = m["modId"].as_u64().unwrap_or_default().to_string();
-            SearchResult {
-                source: "nexus".into(),
-                page_url: format!("https://www.nexusmods.com/{domain}/mods/{id}"),
-                id,
-                name: s(&m["name"]),
-                author: s(&m["author"]),
-                summary: s(&m["summary"]),
-                downloads: m["downloads"].as_u64().unwrap_or_default(),
-                image: m["pictureUrl"].as_str().map(str::to_string),
-                version: s(&m["version"]),
-                can_install: premium,
-                install_note: (!premium).then(|| {
-                    "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
-                }),
-            }
-        })
-        .collect())
+    Ok(nodes.iter().map(|m| nexus_result(domain, m, premium)).collect())
+}
+
+fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
+    let id = m["modId"].as_u64().unwrap_or_default().to_string();
+    SearchResult {
+        source: "nexus".into(),
+        page_url: format!("https://www.nexusmods.com/{domain}/mods/{id}"),
+        id,
+        name: s(&m["name"]),
+        author: s(&m["author"]),
+        summary: s(&m["summary"]),
+        downloads: m["downloads"].as_u64().unwrap_or_default(),
+        image: m["pictureUrl"].as_str().map(str::to_string),
+        version: s(&m["version"]),
+        can_install: premium,
+        install_note: (!premium).then(|| {
+            "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
+        }),
+    }
+}
+
+/// Look up Nexus mods by their numbers, in one request.
+async fn nexus_by_ids(domain: &str, ids: &[String], premium: bool) -> Result<Vec<SearchResult>, String> {
+    let list: Vec<Value> = ids.iter().filter_map(|i| i.parse::<u64>().ok()).map(|i| json!({ "gameDomain": domain, "modId": i })).collect();
+    if list.is_empty() { return Ok(Vec::new()) }
+    let gql = "query($ids: [CompositeDomainWithIdInput!]!) { legacyModsByDomain(ids: $ids) { nodes { modId name summary author version downloads pictureUrl } } }";
+    let v = nexus_graphql(gql, json!({ "ids": list })).await?;
+    let nodes = v["data"]["legacyModsByDomain"]["nodes"].as_array().cloned().unwrap_or_default();
+    Ok(nodes.iter().map(|m| nexus_result(domain, m, premium)).collect())
 }
 
 /// `id` is a mod id (its main file is used) or "modId:fileId" for an exact file.
@@ -290,30 +299,43 @@ async fn curseforge_search(game_id: u32, version_type: u32, query: &str, key: &s
     )
     .await?;
     let mods = v["data"].as_array().cloned().unwrap_or_default();
-    Ok(mods
-        .iter()
-        .map(|m| {
-            let allowed = m["allowModDistribution"].as_bool() != Some(false);
-            let file = m["latestFilesIndexes"]
-                .as_array()
-                .and_then(|idx| idx.iter().find(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64)))
-                .cloned();
-            let file_id = file.as_ref().and_then(|f| f["fileId"].as_u64());
-            SearchResult {
-                source: "curseforge".into(),
-                id: format!("{}:{}", m["id"].as_u64().unwrap_or_default(), file_id.unwrap_or_default()),
-                name: s(&m["name"]),
-                author: m["authors"].get(0).map(|a| s(&a["name"])).unwrap_or_default(),
-                summary: s(&m["summary"]),
-                downloads: m["downloadCount"].as_f64().unwrap_or_default() as u64,
-                image: m["logo"]["thumbnailUrl"].as_str().map(str::to_string),
-                page_url: s(&m["links"]["websiteUrl"]),
-                version: file.as_ref().map(|f| s(&f["filename"])).unwrap_or_default(),
-                can_install: allowed && file_id.is_some(),
-                install_note: (!allowed).then(|| "The author only allows downloads from CurseForge itself.".into()),
-            }
-        })
-        .collect())
+    Ok(mods.iter().map(|m| curseforge_result(m, version_type)).collect())
+}
+
+/// Look up one CurseForge mod by the short name in its page address (curseforge.com/wow/addons/<slug>).
+async fn curseforge_by_slug(game_id: u32, version_type: u32, slug: &str, key: &str) -> Result<Option<SearchResult>, String> {
+    let v = curseforge_get(&format!("/v1/mods/search?gameId={game_id}&slug={}&pageSize=10", url_encode(slug)), key).await?;
+    let mods = v["data"].as_array().cloned().unwrap_or_default();
+    Ok(mods.iter().find(|m| m["slug"].as_str() == Some(slug)).map(|m| curseforge_result(m, version_type)))
+}
+
+fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
+    let allowed = m["allowModDistribution"].as_bool() != Some(false);
+    let file = m["latestFilesIndexes"]
+        .as_array()
+        .and_then(|idx| idx.iter().find(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64)))
+        .cloned();
+    let file_id = file.as_ref().and_then(|f| f["fileId"].as_u64());
+    let install_note = if !allowed {
+        Some("The author only allows downloads from CurseForge itself.".into())
+    } else if file_id.is_none() {
+        Some("It has no version for this game yet.".into())
+    } else {
+        None
+    };
+    SearchResult {
+        source: "curseforge".into(),
+        id: format!("{}:{}", m["id"].as_u64().unwrap_or_default(), file_id.unwrap_or_default()),
+        name: s(&m["name"]),
+        author: m["authors"].get(0).map(|a| s(&a["name"])).unwrap_or_default(),
+        summary: s(&m["summary"]),
+        downloads: m["downloadCount"].as_f64().unwrap_or_default() as u64,
+        image: m["logo"]["thumbnailUrl"].as_str().map(str::to_string),
+        page_url: s(&m["links"]["websiteUrl"]),
+        version: file.as_ref().map(|f| s(&f["filename"])).unwrap_or_default(),
+        can_install: allowed && file_id.is_some(),
+        install_note,
+    }
 }
 
 async fn curseforge_download_url(id: &str, key: &str) -> Result<String, String> {
@@ -361,27 +383,30 @@ async fn thunderstore_search(community: &str, query: &str) -> Result<Vec<SearchR
             if !matches {
                 return None;
             }
-            let downloads: u64 = p["versions"].as_array()?.iter().filter_map(|v| v["downloads"].as_u64()).sum();
-            Some((
-                downloads,
-                SearchResult {
-                    source: "thunderstore".into(),
-                    id: s(&p["full_name"]),
-                    name: name.replace('_', " "),
-                    author: s(&p["owner"]),
-                    summary,
-                    downloads,
-                    image: latest["icon"].as_str().map(str::to_string),
-                    page_url: s(&p["package_url"]),
-                    version: s(&latest["version_number"]),
-                    can_install: true,
-                    install_note: None,
-                },
-            ))
+            let r = thunderstore_result(p)?;
+            Some((r.downloads, r))
         })
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(hits.into_iter().take(25).map(|(_, r)| r).collect())
+}
+
+fn thunderstore_result(p: &Value) -> Option<SearchResult> {
+    let latest = p["versions"].get(0)?;
+    let downloads: u64 = p["versions"].as_array()?.iter().filter_map(|v| v["downloads"].as_u64()).sum();
+    Some(SearchResult {
+        source: "thunderstore".into(),
+        id: s(&p["full_name"]),
+        name: s(&p["name"]).replace('_', " "),
+        author: s(&p["owner"]),
+        summary: s(&latest["description"]),
+        downloads,
+        image: latest["icon"].as_str().map(str::to_string),
+        page_url: s(&p["package_url"]),
+        version: s(&latest["version_number"]),
+        can_install: true,
+        install_note: None,
+    })
 }
 
 /// `full_name` is "Owner-Name" (latest version) or "Owner-Name-1.2.3" for an exact version.
@@ -567,6 +592,37 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
     }
+}
+
+/// Look up exact mods on one site: Nexus mod numbers, CurseForge slugs, or Thunderstore
+/// "Owner-Name" packages. Returns them keyed by what was asked for; ones not found are left out.
+pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<HashMap<String, SearchResult>, String> {
+    let mut found = HashMap::new();
+    match source {
+        Source::Nexus(domain) => {
+            for r in nexus_by_ids(domain, refs, keys.nexus.is_some() && keys.nexus_premium).await? {
+                found.insert(r.id.clone(), r);
+            }
+        }
+        Source::CurseForge { game_id, version_type } => {
+            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to look up CurseForge mods.")?;
+            let version_type = curseforge_flavor(game_id, version_type, key).await?;
+            for slug in refs {
+                if let Some(r) = curseforge_by_slug(game_id, version_type, slug, key).await? {
+                    found.insert(slug.clone(), r);
+                }
+            }
+        }
+        Source::Thunderstore(community) => {
+            let list = thunderstore_packages(community).await?;
+            for r in refs {
+                if let Some(p) = list.iter().find(|p| p["full_name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(r))) {
+                    if let Some(res) = thunderstore_result(p) { found.insert(r.clone(), res); }
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<String, String> {

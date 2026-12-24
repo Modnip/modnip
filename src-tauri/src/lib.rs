@@ -11,6 +11,7 @@ mod icons;
 mod import;
 mod pixel;
 mod othermgr;
+mod creator;
 mod desktop;
 mod running;
 mod winstate;
@@ -1135,6 +1136,122 @@ fn key_info(app: &AppState) -> platforms::KeyInfo {
     }
 }
 
+/// A mod link from a creator's list, with what the mod site says about it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatorMod {
+    link: creator::ModLink,
+    /// The mod, when its site could be asked and it was found.
+    result: Option<platforms::SearchResult>,
+    /// Why it couldn't be looked up.
+    problem: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatorDraft {
+    video: Option<creator::Video>,
+    mods: Vec<CreatorMod>,
+    /// Links to mod sites Modnip doesn't know, or that weren't mod pages.
+    found_links: usize,
+}
+
+/// Does this mod link belong to one of the game's mod sites? Returns that site.
+fn source_for_link(game: &games::Game, l: &creator::ModLink) -> Result<Source, String> {
+    let site = match l.site.as_str() { "nexus" => "Nexus Mods", "curseforge" => "CurseForge", _ => "Thunderstore" };
+    let mut same_site = game.sources.iter().copied().filter(|s| s.id() == l.site).peekable();
+    if same_site.peek().is_none() {
+        return Err(format!("Modnip doesn't get {} mods from {site}.", game.name));
+    }
+    same_site
+        .find(|s| match s {
+            Source::Nexus(domain) => domain.eq_ignore_ascii_case(&l.site_game),
+            Source::Thunderstore(community) => l.site_game.is_empty() || community.eq_ignore_ascii_case(&l.site_game),
+            Source::CurseForge { game_id, .. } => *game_id == 1 && l.site_game == "wow",
+        })
+        .ok_or_else(|| format!("This link is for another game ({}).", l.site_game))
+}
+
+/// Look up each link on its mod site, asking each site once.
+async fn resolve_links(app: &AppState, key: &str, links: Vec<creator::ModLink>) -> CmdResult<Vec<CreatorMod>> {
+    let game = game_or_err(key)?;
+    let keys = key_info(app);
+    let mut groups: Vec<(Source, Vec<String>)> = Vec::new();
+    let mut problems: Vec<Option<String>> = Vec::new();
+    for l in &links {
+        match source_for_link(&game, l) {
+            Ok(src) => {
+                match groups.iter_mut().find(|(s, _)| *s == src) {
+                    Some((_, ids)) => ids.push(l.id.clone()),
+                    None => groups.push((src, vec![l.id.clone()])),
+                }
+                problems.push(None);
+            }
+            Err(e) => problems.push(Some(e)),
+        }
+    }
+    let mut found: std::collections::HashMap<(String, String), platforms::SearchResult> = Default::default();
+    let mut site_errors: std::collections::HashMap<String, String> = Default::default();
+    for (src, ids) in groups {
+        match platforms::lookup(src, &ids, &keys).await {
+            Ok(map) => {
+                for (id, r) in map { found.insert((src.id().to_string(), id.to_lowercase()), r); }
+            }
+            Err(e) => { site_errors.insert(src.id().to_string(), e); }
+        }
+    }
+    Ok(links
+        .into_iter()
+        .zip(problems)
+        .map(|(link, problem)| {
+            let result = found.get(&(link.site.clone(), link.id.to_lowercase())).cloned();
+            let problem = problem
+                .or_else(|| site_errors.get(&link.site).cloned())
+                .or_else(|| result.is_none().then(|| "The mod site didn't find this mod. It may have been removed.".to_string()));
+            CreatorMod { link, result, problem }
+        })
+        .collect())
+}
+
+/// Read a YouTube link (or pasted description text) and look up the mods it links to.
+#[tauri::command]
+async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
+    let input = input.trim();
+    if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
+    let (video, text) = match creator::youtube_id(input).filter(|_| !input.contains(char::is_whitespace)) {
+        Some(id) => {
+            let v = creator::fetch_video(&id).await?;
+            let text = v.description.clone();
+            (Some(v), text)
+        }
+        None => (None, input.to_string()),
+    };
+    let links = creator::parse(&text);
+    let found_links = text.matches("http").count();
+    if links.is_empty() {
+        return Err(if video.is_some() {
+            "That video's description has no links to Nexus Mods, CurseForge or Thunderstore mods.".into()
+        } else {
+            "No links to Nexus Mods, CurseForge or Thunderstore mods were found in that text.".into()
+        });
+    }
+    let mods = resolve_links(&app, &key, links).await?;
+    Ok(CreatorDraft { video, mods, found_links })
+}
+
+/// The shared Creator Loadouts for one game.
+#[tauri::command]
+async fn creator_catalogue(key: String, force: Option<bool>) -> CmdResult<Vec<creator::Entry>> {
+    Ok(creator::catalogue(force.unwrap_or(false)).await?.into_iter().filter(|e| e.game == key).collect())
+}
+
+/// Look up the mods of a catalogue loadout.
+#[tauri::command]
+async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<CreatorMod>> {
+    let entry = creator::catalogue(false).await?.into_iter().find(|e| e.id == id && e.game == key).ok_or("That loadout isn't in the list any more.")?;
+    resolve_links(&app, &key, entry.mods.iter().filter_map(creator::EntryMod::link).collect()).await
+}
+
 #[tauri::command]
 async fn search_mods(key: String, source: String, query: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
     let source = source_for(&key, &source)?;
@@ -1747,6 +1864,9 @@ pub fn run() {
             set_api_key,
             delete_api_key,
             search_mods,
+            read_creator_link,
+            creator_catalogue,
+            creator_entry_mods,
             install_mod,
             get_collections,
             get_collection_mods,

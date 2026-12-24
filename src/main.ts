@@ -76,7 +76,7 @@ let appVersion = "";
 getVersion().then((v) => { appVersion = v; }).catch(() => {});
 let detail: Detail | null = null;
 let currentKey: string | null = localStorage.getItem("lastGame");
-let tab: "installed" | "top" | "collections" | "browse" = "installed";
+let tab: "installed" | "top" | "collections" | "browse" | "creators" = "installed";
 let top = { key: "", source: "", results: [] as Result[], loading: false, error: "" };
 let cols = { key: "", source: "", list: null as CollectionList | null, loading: false, error: "" };
 let selected = new Set<string>();
@@ -1008,6 +1008,7 @@ function renderMain() {
     game.sources.length ? tabButton("browse", "Browse mods") : null,
     game.sources.length ? tabButton("top", "Top mods") : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
+    game.sources.length ? tabButton("creators", "Creators") : null,
     el("div", { class: "tabs-spacer" }),
     storeTag(game),
   );
@@ -1016,6 +1017,7 @@ function renderMain() {
   if (tab === "top" && game.sources.length) body = renderTop(game);
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
+  else if (tab === "creators" && game.sources.length) body = renderCreators(game);
   else body = renderInstalled(game, detail);
   main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
@@ -1583,6 +1585,220 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
       button("View", ICONS.arrow, () => call("open_page", { url: c.pageUrl }), "button small subtle"),
     ),
   );
+}
+
+// Creator loadouts: mod lists from creators' videos, made by pasting a video link (Modnip reads
+// the mod links in its description) or picked from the shared list on GitHub.
+
+type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
+type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
+type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
+type CreatorDraft = { video: Video | null; mods: CreatorMod[]; foundLinks: number };
+type CreatorEntry = {
+  id: string; name: string; game: string; creator: string; creatorUrl: string; videoUrl: string;
+  thumbnail: string; summary: string; added: string; mods: { url: string; name: string; group: string; note: string }[];
+};
+type CreatorInfo = { title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean };
+
+const CREATOR_REPO = "https://github.com/Modnip/creator-loadouts";
+let creators: { key: string; list: CreatorEntry[] | null; loading: boolean; error: string } = { key: "", list: null, loading: false, error: "" };
+
+function renderCreators(game: Game): HTMLElement[] {
+  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "" }; loadCreators(game); }
+  const bar = el("div", { class: "search-bar" },
+    el("p", { class: "muted small grow" }, `Mod lists from creators' videos for ${game.name}. Paste a video link to turn the mods in its description into a loadout.`),
+    button("From a video…", ICONS.plus, () => creatorFromVideo(game), "button primary"),
+  );
+  let content: HTMLElement;
+  if (creators.loading || (!creators.list && !creators.error)) content = message("Loading…");
+  else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
+  else if (!creators.list!.length) content = message(`No creator loadouts for ${game.name} in the shared list yet. Make one from a video, then suggest it for the list.`);
+  else content = el("ul", { class: "results" }, ...creators.list!.map((e) => creatorCard(game, e)));
+  return [bar, content];
+}
+
+async function loadCreators(game: Game, force = false) {
+  creators.loading = true; creators.error = "";
+  if (currentKey === game.key && tab === "creators") renderMain();
+  try { creators.list = await invoke<CreatorEntry[]>("creator_catalogue", { key: game.key, force }); }
+  catch (e) { creators.error = await logError("creators", e); creators.list = null; }
+  creators.loading = false;
+  if (currentKey === game.key && tab === "creators") renderMain();
+}
+
+function creatorCard(game: Game, e: CreatorEntry): HTMLElement {
+  const img = e.thumbnail ? el("img", { class: "result-img creator-thumb", src: e.thumbnail, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
+  const info: CreatorInfo = { title: e.name, creator: e.creator, creatorUrl: e.creatorUrl, videoUrl: e.videoUrl, thumbnail: e.thumbnail, fromList: true };
+  return el("li", { class: "result" },
+    img,
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, e.name),
+      el("div", { class: "result-meta" }, [`by ${e.creator}`, plural(e.mods.length, "mod")].join(" · ")),
+      e.summary ? el("p", { class: "result-summary" }, e.summary) : null,
+    ),
+    el("div", { class: "result-actions" },
+      button("See mods", null, () => creatorDialog(game, info, invoke<CreatorMod[]>("creator_entry_mods", { key: game.key, id: e.id })), "button small primary"),
+      e.videoUrl ? button("Watch", ICONS.arrow, () => call("open_page", { url: e.videoUrl }), "button small subtle") : null,
+    ),
+  );
+}
+
+/** Paste a video link (or its description) to read the mods it links to. */
+function creatorFromVideo(game: Game) {
+  const input = el("textarea", { class: "input report-text", rows: "4", spellcheck: "false", "aria-label": "Video link or description",
+    placeholder: "https://www.youtube.com/watch?v=…\n\nor paste the video's description" }) as HTMLTextAreaElement;
+  const status = el("p", { class: "muted small" }, "");
+  const read = button("Read mods", null, async () => {
+    (read as HTMLButtonElement).disabled = true;
+    status.className = "muted small"; status.textContent = "Reading the mod links…";
+    try {
+      const d = await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value });
+      close();
+      const v = d.video;
+      creatorDialog(game, {
+        title: v?.title ?? "Creator loadout", creator: v?.channel ?? "", creatorUrl: v?.channelUrl ?? "",
+        videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false,
+      }, Promise.resolve(d.mods));
+    } catch (e) {
+      status.className = "note warn small"; status.textContent = await logError("creators", e);
+      (read as HTMLButtonElement).disabled = false;
+    }
+  }, "button primary");
+  const close = modal("Loadout from a video", [
+    el("p", {}, `Paste a YouTube link, and Modnip reads the mod links in the video's description: Nexus Mods, CurseForge and Thunderstore links for ${game.name}. If the link doesn't work, copy the description from YouTube and paste that instead.`),
+    input, status,
+  ], [button("Cancel", null, () => close()), read]);
+  input.focus();
+}
+
+function creatorSlug(text: string) {
+  return text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "loadout";
+}
+
+/** Review a creator's mod list: pick what to install, name it, and save it as a loadout. */
+function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]>) {
+  let mods: CreatorMod[] | null = null;
+  const chosen = new Set<number>();
+  const state = new Map<number, string>();
+  const name = el("input", { class: "text-input", type: "text", value: info.title.slice(0, 60), maxlength: "60", "aria-label": "Loadout name" }) as HTMLInputElement;
+  const rows = el("ul", { class: "card mod-list collection-mods creator-mods" }, el("li", { class: "mod-row" }, el("span", { class: "muted" }, "Looking up the mods…")));
+  const status = el("p", { class: "muted small" }, "");
+  const save = button("Install and save", ICONS.download, () => installAndSave(), "button primary", true);
+  const ready = (m: CreatorMod) => !!m.result?.canInstall;
+  const have = (m: CreatorMod) => m.result ? installedAs(m.result.source, m.result.id, m.result.name) : undefined;
+
+  const draw = () => {
+    if (!mods) return;
+    const out: HTMLElement[] = [];
+    let group = "\u0000";
+    mods.forEach((m, i) => {
+      if (m.link.group !== group) {
+        group = m.link.group;
+        if (group) out.push(el("li", { class: "creator-group" }, group));
+      }
+      const installed = have(m);
+      const title = m.result?.name || m.link.label || m.link.id;
+      const label = state.get(i) ?? (installed ? "Installed" : ready(m) ? "Ready to install" : m.problem ?? m.result?.installNote ?? "Download from the site");
+      const box = el("input", { type: "checkbox", "aria-label": `Install ${title}` }) as HTMLInputElement;
+      box.checked = chosen.has(i) && !installed;
+      box.disabled = !!installed || !ready(m);
+      box.addEventListener("change", () => { box.checked ? chosen.add(i) : chosen.delete(i); update(); });
+      out.push(el("li", { class: "mod-row" },
+        box,
+        el("span", { class: "mod-name", title }, title, m.link.note ? el("span", { class: "muted small creator-note" }, ` · ${m.link.note}`) : null),
+        el("span", { class: `mod-state${installed ? " ok" : ready(m) ? "" : " warn"}`, title: label }, label),
+        iconButton(`Open ${title} on its site`, ICONS.arrow, () => call("open_page", { url: m.result?.pageUrl || m.link.url }), "icon-button subtle"),
+      ));
+    });
+    rows.replaceChildren(...out);
+    update();
+  };
+  const update = () => {
+    if (!mods) return;
+    const todo = [...chosen].filter((i) => !have(mods![i])).length;
+    const kept = mods.filter((m) => have(m)).length;
+    save.lastChild!.textContent = todo ? `Install ${plural(todo, "mod")} and save` : "Save loadout";
+    (save as HTMLButtonElement).disabled = !name.value.trim() || (todo === 0 && kept === 0);
+    const manual = mods.filter((m) => !have(m) && !ready(m)).length;
+    if (!status.dataset.busy) status.textContent = manual
+      ? `${plural(manual, "mod")} can't be installed by Modnip. Download them from their site, add them with Add zip, then add them to the loadout with Edit loadout.`
+      : "";
+  };
+  name.addEventListener("input", update);
+
+  async function installAndSave() {
+    if (!mods) return;
+    (save as HTMLButtonElement).disabled = true;
+    status.dataset.busy = "1";
+    const todo = [...chosen].filter((i) => !have(mods![i]));
+    let done = 0, failed = 0;
+    for (const i of todo) {
+      const r = mods[i].result!;
+      state.set(i, "Installing…"); draw();
+      status.textContent = `Installing ${done + failed + 1} of ${todo.length}…`;
+      try {
+        const c = await invoke<Changed>("install_mod", { key: game.key, source: r.source, id: r.id, name: r.name, version: r.version });
+        detail = c.detail; state.delete(i); done++;
+      } catch (e) {
+        state.set(i, "Failed"); failed++;
+        toast(`${r.name}: ${await logError("install", e)}`, "warn");
+        if (String(e).includes("Premium")) break;
+      }
+      draw();
+    }
+    const names = mods.map((m) => have(m)?.name).filter((n): n is string => !!n);
+    delete status.dataset.busy;
+    if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
+    const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names });
+    if (r) {
+      detail = r.detail;
+      close();
+      toast(`Saved the loadout “${name.value.trim()}” with ${plural(names.length, "mod")}${failed ? `; ${failed} failed to install` : ""}.`);
+    }
+    renderMain();
+  }
+
+  function suggest() {
+    if (!mods) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const entry = {
+      id: creatorSlug(`${info.creator} ${name.value || info.title}`), name: name.value.trim() || info.title, game: game.key,
+      creator: info.creator, creatorUrl: info.creatorUrl, videoUrl: info.videoUrl, thumbnail: info.thumbnail, summary: "", added: today,
+      mods: mods.filter((m) => m.result).map((m) => ({ url: m.link.url, name: m.result?.name || m.link.label, group: m.link.group, note: m.link.note })),
+    };
+    const body = `Suggested from Modnip ${appVersion} for ${game.name}.\n\nVideo: ${info.videoUrl}\n\n\`\`\`json\n${JSON.stringify(entry, null, 2)}\n\`\`\`\n`;
+    const url = `${CREATOR_REPO}/issues/new?labels=suggestion&title=${encodeURIComponent(`Creator loadout: ${entry.name}`)}&body=${encodeURIComponent(body)}`;
+    call("open_page", { url: url.length > 7500 ? `${CREATOR_REPO}/issues/new` : url });
+  }
+
+  const head = el("div", { class: "creator-head" },
+    info.thumbnail ? el("img", { class: "creator-head-thumb", src: info.thumbnail, alt: "" }) : null,
+    el("div", { class: "creator-head-text" },
+      info.creator ? el("div", {}, "by ", info.creatorUrl
+        ? el("a", { href: "#", onClick: (e: Event) => { e.preventDefault(); call("open_page", { url: info.creatorUrl }); } }, info.creator)
+        : info.creator) : null,
+      info.videoUrl ? button("Watch the video", ICONS.arrow, () => call("open_page", { url: info.videoUrl }), "button small subtle") : null,
+    ),
+  );
+  const actions: HTMLElement[] = [];
+  if (!info.fromList && info.videoUrl) actions.push(button("Suggest for Creator Loadouts", null, () => suggest(), "button subtle"));
+  actions.push(button("Cancel", null, () => close()), save);
+  const close = modal(info.fromList ? info.title : "New creator loadout", [
+    head,
+    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Loadout name"), name),
+    rows,
+    el("p", { class: "muted small" }, "Saving turns on just these mods for this loadout. Your other mods stay installed, just off."),
+    status,
+  ], actions, { wide: true });
+
+  load.then((list) => {
+    mods = list;
+    list.forEach((m, i) => { if (ready(m) && !have(m)) chosen.add(i); });
+    draw();
+  }).catch(async (e) => {
+    rows.replaceChildren(el("li", { class: "mod-row" }, el("span", { class: "note warn small" }, await logError("creators", e))));
+  });
 }
 
 /** The site's id for a mod without its version, so different versions of one mod match. */
