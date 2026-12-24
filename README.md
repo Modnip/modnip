@@ -104,6 +104,14 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 - A share Windows already has a saved login for also works through **Choose…**. If the folder can't be reached, the banner says so.
 - The folder starts empty in every install; the path you choose is saved only in your own settings file.
 
+## Troubleshooting
+
+- **Error codes:** error messages end in a code like `E-7F3A`. The same code marks the matching line in Modnip's log, so quoting it in a report points straight at what went wrong.
+- **The log** is in `%APPDATA%\app.modnip\logs\modnip.log` (on Linux, `~/.config/app.modnip/logs`). It records errors, crashes and when Modnip starts, and keeps up to three files of about 1 MB. It never holds API keys or passwords: they're removed before anything is written, your user folder shows as `~`, and network share server names are hidden.
+- **Report a problem** (sidebar, or Settings → About → Troubleshooting) opens a GitHub issue with a preview of what's added: Modnip and system versions, the games found with their mod loaders and mod counts, whether each mod-site key is set (never the key) and the newest errors. You can edit the preview before sending.
+- **Copy diagnostics** and **Save diagnostics file** give the same details for Discord or a message, or to attach when the report is long. Nothing leaves the PC unless you send it.
+- Reports started on GitHub use a form with the same fields.
+
 ## Clean uninstall
 
 - Settings, keys and (by default) mods all live in `%APPDATA%\\app.modnip`. Ticking “Delete the application data” in the uninstaller removes that folder.
@@ -183,6 +191,7 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 - Keys: `%APPDATA%\app.modnip\keys.dat`, encrypted.
 - Sidebar icon sprites: `%APPDATA%\app.modnip\icons\`.
 - Window size and place: `%APPDATA%\app.modnip\window.json`.
+- Log: `%APPDATA%\app.modnip\logs\`.
 - The window's own storage (favorites, sort order, collapsed sidebar, theme): `%LOCALAPPDATA%\app.modnip`.
 
 ## Things to check before trusting it
@@ -250,6 +259,7 @@ Later:
   Later nightly: Orbit theme (light and dark) in Settings → Games: an indigo night sky with blurple light, broad capital headings and rounder corners (removed in 0.12).
   Later nightly: Kettle theme (light and dark) in Settings → Games: dark slate and bright blue with square corners, tighter rows and a green Play button; the game's artwork runs to the edges and tints the page behind the mod list.
   Then: Halo's 1.0.10 patch installed in one click, moving Halo out of Program Files, one-click HaloCEVR, HaloCEVR and Chimera update checks, a Play button with In VR or On the monitor and a headset check; Open Freelancer Mod Manager; editing loadouts; presets renamed to loadouts; the sidebar lists installed games, with every game in Add a game; Settings → Themes with Buddy, Nudge and Lounge, and a theme choice on the welcome screen; artwork the same height in every theme; the window reopens where it was; backup folders on a network share that Modnip signs in to itself (the cloud-folder shortcuts are gone); World of Warcraft: Forever.
+- 0.12.0 (in progress, `dev` branch): Linux alpha, the new app icon, clickable mod cards with a details view, Orbit theme removed, clearer CurseForge key errors, and a troubleshooting log with error codes, diagnostics in Report a problem and a GitHub report form.
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".

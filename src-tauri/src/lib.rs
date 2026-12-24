@@ -1,6 +1,7 @@
 // Some helpers (Battle.net, Halo, Windows APIs) are only used on Windows.
 #![cfg_attr(not(windows), allow(dead_code, unused_mut))]
 
+mod applog;
 mod battlenet;
 mod fileinfo;
 mod access;
@@ -903,6 +904,87 @@ fn key_status(app: &AppState) -> Vec<KeyStatus> {
         .collect()
 }
 
+// Troubleshooting
+
+/// Writes a line to the log from the window. Errors get a code like E-7F3A, which is returned
+/// so the message can show it.
+#[tauri::command]
+fn log_event(level: String, area: String, message: String) -> String {
+    match level.as_str() {
+        "ERROR" => applog::error(&area, &message),
+        "WARN" => { applog::write("WARN", &area, &message); String::new() }
+        _ => { applog::info(&area, &message); String::new() }
+    }
+}
+
+/// A plain-text summary for bug reports: versions, games and loaders, which keys are set (never
+/// the keys), and the newest errors. `extra` is added by the window (theme, update channel).
+#[tauri::command]
+fn diagnostics(extra: Vec<String>, app: TauriState<'_, AppState>) -> String {
+    let data = app.data.lock().unwrap().clone();
+    let mut out = vec![format!("Modnip {} on {} {}", env!("CARGO_PKG_VERSION"), os_name(), std::env::consts::ARCH)];
+    out.extend(extra);
+    out.push(String::new());
+    out.push("Games found:".into());
+    for g in service::detect_games(&data, &steam::find_installed()).iter().filter(|g| g.found) {
+        let mods = service::list_mods(&data, &g.key);
+        let on = mods.iter().filter(|m| m.enabled).count();
+        let loader = g.loader.as_ref().map(|l| format!(", {} {}", l.name, l.version.as_deref().unwrap_or("not found"))).unwrap_or_default();
+        out.push(format!("- {} ({}): {} mods, {} on{}", g.name, g.store, mods.len(), on, loader));
+    }
+    let keys = app.keys.lock().unwrap();
+    let premium = *app.nexus_premium.lock().unwrap();
+    out.push(String::new());
+    out.push(format!("Nexus key: {}", if keys.contains_key("nexus") { if premium { "set (Premium)" } else { "set (free)" } } else { "not set" }));
+    out.push(format!("CurseForge key: {}", if keys.contains_key("curseforge") { "set" } else { "not set" }));
+    drop(keys);
+    out.push(format!("Backup folder: {}", if data.sync_dir.is_empty() { "not set" } else if data.sync_dir.starts_with("\\\\") { "network share" } else { "folder" }));
+    out.push(String::new());
+    let problems = applog::recent_problems(20);
+    out.push(if problems.is_empty() { "Recent errors: none".into() } else { "Recent errors:".into() });
+    out.extend(problems);
+    applog::redact(&out.join("\n"))
+}
+
+fn os_name() -> String {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") {
+            let build: String = k.get_value("CurrentBuildNumber").unwrap_or_default();
+            let name = if build.parse::<u32>().unwrap_or(0) >= 22000 { "Windows 11" } else { "Windows 10" };
+            let display: String = k.get_value("DisplayVersion").unwrap_or_default();
+            return format!("{name} {display} (build {build})").replace("  ", " ");
+        }
+        "Windows".into()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read_to_string("/etc/os-release").ok()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
+            .unwrap_or_else(|| std::env::consts::OS.into())
+    }
+}
+
+/// Saves the diagnostics to a text file in Downloads and shows it in the file manager.
+#[tauri::command]
+fn save_diagnostics(extra: Vec<String>, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let text = diagnostics(extra, app);
+    let folder = dirs::download_dir().or_else(dirs::desktop_dir).ok_or("Couldn't find your Downloads folder.")?;
+    let stamp = applog::timestamp().replace([':', ' '], "-");
+    let path = folder.join(format!("Modnip-diagnostics-{stamp}.txt"));
+    std::fs::write(&path, text).map_err(|e| format!("Couldn't save the file: {e}"))?;
+    let _ = app_handle.opener().reveal_item_in_dir(&path);
+    Ok(applog::redact(&path.to_string_lossy()))
+}
+
+#[tauri::command]
+fn open_log_folder(app_handle: tauri::AppHandle) -> CmdResult<()> {
+    let dir = applog::dir();
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    app_handle.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
+}
+
 #[tauri::command]
 fn get_api_keys(app: TauriState<'_, AppState>) -> Vec<KeyStatus> {
     key_status(&app)
@@ -912,6 +994,7 @@ fn get_api_keys(app: TauriState<'_, AppState>) -> Vec<KeyStatus> {
 #[tauri::command]
 async fn set_api_key(id: String, value: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<KeyStatus>> {
     let value = value.trim().to_string();
+    applog::add_secret(&value);
     match id.as_str() {
         "nexus" => {
             let (_, premium) = platforms::nexus_validate(&value).await?;
@@ -1232,6 +1315,8 @@ fn use_sync_dir(app: &AppState, dir: String) -> CmdResult<()> {
 async fn connect_share(path: String, user: String, password: String, app: TauriState<'_, AppState>) -> CmdResult<AppSettings> {
     let dir = path.trim().replace('/', "\\").trim_end_matches('\\').to_string();
     let check = dir.clone();
+    applog::add_secret(&user);
+    applog::add_secret(&password);
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
         netshare::connect_and_save(&check, &user, &password)?;
         std::fs::create_dir_all(&check).map_err(|e| format!("Signed in, but can't use that folder: {e}"))?;
@@ -1314,6 +1399,15 @@ pub fn run() {
     let keys_path = state::app_dir().join("keys.dat");
     let keys = keys::load(&keys_path);
     let nexus_key = keys.get("nexus").cloned();
+    // The log never holds keys or the backup share's sign-in name.
+    applog::catch_panics();
+    for v in keys.values() {
+        applog::add_secret(v);
+    }
+    if let Some(u) = netshare::saved_user(&data.sync_dir) {
+        applog::add_secret(&u);
+    }
+    applog::info("app", &format!("Modnip {} started on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
 
     let pending_link = nxm::link_in_args(std::env::args());
 
@@ -1363,6 +1457,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            log_event,
+            diagnostics,
+            save_diagnostics,
+            open_log_folder,
             get_games,
             halo_setup,
             allow_writing,

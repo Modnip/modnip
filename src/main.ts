@@ -152,14 +152,25 @@ function toast(message: string, kind: "info" | "warn" | "error" = "info") {
   setTimeout(() => node.remove(), life + 400);
 }
 
+/** Writes the error to Modnip's log and returns the message with its code, like "... (E-7F3A)". */
+async function logError(area: string, e: unknown): Promise<string> {
+  const message = String(e);
+  const id = await invoke<string>("log_event", { level: "ERROR", area, message }).catch(() => "");
+  return id ? `${message} (${id})` : message;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    toast(String(e), "error");
+    toast(await logError(cmd, e), "error");
     return undefined;
   }
 }
+
+// Mistakes in the window's own code go to the log too.
+window.addEventListener("error", (e) => { invoke("log_event", { level: "ERROR", area: "window", message: `${e.message} at ${e.filename?.split("/").pop()}:${e.lineno}` }).catch(() => {}); });
+window.addEventListener("unhandledrejection", (e) => { invoke("log_event", { level: "ERROR", area: "window", message: String(e.reason) }).catch(() => {}); });
 
 function button(label: string, iconPath: string | null, onClick: () => void, cls = "button", disabled = false) {
   return el("button", { class: cls, type: "button", onClick, disabled }, iconPath ? icon(iconPath) : null, label);
@@ -800,24 +811,63 @@ async function importDialog(game: Game) {
 }
 
 /** Report a problem: opens a new issue on GitHub with the app's details filled in. */
-function reportDialog() {
-  const what = el("textarea", { class: "input report-text", rows: "5", placeholder: "What happened, and what did you expect? Steps to make it happen again help a lot." }) as HTMLTextAreaElement;
+/** Details only the window knows, added to the diagnostics. */
+function windowDetails(): string[] {
   const game = games.find((g) => g.key === currentKey);
-  const details = [`Modnip ${appVersion}`, navigator.userAgent.match(/Windows NT [\d.]+/)?.[0] ?? navigator.platform, game ? `Game: ${game.name}` : null].filter(Boolean).join(" · ");
+  return [
+    `Channel: ${appVersion.includes("nightly") ? "nightly" : "stable"}`,
+    `Theme: ${palette}, ${appearance}`,
+    game ? `Open game: ${game.name}` : "",
+  ].filter(Boolean);
+}
+
+async function copyDiagnostics() {
+  const text = await call<string>("diagnostics", { extra: windowDetails() });
+  if (text === undefined) return;
+  await navigator.clipboard.writeText(text);
+  toast("Diagnostics copied. Paste them into your report or message.");
+}
+
+async function saveDiagnostics() {
+  const path = await call<string>("save_diagnostics", { extra: windowDetails() });
+  if (path) toast(`Saved ${path.split(/[\\/]/).pop()} in your Downloads folder.`);
+}
+
+// GitHub turns down very long links, so the report link keeps the text under this many characters.
+const REPORT_LIMIT = 6000;
+
+function reportDialog() {
+  const what = el("textarea", { class: "input report-text", rows: "4", placeholder: "What happened, and what did you expect? Steps to make it happen again help a lot." }) as HTMLTextAreaElement;
+  const shared = el("textarea", { class: "input report-text report-diagnostics", rows: "9", spellcheck: "false", "aria-label": "Details added to the report" }) as HTMLTextAreaElement;
+  shared.value = "Gathering details…";
+  invoke<string>("diagnostics", { extra: windowDetails() }).then((d) => { shared.value = d; }).catch((e) => { shared.value = `Modnip ${appVersion}\n(Couldn't gather details: ${e})`; });
   let close = () => {};
   close = modal("Report a problem", [
-    el("p", {}, "Tell us what went wrong. Modnip opens a report on GitHub with this filled in, so you can check it and send it."),
+    el("p", {}, "Tell us what went wrong. Modnip opens a report on GitHub with this filled in, so you can check it before sending."),
     what,
-    el("p", { class: "muted small" }, `Added to the report: ${details}. Nothing else is sent.`),
+    el("h3", { class: "section-title" }, "Added to the report"),
+    el("p", { class: "muted small" }, "Versions, the games Modnip found and the newest errors. It never includes API keys or passwords, and your user folder shows as ~. Edit or remove anything you'd rather not share."),
+    shared,
+    el("div", { class: "row-buttons" },
+      button("Copy diagnostics", null, () => { navigator.clipboard.writeText(shared.value).then(() => toast("Diagnostics copied.")); }, "button small subtle"),
+      button("Save as file", ICONS.download, () => saveDiagnostics(), "button small subtle"),
+    ),
   ], [
     button("Cancel", null, () => close(), "button subtle"),
     button("Open report", ICONS.arrow, () => {
-      const body = `${what.value.trim() || "(describe the problem)"}\n\n---\n${details}`;
-      const title = what.value.trim().split("\n")[0].slice(0, 80) || "Problem report";
+      const said = what.value.trim() || "(describe the problem)";
+      let details = shared.value.trim();
+      const room = REPORT_LIMIT - said.length - 200;
+      if (details.length > room) {
+        // Keep the top (versions, games) and drop the oldest errors.
+        details = details.slice(0, Math.max(0, room)) + "\n… (cut short: please attach the file from Save as file)";
+      }
+      const body = `${said}\n\n<details><summary>Diagnostics</summary>\n\n\`\`\`\n${details}\n\`\`\`\n</details>`;
+      const title = said.split("\n")[0].slice(0, 80) || "Problem report";
       call("open_page", { url: `https://github.com/Modnip/modnip/issues/new?labels=bug&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}` });
       close();
     }, "button primary"),
-  ]);
+  ], { wide: true });
 }
 
 function renderMain() {
@@ -1073,7 +1123,7 @@ function shareDialog(current?: Settings): Promise<Settings | undefined> {
         pass.value = "";
         finish(s);
       } catch (e) {
-        error.textContent = String(e);
+        error.textContent = await logError("network share", e);
         connect.disabled = false; connect.lastChild!.textContent = "Connect";
       }
     }, "button primary");
@@ -1396,7 +1446,7 @@ async function loadTop(game: Game) {
   top.loading = true; top.error = "";
   if (currentKey === game.key && tab === "top") renderMain();
   try { top.results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "" }); }
-  catch (e) { top.error = String(e); top.results = []; }
+  catch (e) { top.error = await logError("top mods", e); top.results = []; }
   top.loading = false;
   if (currentKey === game.key && tab === "top") renderMain();
 }
@@ -1425,7 +1475,7 @@ async function loadCollections(game: Game) {
   cols.loading = true; cols.error = "";
   if (currentKey === game.key && tab === "collections") renderMain();
   try { cols.list = await invoke<CollectionList>("get_collections", { key: game.key, source: cols.source }); }
-  catch (e) { cols.error = String(e); cols.list = null; }
+  catch (e) { cols.error = await logError("collections", e); cols.list = null; }
   cols.loading = false;
   if (currentKey === game.key && tab === "collections") renderMain();
 }
@@ -1473,7 +1523,7 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean) {
 
   let mods: CollectionMod[] = [];
   try { mods = await invoke<CollectionMod[]>("get_collection_mods", { key: game.key, source: c.source, id: c.id }); }
-  catch (e) { rows.replaceChildren(el("li", { class: "mod-row" }, el("span", {}, String(e)))); return; }
+  catch (e) { const m = await logError("collection", e); rows.replaceChildren(el("li", { class: "mod-row" }, el("span", {}, m))); return; }
   const state = new Map<string, string>();
   const draw = () => {
     let missing = 0;
@@ -1507,7 +1557,7 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean) {
         detail = r.detail; state.delete(m.id); done++;
       } catch (e) {
         state.set(m.id, "Failed"); failed++;
-        toast(`${m.name}: ${e}`, "warn");
+        toast(`${m.name}: ${await logError("install", e)}`, "warn");
         if (String(e).includes("Premium")) break;
       }
       draw();
@@ -1530,7 +1580,7 @@ async function runSearch(game: Game, query: string) {
   try {
     search.results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query });
   } catch (e) {
-    search.error = String(e);
+    search.error = await logError("search", e);
     search.results = [];
   }
   search.loading = false;
@@ -1597,7 +1647,7 @@ async function resultDetails(game: Game, r: Result) {
         )))]
       : [el("p", { class: "muted small" }, info ? "The site lists nothing this mod needs." : "")]));
   } catch (e) {
-    deps.replaceChildren(el("p", { class: "muted small" }, `Couldn't ask ${site} what it needs: ${e}`));
+    deps.replaceChildren(el("p", { class: "muted small" }, `Couldn't ask ${site} what it needs: ${await logError("mod details", e)}`));
   }
 }
 
@@ -1734,9 +1784,14 @@ async function openSettings() {
         }, "button small");
         return el("div", {}, el("div", { class: "row-buttons" }, b), result);
       })(),
-      el("h3", { class: "section-title" }, "Found a problem?"),
-      el("p", { class: "muted small" }, "Modnip is in beta. Reports help fix things fast."),
-      el("div", { class: "row-buttons" }, button("Report a problem", ICONS.flag, () => reportDialog(), "button small")),
+      el("h3", { class: "section-title" }, "Troubleshooting"),
+      el("p", { class: "muted small" }, "Modnip is in beta. Reports help fix things fast. Error messages end in a code like E-7F3A that points to the matching line in Modnip's log. The log never holds API keys or passwords."),
+      el("div", { class: "row-buttons" },
+        button("Report a problem", ICONS.flag, () => reportDialog(), "button small"),
+        button("Copy diagnostics", null, () => copyDiagnostics(), "button small"),
+        button("Save diagnostics file", ICONS.download, () => saveDiagnostics(), "button small"),
+        button("Open log folder", ICONS.folder, () => call("open_log_folder"), "button small"),
+      ),
       el("h3", { class: "section-title" }, "Support"),
       el("p", { class: "muted small" }, "If Modnip saves you time, you can buy Parsnip a treat. Donations are optional."),
       el("div", { class: "row-buttons" },
@@ -1834,7 +1889,7 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
       rerender(r); toast(`${info.title} key saved`);
     } catch (e) {
       // Shown right here in Settings, so it isn't hidden behind the window.
-      problem.textContent = String(e);
+      problem.textContent = await logError(`${k.id} key`, e);
       status.textContent = k.hint ? `Saved ${k.hint}` : "Not set";
     } finally { save.disabled = false; }
   }, "button small primary");
@@ -2341,7 +2396,7 @@ async function installUpdate() {
   } catch (e) {
     b.disabled = false;
     b.querySelector(".label")!.textContent = "Update ready · Restart";
-    toast(`The update didn't install: ${e}`, "error");
+    toast(`The update didn't install: ${await logError("update", e)}`, "error");
   }
 }
 $("update").addEventListener("click", () => installUpdate());

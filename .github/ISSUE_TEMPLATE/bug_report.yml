@@ -1,0 +1,52 @@
+name: Report a problem
+description: Something in Modnip doesn't work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping fix Modnip! The quickest way to report is **Report a problem** in the app (sidebar, or Settings → About → Troubleshooting), which fills in the details below for you.
+        Never paste API keys or passwords here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you were doing, what you expected, and what happened instead. Steps to make it happen again help a lot.
+    validations:
+      required: true
+  - type: input
+    id: code
+    attributes:
+      label: Error code
+      description: Error messages in Modnip end in a code like E-7F3A. Leave blank if there wasn't one.
+      placeholder: E-7F3A
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      placeholder: Stardew Valley
+  - type: input
+    id: version
+    attributes:
+      label: Modnip version
+      description: Shown in Settings → About.
+      placeholder: 0.11.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Steam Deck / SteamOS)
+        - Linux (other)
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: In Modnip, Settings → About → Troubleshooting → Copy diagnostics, then paste here. Or attach the file from Save diagnostics file.
+      render: text
