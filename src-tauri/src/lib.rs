@@ -784,6 +784,20 @@ fn import_mods(key: String, from: String, dir: String, items: Vec<import::Import
     Ok(Imported { detail: changed.detail, warnings: changed.warnings, count, backup: moved_any.then(|| backup.to_string_lossy().into()) })
 }
 
+/// Bring Discord up, if the Discord app is installed (it registers discord:// links). False otherwise.
+#[tauri::command]
+fn open_discord(app_handle: tauri::AppHandle) -> bool {
+    #[cfg(windows)]
+    let installed = {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Classes\\discord").is_ok()
+    };
+    #[cfg(not(windows))]
+    let installed = std::process::Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/discord"]).output()
+        .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    installed && app_handle.opener().open_url("discord://-/channels/@me", None::<&str>).is_ok()
+}
+
 /// Open a web page from a search result. Only https pages on the mod sites are allowed.
 #[tauri::command]
 fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
@@ -1209,6 +1223,7 @@ fn key_info(app: &AppState) -> platforms::KeyInfo {
         nexus_premium: *app.nexus_premium.lock().unwrap(),
         curseforge: keys.get("curseforge").cloned(),
         minecraft,
+        mc_kind: String::new(),
     }
 }
 
@@ -1835,9 +1850,11 @@ async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppStat
 }
 
 #[tauri::command]
-async fn search_mods(key: String, source: String, query: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
+async fn search_mods(key: String, source: String, query: String, kind: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
     let source = source_for(&key, &source)?;
-    platforms::search(source, query.trim(), &key_info(&app)).await
+    // Minecraft: mods, resource packs or shaders.
+    let keys = platforms::KeyInfo { mc_kind: kind.unwrap_or_default(), ..key_info(&app) };
+    platforms::search(source, query.trim(), &keys).await
 }
 
 #[derive(Serialize)]
@@ -1949,8 +1966,8 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
             warnings.push(match &needed_by { Some(by) => format!("{msg} {by} needs it."), None => msg });
             continue;
         }
-        if !file.url.starts_with("https://") || !file.filename.to_lowercase().ends_with(".jar") || file.filename.contains(['/', '\\']) {
-            let msg = format!("{title}'s file on {site} isn't a .jar, so it was skipped.");
+        if !file.url.starts_with("https://") || !minecraft::file_fits_kind(&file.kind, &file.filename) || file.filename.contains(['/', '\\']) {
+            let msg = format!("{title}'s file on {site} isn't the type Minecraft expects (.jar for mods, .zip for packs and shaders), so it was skipped.");
             if first { return Err(msg); }
             warnings.push(msg);
             continue;
@@ -1959,8 +1976,8 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
             let clean = clean_name(&title);
             if clean.is_empty() { id.clone() } else { clean }
         });
-        // CurseForge doesn't say whether a mod is for players or servers.
-        let side = if cf_key.is_some() { String::new() } else {
+        // CurseForge doesn't say whether a mod is for players or servers. Packs and shaders are for players.
+        let side = if file.kind != "mod" { "client".to_string() } else if cf_key.is_some() { String::new() } else {
             platforms::modrinth_projects(std::slice::from_ref(&id)).await.ok()
                 .and_then(|v| v.first().map(platforms::modrinth_side)).unwrap_or_default()
         };
@@ -1984,6 +2001,7 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
             origin.version = file.version.clone();
             origin.versions.insert(target.id(), file.version.clone());
             if !side.is_empty() { origin.side = side.clone(); }
+            origin.kind = if file.kind == "mod" { String::new() } else { file.kind.clone() };
         }
         applog::info("minecraft", &format!("installed {folder} {} for {}", file.version, target.id()));
         if let Some(by) = &needed_by {
@@ -2849,6 +2867,7 @@ pub fn run() {
             uninstall_other_manager,
             set_open_at_login,
             set_close_to_tray,
+            open_discord,
             extension_status,
             set_extension_service,
             import_backup,
@@ -3095,6 +3114,66 @@ mod tests {
         let (info, problems) = modinfo::check_game(game_or_err(minecraft::KEY).unwrap(), &origins, &names, &key_info(&app)).await;
         println!("updates: {:?} problems: {problems:?}", info.iter().map(|i| (i.mod_name.clone(), i.installed_version.clone(), i.latest_version.clone(), i.update)).collect::<Vec<_>>());
         assert!(info.iter().all(|i| !i.update));
+    }
+
+    /// Installs a real resource pack and shader from Modrinth into a practice .minecraft folder.
+    #[tokio::test]
+    #[ignore]
+    async fn minecraft_packs_and_shaders_go_in_their_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mc = tmp.path().join(".minecraft");
+        std::fs::create_dir_all(mc.join("mods")).unwrap();
+        std::fs::create_dir_all(mc.join("resourcepacks")).unwrap();
+        std::fs::write(mc.join("resourcepacks/players-own.zip"), "mine").unwrap();
+        let mut data = State::default();
+        data.central_root = tmp.path().join("store").to_string_lossy().into();
+        data.game(minecraft::KEY).install_dir = mc.to_string_lossy().into();
+        data.game(minecraft::KEY).mc_target = "1.21.4-fabric".into();
+        let app = AppState {
+            path: tmp.path().join("state.json"),
+            keys_path: tmp.path().join("keys.dat"),
+            data: Mutex::new(data),
+            keys: Mutex::new(Default::default()),
+            nexus_premium: Mutex::new(false),
+            syncing: std::sync::atomic::AtomicBool::new(false),
+            pending_link: Mutex::new(None),
+            pending_update: Mutex::new(None),
+        };
+        // Searching by kind finds packs and shaders, not mods.
+        let keys = platforms::KeyInfo { mc_kind: "shader".into(), ..key_info(&app) };
+        let found = platforms::search(Source::Modrinth, "complementary", &keys).await.unwrap();
+        assert!(!found.is_empty() && found.iter().all(|r| r.kind.as_deref() == Some("shader")), "{:?}", found.iter().map(|r| (&r.name, &r.kind)).collect::<Vec<_>>());
+
+        let c = install_modrinth(&app, minecraft::KEY, "faithful-32x", "Faithful 32x").await.unwrap();
+        println!("pack: {:?} {:?}", c.notes, c.warnings);
+        let c = install_modrinth(&app, minecraft::KEY, "complementary-reimagined", "Complementary Reimagined").await.unwrap();
+        println!("shader: {:?} {:?}", c.notes, c.warnings);
+        assert!(jars(&mc.join("mods")).is_empty(), "nothing in mods");
+        let packs = jars(&mc.join("resourcepacks"));
+        assert!(packs.iter().any(|p| p.to_lowercase().contains("faithful")) && packs.contains(&"players-own.zip".to_string()), "{packs:?}");
+        assert!(jars(&mc.join("shaderpacks")).iter().any(|p| p.to_lowercase().contains("complementary")), "{:?}", jars(&mc.join("shaderpacks")));
+        {
+            let data = app.data.lock().unwrap();
+            let g = data.game_ref(minecraft::KEY).unwrap();
+            let kinds: Vec<&str> = g.origins.values().map(|o| o.kind.as_str()).collect();
+            assert!(kinds.contains(&"resourcepack") && kinds.contains(&"shader"), "{kinds:?}");
+            assert!(g.origins.values().all(|o| o.side == "client"));
+        }
+        // Packs and shaders are only for players' games, never the server.
+        let plan = server_plan(&app, None).await.unwrap();
+        assert!(plan.server.is_empty(), "{:?}", plan.server);
+
+        // Turning them off and removing them takes only Modnip's files out.
+        {
+            let mut data = app.data.lock().unwrap();
+            let names: Vec<String> = data.game_ref(minecraft::KEY).unwrap().origins.keys().cloned().collect();
+            service::set_enabled(&mut data, minecraft::KEY, &names[0], false);
+            finish(&app, &mut data, minecraft::KEY, Vec::new()).unwrap();
+            for n in &names { service::remove_mod(&mut data, minecraft::KEY, n).unwrap(); }
+            finish(&app, &mut data, minecraft::KEY, Vec::new()).unwrap();
+        }
+        assert_eq!(jars(&mc.join("resourcepacks")), vec!["players-own.zip"]);
+        assert!(jars(&mc.join("shaderpacks")).is_empty());
     }
 
     /// Installs real Minecraft mods from Modrinth into a practice .minecraft folder.

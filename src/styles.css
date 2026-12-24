@@ -1195,3 +1195,5 @@ body:has(.overlay) .kofi-link { display: none; }
 .version-fits .mod-row.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ext-state { font-weight: 600; color: var(--muted); }
 .ext-state.on { color: var(--ok); }
+.kind-tabs { align-self: flex-start; margin: 0 0 10px; }
+.kind-tag { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-color: transparent; }

@@ -207,6 +207,10 @@ pub fn sync_files(
             }
             remove_ours(&path)?;
         }
+        // Resource packs and shaders go in folders beside the mods folder, made if needed.
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         place_file(source, &path)?;
         present.insert(name.clone(), fingerprint(&path).unwrap_or_default());
     }

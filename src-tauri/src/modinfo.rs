@@ -574,7 +574,7 @@ mod live {
     //! Talks to the real sites. Run with: cargo test modinfo -- --ignored
     use super::*;
 
-    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None } }
+    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None, mc_kind: String::new() } }
 
     #[tokio::test]
     #[ignore]

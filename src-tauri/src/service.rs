@@ -408,8 +408,10 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
             for t in minecraft::targets_of(&dir) {
                 files.extend(minecraft::files_for(&dir.join(t), None));
             }
+            let kind = game.origins.get(name).map(|o| o.kind.clone()).unwrap_or_default();
+            let prefix = minecraft::kind_prefix(&kind).unwrap_or("");
             files.iter()
-                .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+                .filter_map(|p| p.file_name().map(|f| format!("{prefix}{}", f.to_string_lossy())))
                 .filter(|f| game.placed.contains_key(f))
                 .collect()
         } else {
@@ -521,8 +523,14 @@ fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<St
     let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
     let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
     for name in &enabled {
+        // Mods go in the mods folder; resource packs and shaders in the folders beside it.
+        let kind = state.game_ref(key).and_then(|g| g.origins.get(name)).map(|o| o.kind.clone()).unwrap_or_default();
+        let Some(prefix) = minecraft::kind_prefix(&kind) else {
+            warnings.push(format!("{name} is a kind of Minecraft item Modnip can't put in place, so it was skipped."));
+            continue;
+        };
         for file in minecraft::files_for(&central.join(name), chosen.as_ref()) {
-            let file_name = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let file_name = format!("{prefix}{}", file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
             if entries.contains_key(&file_name) {
                 warnings.push(format!("{file_name} is in more than one mod, so only the first was used."));
                 continue;

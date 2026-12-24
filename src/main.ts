@@ -31,7 +31,7 @@ type Game = {
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
-type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string> };
+type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string>; kind?: string };
 type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
 type CollectionMod = { id: string; name: string; version: string; pageUrl: string; optional: boolean };
@@ -68,7 +68,7 @@ type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: 
 type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
   image: string | null; pageUrl: string; version: string; canInstall: boolean; installNote: string | null;
-  side?: string;
+  side?: string; kind?: string;
 };
 type ServerPlan = {
   title: string; label: string; server: [string, string][]; clientOnly: string[]; playersToo: string[];
@@ -92,6 +92,29 @@ const MC_SIDES: Record<string, [string, string]> = {
   both: ["Client + server", "Needed in your game and on the server, so friends joining need it too."],
   either: ["Either", "Works in your game, on a server, or both."],
 };
+// Minecraft: mods, resource packs and shaders.
+const MC_KINDS: [string, string][] = [["mod", "Mods"], ["resourcepack", "Resource packs"], ["shader", "Shaders"]];
+const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", shader: "Shader" };
+/** What Browse and Top mods look for on Minecraft. */
+let mcKind = "mod";
+/** Which type the Minecraft Installed list shows ("all", "mod", "resourcepack", "shader"). */
+let mcShown = "all";
+const kindOf = (m: { origin?: Origin | null }) => m.origin?.kind || "mod";
+
+function kindTag(kind?: string | null) {
+  return kind && MC_KIND_ONE[kind] ? el("span", { class: "side-tag kind-tag" }, MC_KIND_ONE[kind]) : null;
+}
+
+/** Mods, Resource packs, Shaders: for Browse and Top mods on Minecraft. */
+function kindSwitch(game: Game, pick: () => void): HTMLElement | null {
+  if (game.key !== MINECRAFT) return null;
+  return el("div", { class: "segmented", role: "radiogroup", "aria-label": "Type" },
+    ...MC_KINDS.map(([k, label]) => el("button", {
+      class: k === mcKind ? "active" : "", type: "button", role: "radio", "aria-checked": String(k === mcKind),
+      onClick: () => { if (mcKind !== k) { mcKind = k; pick(); } },
+    }, label)));
+}
+
 function sideTag(side?: string | null) {
   const s = side ? MC_SIDES[side] : undefined;
   return s ? el("span", { class: `side-tag side-${side}`, title: s[1] }, s[0]) : null;
@@ -1383,7 +1406,16 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     const preset = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
     const inLoadout = (m: Mod) => !preset || preset.mods.includes(m.name) || m.enabled;
     const hidden = preset && !showAllMods.has(game.key) ? d.mods.filter((m) => !inLoadout(m)) : [];
-    const shownMods = d.mods.filter((m) => !hidden.includes(m));
+    const ofType = (m: Mod) => game.key !== MINECRAFT || mcShown === "all" || kindOf(m) === mcShown;
+    const shownMods = d.mods.filter((m) => !hidden.includes(m) && ofType(m));
+    if (game.key === MINECRAFT) {
+      const count = (k: string) => d.mods.filter((m) => !hidden.includes(m) && (k === "all" || kindOf(m) === k)).length;
+      parts.push(el("div", { class: "segmented kind-tabs", role: "radiogroup", "aria-label": "Show" },
+        ...[["all", "All"], ...MC_KINDS].map(([k, label]) => el("button", {
+          class: k === mcShown ? "active" : "", type: "button", role: "radio", "aria-checked": String(k === mcShown),
+          onClick: () => { mcShown = k; renderMain(); },
+        }, `${label} · ${count(k)}`))));
+    }
     const others = preset ? d.mods.filter((m) => !inLoadout(m)).length : 0;
     for (const name of [...selected]) if (!shownMods.some((m) => m.name === name)) selected.delete(name);
     const all = el("input", { type: "checkbox", "aria-label": "Select all mods" });
@@ -1436,6 +1468,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           el("button", { class: "mod-name mod-open", type: "button", title: `Details for ${mod.name}`, onClick: () => modDetails(game, mod) },
             mod.name,
             missing ? el("span", { class: "needs-tag", title: `Needs ${plural(missing, "mod")} that ${missing === 1 ? "isn't" : "aren't"} installed` }, `needs ${missing}`) : null,
+            game.key === MINECRAFT ? kindTag(mod.origin?.kind) : null,
             game.key === MINECRAFT ? sideTag(mod.origin?.side) : null,
             mod.unavailable && d.mcTarget ? el("span", { class: "needs-tag mc-missing", title: `${mod.name} has no file for Minecraft ${d.mcTarget.version} with ${mcLoaderName(d.mcTarget.loader)} yet, so it isn't in the game.` }, `not for ${d.mcTarget.version}`) : null),
           upd,
@@ -1789,6 +1822,7 @@ function renderBrowse(game: Game): HTMLElement[] {
     : null;
   const bar = el("div", { class: "search-bar" },
     el("div", { class: "search-field" }, icon(ICONS.search), input),
+    kindSwitch(game, () => { search.results = []; if (search.searched) runSearch(game, input.value); else renderMain(); }),
     sourceSwitch,
     button("Search", null, () => runSearch(game, input.value), "button primary"),
   );
@@ -1826,7 +1860,8 @@ function settingsLink(error: string) {
 function renderTop(game: Game): HTMLElement[] {
   if (top.key !== game.key) { top = { key: game.key, source: game.sources[0], results: [], loading: false, error: "" }; loadTop(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `The most popular ${game.name} mods on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
+    el("p", { class: "muted small grow" }, `The most popular ${game.key === MINECRAFT ? (MC_KINDS.find(([k]) => k === mcKind)?.[1] ?? "mods").toLowerCase() : `${game.name} mods`} on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
+    kindSwitch(game, () => { top.results = []; loadTop(game); }),
     sourceSwitch(game.sources, top.source, (s) => { top.source = s; top.results = []; loadTop(game); }),
   );
   let content: HTMLElement;
@@ -1840,7 +1875,7 @@ function renderTop(game: Game): HTMLElement[] {
 async function loadTop(game: Game) {
   top.loading = true; top.error = "";
   if (currentKey === game.key && tab === "top") renderMain();
-  try { top.results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "" }); }
+  try { top.results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "", kind: game.key === MINECRAFT ? mcKind : null }); }
   catch (e) { top.error = await logError("top mods", e); top.results = []; }
   top.loading = false;
   if (currentKey === game.key && tab === "top") renderMain();
@@ -2137,13 +2172,21 @@ async function shareLoadoutDialog(game: Game, name: string) {
       ? "The loadout's name and mod list are kept on modnip.app so the link can be short and show a preview in Discord, iMessage and other apps."
       : "modnip.app couldn't be reached, so this is a long link that holds the whole loadout. It works the same."),
     field,
+    el("div", { class: "row-buttons" },
+      button("Copy for Discord", ICONS.share, async () => {
+        // The link on its own line, so Discord shows its preview card.
+        await navigator.clipboard.writeText(`My ${game.name} loadout “${name}” (${plural(info.included, "mod")}), shared from Modnip:\n${info.link}`);
+        const opened = await invoke<boolean>("open_discord").catch(() => false);
+        toast(opened ? "Copied. Paste it into a chat in Discord." : "Copied. Paste it into a Discord chat.");
+      }, "button small"),
+      button("Save as file…", ICONS.download, async () => {
+        const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
+        if (!path) return;
+        if (await call("save_loadout_file", { key: game.key, name, path }) !== undefined) toast("Loadout file saved");
+      }, "button small subtle"),
+    ),
     info.leftOut.length ? el("p", { class: "note small" }, `Left out because they were added from a zip or folder, not a mod site: ${info.leftOut.join(", ")}.`) : null,
   ], [
-    button("Save as file…", ICONS.download, async () => {
-      const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
-      if (!path) return;
-      if (await call("save_loadout_file", { key: game.key, name, path }) !== undefined) toast("Loadout file saved");
-    }, "button subtle"),
     button("Done", null, () => close()),
     button("Copy link", null, async () => { await navigator.clipboard.writeText(info.link); toast("Link copied"); }, "button primary"),
   ]);
@@ -2578,7 +2621,7 @@ async function runSearch(game: Game, query: string) {
   search.error = "";
   renderMain();
   try {
-    search.results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query });
+    search.results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query, kind: game.key === MINECRAFT ? mcKind : null });
   } catch (e) {
     search.error = await logError("search", e);
     search.results = [];
@@ -2674,7 +2717,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
   },
     img,
     el("div", { class: "result-text" },
-      el("div", { class: "result-name" }, r.name, sideTag(r.side), installed ? el("span", { class: "installed-badge" }, "Installed") : null),
+      el("div", { class: "result-name" }, r.name, kindTag(r.kind), sideTag(r.side), installed ? el("span", { class: "installed-badge" }, "Installed") : null),
       el("div", { class: "result-meta" }, meta),
       el("p", { class: "result-summary" }, r.summary),
       !r.canInstall && r.installNote ? el("p", { class: "result-note" }, r.installNote) : null,

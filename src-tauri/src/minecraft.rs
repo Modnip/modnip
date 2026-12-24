@@ -486,6 +486,45 @@ pub fn open_launcher() -> Result<(), String> {
     Err("The Minecraft Launcher wasn't found. Get it from minecraft.net, or start your own launcher.".into())
 }
 
+// What a Minecraft item is
+
+/// Where an item's files go, relative to the mods folder: mods in it, resource packs and shaders
+/// in the folders beside it. None for kinds Modnip doesn't place (data packs belong to one world).
+pub fn kind_prefix(kind: &str) -> Option<&'static str> {
+    match kind {
+        "" | "mod" => Some(""),
+        "resourcepack" => Some("../resourcepacks/"),
+        "shader" => Some("../shaderpacks/"),
+        _ => None,
+    }
+}
+
+/// CurseForge's class of a Minecraft project, as Modnip's kind.
+pub fn cf_kind(class_id: u64) -> &'static str {
+    match class_id {
+        12 => "resourcepack",
+        6552 => "shader",
+        6945 => "datapack",
+        4471 => "modpack",
+        _ => "mod",
+    }
+}
+
+/// CurseForge's class for a kind, for searching.
+pub fn cf_class(kind: &str) -> u64 {
+    match kind {
+        "resourcepack" => 12,
+        "shader" => 6552,
+        _ => 6,
+    }
+}
+
+/// A file of the right type for its kind: mods are .jar files, packs and shaders .zip files.
+pub fn file_fits_kind(kind: &str, filename: &str) -> bool {
+    let lower = filename.to_lowercase();
+    if kind == "resourcepack" || kind == "shader" { lower.ends_with(".zip") } else { lower.ends_with(".jar") }
+}
+
 // Files kept for each target
 
 /// Mod files used for this target: ones kept for it, and ones directly in the mod's folder.
@@ -618,6 +657,23 @@ pub fn compose(title: &str, target: &Target, projects: &[String], hand_added: &[
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn kinds_go_in_their_folders() {
+        assert_eq!(kind_prefix(""), Some(""));
+        assert_eq!(kind_prefix("resourcepack"), Some("../resourcepacks/"));
+        assert_eq!(kind_prefix("shader"), Some("../shaderpacks/"));
+        assert_eq!(kind_prefix("datapack"), None);
+        assert_eq!(cf_kind(12), "resourcepack");
+        assert_eq!(cf_kind(6552), "shader");
+        assert_eq!(cf_class("shader"), 6552);
+        assert!(file_fits_kind("mod", "sodium.jar") && !file_fits_kind("mod", "pack.zip"));
+        assert!(file_fits_kind("shader", "Complementary.zip") && !file_fits_kind("resourcepack", "x.jar"));
+        // A pack's place, worked out from the mods folder.
+        let mods = Path::new("C:/mc/mods");
+        let placed = mods.join(format!("{}Faithful.zip", kind_prefix("resourcepack").unwrap()));
+        assert!(placed.to_string_lossy().replace('\\', "/").ends_with("mods/../resourcepacks/Faithful.zip"));
+    }
 
     #[test]
     fn sides_and_server_compose() {

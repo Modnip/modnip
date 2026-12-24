@@ -45,6 +45,9 @@ pub struct Origin {
     /// Minecraft: where it's needed ("client", "server", "both" or "either"), from Modrinth.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub side: String,
+    /// Minecraft: what it is: "" or "mod", "resourcepack" or "shader". Says which folder its files go in.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

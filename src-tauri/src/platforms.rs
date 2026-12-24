@@ -31,6 +31,9 @@ pub struct SearchResult {
     /// Minecraft: where the mod is needed ("client", "server", "both" or "either").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<String>,
+    /// Minecraft: "mod", "resourcepack" or "shader".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// Where a Modrinth project is needed, from its client_side and server_side.
@@ -127,6 +130,7 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
             "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
         }),
         side: None,
+        kind: None,
     }
 }
 
@@ -357,6 +361,7 @@ fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
         can_install: allowed && file_id.is_some(),
         install_note,
         side: None,
+        kind: None,
     }
 }
 
@@ -441,7 +446,12 @@ fn cf_mc_index(m: &Value, target: &crate::minecraft::Target) -> Option<(u64, Str
 
 fn curseforge_mc_result(m: &Value, target: &crate::minecraft::Target) -> SearchResult {
     let allowed = m["allowModDistribution"].as_bool() != Some(false);
-    let file = cf_mc_index(m, target);
+    let kind = crate::minecraft::cf_kind(m["classId"].as_u64().unwrap_or(6));
+    // Packs and shaders don't name a loader, so any file for the version will do.
+    let file = if kind == "mod" { cf_mc_index(m, target) } else {
+        m["latestFilesIndexes"].as_array().and_then(|a| a.iter().find(|f| f["gameVersion"].as_str() == Some(target.version.as_str())))
+            .map(|f| (f["fileId"].as_u64().unwrap_or_default(), s(&f["filename"])))
+    };
     let install_note = if !allowed {
         Some("The author only allows downloads from CurseForge itself.".into())
     } else if file.is_none() {
@@ -462,16 +472,18 @@ fn curseforge_mc_result(m: &Value, target: &crate::minecraft::Target) -> SearchR
         version: file.as_ref().map(|f| f.1.clone()).unwrap_or_default(),
         can_install: allowed && file.is_some(),
         install_note,
-        side: None,
+        side: (kind != "mod").then(|| "client".to_string()),
+        kind: Some(kind.to_string()),
     }
 }
 
-async fn curseforge_mc_search(query: &str, target: &crate::minecraft::Target, key: &str) -> Result<Vec<SearchResult>, String> {
-    // Forge files from before loaders were tagged would be left out by a loader filter.
-    let loader = match cf_loader_type(&target.loader) { Some(l) if target.loader != "forge" => format!("&modLoaderType={l}"), _ => String::new() };
+async fn curseforge_mc_search(query: &str, target: &crate::minecraft::Target, kind: &str, key: &str) -> Result<Vec<SearchResult>, String> {
+    // Forge files from before loaders were tagged would be left out by a loader filter. Packs have no loader.
+    let loader = match cf_loader_type(&target.loader) { Some(l) if target.loader != "forge" && kind == "mod" => format!("&modLoaderType={l}"), _ => String::new() };
+    let class = crate::minecraft::cf_class(kind);
     let v = curseforge_get(
         &format!(
-            "/v1/mods/search?gameId={CF_MINECRAFT}&classId=6&gameVersion={}{loader}&searchFilter={}&sortField=2&sortOrder=desc&pageSize=25",
+            "/v1/mods/search?gameId={CF_MINECRAFT}&classId={class}&gameVersion={}{loader}&searchFilter={}&sortField=2&sortOrder=desc&pageSize=25",
             url_encode(&target.version), url_encode(query)
         ),
         key,
@@ -486,12 +498,16 @@ pub async fn curseforge_mc_file(mod_id: &str, target: &crate::minecraft::Target,
         return Err("Unknown CurseForge mod.".into());
     }
     let v = curseforge_get(&format!("/v1/mods/{mod_id}/files?gameVersion={}&pageSize=50", url_encode(&target.version)), key).await?;
-    let mut files: Vec<Value> = v["data"].as_array().cloned().unwrap_or_default().into_iter()
-        .filter(|f| {
-            let gv: Vec<String> = f["gameVersions"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-            cf_file_fits(&gv, target) && f["isAvailable"].as_bool() != Some(false)
-        })
-        .collect();
+    let all: Vec<Value> = v["data"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f["isAvailable"].as_bool() != Some(false)).collect();
+    let versions = |f: &Value| -> Vec<String> { f["gameVersions"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default() };
+    let mut files: Vec<Value> = all.iter().filter(|f| cf_file_fits(&versions(f), target)).cloned().collect();
+    let mut kind = "mod";
+    if files.is_empty() && !all.is_empty() {
+        // None for this loader: a resource pack or shader names no loader, so any file for the version fits.
+        let m = curseforge_get(&format!("/v1/mods/{mod_id}"), key).await?;
+        kind = crate::minecraft::cf_kind(m["data"]["classId"].as_u64().unwrap_or(6));
+        if kind != "mod" { files = all.clone(); }
+    }
     // Newest first; a full release (type 1) wins over betas and alphas.
     files.sort_by_key(|f| std::cmp::Reverse((f["releaseType"].as_u64() == Some(1), f["id"].as_u64().unwrap_or_default())));
     let Some(f) = files.first() else { return Ok(None) };
@@ -499,12 +515,13 @@ pub async fn curseforge_mc_file(mod_id: &str, target: &crate::minecraft::Target,
         .filter(|d| d["relationType"].as_u64() == Some(3))
         .filter_map(|d| d["modId"].as_u64().map(|i| i.to_string()))
         .collect();
-    let version = s(&f["displayName"]).trim_end_matches(".jar").to_string();
+    let version = s(&f["displayName"]).trim_end_matches(".jar").trim_end_matches(".zip").to_string();
     Ok(Some(ModrinthFile {
         url: f["downloadUrl"].as_str().unwrap_or_default().to_string(),
         filename: s(&f["fileName"]),
         version: if version.is_empty() { s(&f["fileName"]) } else { version },
         requires,
+        kind: kind.to_string(),
     }))
 }
 
@@ -583,6 +600,7 @@ fn thunderstore_result(p: &Value) -> Option<SearchResult> {
         can_install: true,
         install_note: None,
         side: None,
+        kind: None,
     })
 }
 
@@ -821,6 +839,7 @@ fn need_target(keys: &KeyInfo) -> Result<&crate::minecraft::Target, String> {
 }
 
 fn modrinth_hit(h: &Value) -> SearchResult {
+    let kind = modrinth_kind(h["project_type"].as_str().unwrap_or("mod"));
     SearchResult {
         source: "modrinth".into(),
         id: s(&h["project_id"]),
@@ -829,17 +848,28 @@ fn modrinth_hit(h: &Value) -> SearchResult {
         summary: s(&h["description"]),
         downloads: h["downloads"].as_u64().unwrap_or(0),
         image: h["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
-        page_url: format!("https://modrinth.com/mod/{}", s(&h["slug"])),
+        page_url: format!("https://modrinth.com/{}/{}", h["project_type"].as_str().unwrap_or("mod"), s(&h["slug"])),
         version: String::new(),
         can_install: true,
         install_note: None,
         side: Some(modrinth_side(h)).filter(|x| !x.is_empty()),
+        kind: Some(kind.to_string()),
     }
 }
 
+/// Modrinth's project type as Modnip's kind ("shader" is the same; "resourcepack" too).
+fn modrinth_kind(project_type: &str) -> &str {
+    match project_type { "resourcepack" | "shader" | "datapack" | "modpack" => project_type, _ => "mod" }
+}
+
 /// Mods for the chosen Minecraft version and loader: a search, or the most downloaded.
-async fn modrinth_search(query: &str, target: &crate::minecraft::Target) -> Result<Vec<SearchResult>, String> {
-    let facets = json!([["project_type:mod"], [format!("versions:{}", target.version)], [format!("categories:{}", target.loader)]]).to_string();
+async fn modrinth_search(query: &str, target: &crate::minecraft::Target, kind: &str) -> Result<Vec<SearchResult>, String> {
+    // Mods are filtered by loader; resource packs and shaders work with any.
+    let facets = if kind == "mod" {
+        json!([["project_type:mod"], [format!("versions:{}", target.version)], [format!("categories:{}", target.loader)]])
+    } else {
+        json!([[format!("project_type:{kind}")], [format!("versions:{}", target.version)]])
+    }.to_string();
     let index = if query.trim().is_empty() { "downloads" } else { "relevance" };
     let v = modrinth_get(&format!("/search?limit=30&index={index}&query={}&facets={}", url_encode(query.trim()), url_encode(&facets))).await?;
     Ok(v["hits"].as_array().cloned().unwrap_or_default().iter().map(modrinth_hit).collect())
@@ -868,9 +898,10 @@ fn modrinth_project_result(p: &Value) -> SearchResult {
         image: p["icon_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string),
         page_url: format!("https://modrinth.com/{kind}/{slug}"),
         version: String::new(),
-        can_install: kind == "mod",
-        install_note: (kind != "mod").then(|| "Modnip installs mods. This is another kind of Modrinth project, so get it from its page.".into()),
+        can_install: matches!(kind, "mod" | "resourcepack" | "shader"),
+        install_note: (!matches!(kind, "mod" | "resourcepack" | "shader")).then(|| "Modnip installs mods, resource packs and shaders. This is another kind of Modrinth project, so get it from its page.".into()),
         side: Some(modrinth_side(p)).filter(|x| !x.is_empty()),
+        kind: Some(modrinth_kind(kind).to_string()),
     }
 }
 
@@ -882,12 +913,32 @@ pub struct ModrinthFile {
     pub version: String,
     /// Mods it needs, by Modrinth project id.
     pub requires: Vec<String>,
+    /// "mod", "resourcepack" or "shader".
+    pub kind: String,
 }
 
 pub async fn modrinth_file(project: &str, target: &crate::minecraft::Target) -> Result<Option<ModrinthFile>, String> {
-    let loaders = json!([target.loader]).to_string();
-    let versions = json!([target.version]).to_string();
-    let v = modrinth_get(&format!("/project/{}/version?loaders={}&game_versions={}", url_encode(project), url_encode(&loaders), url_encode(&versions))).await?;
+    if let Some(f) = modrinth_file_with(project, &[target.loader.as_str()], Some(&target.version), "mod").await? {
+        return Ok(Some(f));
+    }
+    // No mod file for this loader: it may be a resource pack or shader, which have "loaders" of their own.
+    let p = modrinth_get(&format!("/project/{}", url_encode(project))).await?;
+    let (kind, loaders): (&str, &[&str]) = match p["project_type"].as_str() {
+        Some("resourcepack") => ("resourcepack", &["minecraft"]),
+        Some("shader") => ("shader", &["iris", "optifine", "canvas", "vanilla"]),
+        _ => return Ok(None),
+    };
+    if let Some(f) = modrinth_file_with(project, loaders, Some(&target.version), kind).await? {
+        return Ok(Some(f));
+    }
+    // Packs made for another version usually still load (Minecraft just marks them as older).
+    modrinth_file_with(project, loaders, None, kind).await
+}
+
+async fn modrinth_file_with(project: &str, loaders: &[&str], version: Option<&str>, kind: &str) -> Result<Option<ModrinthFile>, String> {
+    let loaders = json!(loaders).to_string();
+    let versions = version.map(|v| format!("&game_versions={}", url_encode(&json!([v]).to_string()))).unwrap_or_default();
+    let v = modrinth_get(&format!("/project/{}/version?loaders={}{versions}", url_encode(project), url_encode(&loaders))).await?;
     let list = v.as_array().cloned().unwrap_or_default();
     // Newest first; prefer a full release over a beta when there is one.
     let pick = list.iter().find(|x| x["version_type"].as_str() == Some("release")).or(list.first());
@@ -902,7 +953,7 @@ pub async fn modrinth_file(project: &str, target: &crate::minecraft::Target) -> 
         .filter(|d| d["dependency_type"].as_str() == Some("required"))
         .filter_map(|d| d["project_id"].as_str().map(str::to_string))
         .collect();
-    Ok(Some(ModrinthFile { url: s(&f["url"]), filename: s(&f["filename"]), version: s(&x["version_number"]), requires }))
+    Ok(Some(ModrinthFile { url: s(&f["url"]), filename: s(&f["filename"]), version: s(&x["version_number"]), requires, kind: kind.to_string() }))
 }
 
 // Shared
@@ -923,6 +974,12 @@ pub struct KeyInfo {
     pub curseforge: Option<String>,
     /// Minecraft's chosen version and loader, which Modrinth searches and downloads follow.
     pub minecraft: Option<crate::minecraft::Target>,
+    /// Minecraft: what to search for: "mod" (also when empty), "resourcepack" or "shader".
+    pub mc_kind: String,
+}
+
+fn mc_kind(keys: &KeyInfo) -> &str {
+    match keys.mc_kind.as_str() { "resourcepack" | "shader" => keys.mc_kind.as_str(), _ => "mod" }
 }
 
 pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<SearchResult>, String> {
@@ -931,7 +988,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         Source::CurseForge { game_id, version_type } => {
             let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
             if game_id == CF_MINECRAFT {
-                return curseforge_mc_search(query, need_target(keys)?, key).await;
+                return curseforge_mc_search(query, need_target(keys)?, mc_kind(keys), key).await;
             }
             let found = match curseforge_flavor(game_id, version_type, key).await {
                 Ok(version_type) => curseforge_search(game_id, version_type, query, key).await,
@@ -941,7 +998,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
             found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced, or it may not be allowed to search mods: paste it again in Settings → Mod sites, where Modnip checks it.") } else { e })
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
-        Source::Modrinth => modrinth_search(query, need_target(keys)?).await,
+        Source::Modrinth => modrinth_search(query, need_target(keys)?, mc_kind(keys)).await,
     }
 }
 
@@ -1106,7 +1163,7 @@ mod tests {
         let target = crate::minecraft::Target::parse("1.7.10-forge").unwrap();
         let names = std::env::var("CF_NAMES").unwrap_or_else(|_| "Doggy Talents".into());
         for q in names.split('|') {
-            let found = curseforge_mc_search(q, &target, &key).await.unwrap();
+            let found = curseforge_mc_search(q, &target, "mod", &key).await.unwrap();
             let top: Vec<String> = found.iter().take(4).map(|r| format!("{} [{}] {} {}", r.name, r.page_url.rsplit('/').next().unwrap_or(""), if r.can_install { "ok" } else { "NO" }, r.version)).collect();
             println!("{q} => {}", top.join(" ; "));
         }
@@ -1147,7 +1204,7 @@ mod live {
     use super::*;
 
     fn no_keys() -> KeyInfo {
-        KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None }
+        KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None, mc_kind: String::new() }
     }
 
     #[tokio::test]
