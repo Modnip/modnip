@@ -174,15 +174,56 @@ mod registry {
 #[cfg(windows)]
 pub use registry::{give_back, handler, take_over};
 
-#[cfg(not(windows))]
+/// On Linux: nxm:// links go to whichever desktop file mimeapps.list names. Taking them over
+/// remembers the app that had them inside Modnip's own desktop file, to give them back later.
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::Handler;
+    use crate::xdg;
+    use std::io;
+
+    pub fn handler() -> Handler {
+        match xdg::default_for("nxm") {
+            Some(d) if d == xdg::NXM_DESKTOP => Handler { ours: true, other: None },
+            Some(d) => Handler { ours: false, other: Some(xdg::app_name(&d)) },
+            None => Handler { ours: false, other: None },
+        }
+    }
+
+    pub fn take_over() -> io::Result<()> {
+        let previous = xdg::default_for("nxm")
+            .filter(|d| d != xdg::NXM_DESKTOP)
+            .or_else(|| xdg::desktop_value(xdg::NXM_DESKTOP, xdg::previous_key()));
+        let file = xdg::link_desktop_file("Modnip (Nexus Mods downloads)", "nxm", &xdg::program()?, previous.as_deref());
+        xdg::write_desktop(xdg::NXM_DESKTOP, &file)?;
+        xdg::set_default("nxm", Some(xdg::NXM_DESKTOP))
+    }
+
+    /// Give nxm:// links back to the app that had them. Does nothing when another app has
+    /// taken them since.
+    pub fn give_back() -> io::Result<()> {
+        if xdg::default_for("nxm").as_deref() != Some(xdg::NXM_DESKTOP) {
+            return Ok(());
+        }
+        let previous = xdg::desktop_value(xdg::NXM_DESKTOP, xdg::previous_key());
+        xdg::set_default("nxm", previous.as_deref())?;
+        xdg::remove_desktop(xdg::NXM_DESKTOP);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::{give_back, handler, take_over};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn handler() -> Handler {
     Handler { ours: false, other: None }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn take_over() -> std::io::Result<()> {
-    Err(std::io::Error::other("Only on Windows for now."))
+    Err(std::io::Error::other("Not available on this system yet."))
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn give_back() -> std::io::Result<()> {
     Ok(())
 }

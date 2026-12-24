@@ -47,6 +47,11 @@ windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Secu
 winreg = "0.56.0"
 junction = "2.1.0"
 
+# The system keyring (GNOME Keyring, KWallet) for API keys, through the Secret Service API.
+# Pure Rust, so it needs no extra system libraries.
+[target."cfg(target_os = \"linux\")".dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "compress"] }

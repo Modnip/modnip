@@ -148,12 +148,33 @@ pub fn unregister_scheme() {
     let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(r"Software\Classes\modnip");
 }
 
-#[cfg(not(windows))]
+/// On Linux: a desktop file for modnip:// links, made the default in mimeapps.list.
+#[cfg(target_os = "linux")]
+pub fn register_scheme() -> std::io::Result<()> {
+    use crate::xdg;
+    let file = xdg::link_desktop_file("Modnip", "modnip", &xdg::program()?, None);
+    xdg::write_desktop(xdg::LINKS_DESKTOP, &file)?;
+    if xdg::default_for("modnip").as_deref() != Some(xdg::LINKS_DESKTOP) {
+        xdg::set_default("modnip", Some(xdg::LINKS_DESKTOP))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn unregister_scheme() {
+    use crate::xdg;
+    if xdg::default_for("modnip").as_deref() == Some(xdg::LINKS_DESKTOP) {
+        let _ = xdg::set_default("modnip", None);
+    }
+    xdg::remove_desktop(xdg::LINKS_DESKTOP);
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn register_scheme() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn unregister_scheme() {}
 
 #[cfg(test)]

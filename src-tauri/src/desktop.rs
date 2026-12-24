@@ -38,12 +38,37 @@ pub fn set_open_at_login(on: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+/// On Linux: a desktop file in ~/.config/autostart, which GNOME, KDE (and the Steam Deck's
+/// desktop mode) and most other desktops start at sign-in.
+#[cfg(target_os = "linux")]
+pub fn open_at_login() -> bool {
+    crate::xdg::autostart_path().is_ok_and(|p| p.is_file())
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_open_at_login(on: bool) -> Result<(), String> {
+    let path = crate::xdg::autostart_path().map_err(|e| e.to_string())?;
+    let fail = |e: std::io::Error| format!("Couldn't change the list of apps that start at sign-in: {e}");
+    if on {
+        let program = crate::xdg::program().map_err(fail)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        std::fs::write(&path, crate::xdg::autostart_desktop_file(&program, BACKGROUND_ARG)).map_err(fail)
+    } else {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fail(e)),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_at_login() -> bool { false }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_open_at_login(_: bool) -> Result<(), String> {
-    Err("Open at login is only on Windows for now.".into())
+    Err("Open at login isn't available on this system yet.".into())
 }
 
 /// Shows the window again from the tray or a second launch.

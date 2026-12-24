@@ -1,8 +1,12 @@
-//! API keys, encrypted with Windows' own per-user encryption (DPAPI).
-//! On Linux and macOS the file is readable only by the user (permissions 600).
+//! API keys.
 //!
-//! Stored in the app's data folder (keys.dat), so "Delete the application data"
-//! during uninstall removes them too. Only this Windows user can decrypt them.
+//! - Windows: keys.dat in the app's data folder, encrypted with Windows' own per-user
+//!   encryption (DPAPI), so only this Windows user can read it. "Delete the application data"
+//!   during uninstall removes it too.
+//! - Linux: the system keyring (GNOME Keyring, KWallet), as one entry for "app.modnip". When no
+//!   keyring is running, keys.dat is used instead, readable only by the user (permissions 600).
+//!   A keys.dat left from before, or from a time without a keyring, is moved into the keyring.
+//! - macOS: keys.dat, readable only by the user.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -41,13 +45,76 @@ fn protect(data: &[u8], _encrypt: bool) -> io::Result<Vec<u8>> {
     Ok(data.to_vec())
 }
 
+/// The system keyring on Linux. `get` gives Err when there's no keyring to ask.
+#[cfg(all(target_os = "linux", not(test)))]
+mod ring {
+    const SERVICE: &str = "app.modnip";
+    const USER: &str = "api-keys";
+
+    fn entry() -> Result<keyring::Entry, ()> {
+        keyring::Entry::new(SERVICE, USER).map_err(|_| ())
+    }
+
+    pub fn get() -> Result<Option<String>, ()> {
+        match entry()?.get_password() {
+            Ok(s) => Ok(Some(s)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(()),
+        }
+    }
+
+    pub fn set(value: &str) -> bool {
+        entry().is_ok_and(|e| e.set_password(value).is_ok())
+    }
+
+    pub fn delete() {
+        if let Ok(e) = entry() {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+/// Tests never touch the real keyring: they act as if none is running.
+#[cfg(all(target_os = "linux", test))]
+mod ring {
+    pub fn get() -> Result<Option<String>, ()> { Err(()) }
+    pub fn set(_: &str) -> bool { false }
+    pub fn delete() {}
+}
+
+fn load_file(path: &Path) -> Option<Keys> {
+    let bytes = fs::read(path).ok()?;
+    protect(&bytes, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok())
+}
+
 pub fn load(path: &Path) -> Keys {
-    let Ok(bytes) = fs::read(path) else { return Keys::new() };
-    protect(&bytes, false).ok().and_then(|plain| serde_json::from_slice(&plain).ok()).unwrap_or_default()
+    #[cfg(target_os = "linux")]
+    {
+        // keys.dat only exists when the keyring couldn't take the keys, so it's the newest copy.
+        if let Some(keys) = load_file(path) {
+            if !keys.is_empty() && serde_json::to_string(&keys).is_ok_and(|j| ring::set(&j)) {
+                let _ = fs::remove_file(path);
+            }
+            return keys;
+        }
+        if let Ok(Some(json)) = ring::get() {
+            return serde_json::from_str(&json).unwrap_or_default();
+        }
+        return Keys::new();
+    }
+    #[allow(unreachable_code)]
+    load_file(path).unwrap_or_default()
 }
 
 pub fn save(keys: &Keys, path: &Path) -> io::Result<()> {
     if keys.is_empty() {
+        #[cfg(target_os = "linux")]
+        ring::delete();
+        let _ = fs::remove_file(path);
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if ring::set(&serde_json::to_string(keys)?) {
         let _ = fs::remove_file(path);
         return Ok(());
     }

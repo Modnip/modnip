@@ -14,6 +14,8 @@ mod othermgr;
 mod creator;
 mod downloads;
 mod share;
+#[cfg(target_os = "linux")]
+mod xdg;
 mod desktop;
 mod running;
 mod winstate;
