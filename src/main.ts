@@ -664,7 +664,7 @@ function allowWritingButton(game: Game): HTMLElement {
   return b;
 }
 
-type HaloStep = { id: string; title: string; ok: boolean; optional: boolean; detail: string };
+type VrStep = { id: string; title: string; ok: boolean; optional: boolean; detail: string };
 
 /** Newer Chimera releases found, by game key (checked when Halo's page opens). */
 const chimeraUpdates: Record<string, string> = {};
@@ -958,10 +958,145 @@ async function installMinecraftLoader(t: McTarget) {
   if (r) { toast(`${r} added to the Minecraft Launcher`); await loadMinecraft(true); }
 }
 
+/** A "ready for VR" checklist's heading and steps, each with its button. `wanted` is false while VR is only on offer. */
+function vrChecklist(steps: VrStep[], title: string, action: (s: VrStep) => HTMLElement | string, wanted = true): HTMLElement[] {
+  return [
+    el("summary", { class: "setup-summary" },
+      el("span", { class: `dep-dot${!wanted ? " optional" : steps.every((s) => s.ok || s.optional) ? " ok" : ""}` }),
+      el("strong", {}, title),
+      el("span", { class: "muted" }, !wanted ? "Optional" : `${steps.filter((s) => s.ok).length} of ${steps.length} done`)),
+    el("ol", { class: "setup-steps" }, ...steps.map((s) => el("li", { class: `setup-step${s.ok ? " done" : ""}` },
+      el("span", { class: `dep-dot${s.ok ? " ok" : s.optional ? " optional" : ""}` }),
+      el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, s.title), el("div", { class: "muted" }, s.detail)),
+      action(s)))),
+  ];
+}
+
+// Minecraft in VR, with Vivecraft.
+type VrSetup = { steps: VrStep[]; switchTo: McTarget | null };
+const VIVECRAFT = { source: "modrinth", id: "wGoQDPN5", name: "Vivecraft" };
+const SODIUM = { source: "modrinth", id: "AANobbMI", name: "Sodium" };
+/** The last checklist, so the card doesn't blink while it's read again. */
+let mcVr: VrSetup | null = null;
+/** The card was opened or closed by hand; otherwise it opens when Vivecraft is on but not ready. */
+let mcVrOpen: boolean | null = null;
+let mcVrBusy = false;
+
+const mcVrStep = (id: string) => mcVr?.steps.find((s) => s.id === id);
+const isMod = (m: Mod, want: typeof VIVECRAFT) => (m.origin?.source === want.source && m.origin.id === want.id) || m.name.toLowerCase() === want.name.toLowerCase();
+/** Vivecraft is in the game: turned on here with a file for this version, or put there another way. */
+const minecraftVrOn = () => !!detail?.mods.some((m) => isMod(m, VIVECRAFT) && m.enabled && !m.unavailable) || !!mcVrStep("vivecraft")?.ok;
+
+/** Install a mod for the version being played, or turn it on when its file is already here. */
+async function minecraftAddMod(want: typeof VIVECRAFT): Promise<boolean> {
+  const have = detail?.mods.find((m) => isMod(m, want) && !m.unavailable);
+  const r = have
+    ? await call<Changed>("set_mod_enabled", { key: MINECRAFT, name: have.name, enabled: true })
+    : await call<Changed>("install_mod", { key: MINECRAFT, ...want, version: "", world: null, kind: "mod" });
+  if (r) applyChange(r);
+  return !!r;
+}
+
+/** Everything Modnip can do itself, in one go: the version, the loader, then Vivecraft. */
+async function minecraftVrInstall(game: Game) {
+  const setup = mcVr;
+  const now = detail?.mcTarget ?? mcInfo?.target;
+  if (!setup || !now || mcVrBusy) return;
+  const t = setup.switchTo ?? now;
+  const loader = mcLoaderName(t.loader);
+  const needsLoader = setup.switchTo ? !mcInfo?.installed.some((p) => p.version === t.version && p.loader === t.loader) : !mcVrStep("loader")?.ok;
+  const ok = await new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => { if (!done) { done = true; close(); resolve(v); } };
+    const close = modal("Set up Minecraft for VR", [
+      el("p", {}, "Modnip will:"),
+      el("ul", { class: "steps" },
+        setup.switchTo ? el("li", {}, `switch to Minecraft ${t.version} with ${loader}, the newest Vivecraft works on. Your mods keep their files for ${now.version}`) : null,
+        needsLoader ? el("li", {}, `add ${loader} ${t.version} to the Minecraft Launcher`) : null,
+        el("li", {}, "install Vivecraft from Modrinth and turn it on")),
+      setup.switchTo ? el("p", { class: "note warn-note" }, `Worlds last played in another version of Minecraft can break when opened in an older one. For ${t.version}, make a new world or use a copy.`) : null,
+      needsLoader ? el("p", { class: "muted small" }, "Close the Minecraft Launcher first.") : null,
+    ], [button("Cancel", null, () => finish(false), "button subtle"), button("Set up", null, () => finish(true), "button primary")]);
+    const observer = new MutationObserver(() => { if (!document.querySelector(".overlay")) { observer.disconnect(); if (!done) { done = true; resolve(false); } } });
+    observer.observe(document.body, { childList: true });
+  });
+  if (!ok) return;
+  mcVrBusy = true;
+  mcVrOpen = true;
+  renderMain();
+  try {
+    if (setup.switchTo) {
+      const r = await call<Changed>("set_minecraft_target", { version: t.version, loader: t.loader });
+      if (!r) return;
+      applyChange(r);
+    }
+    if (needsLoader) {
+      toast(`Installing ${loader} ${t.version}…`);
+      if (!(await call<string>("install_minecraft_loader"))) return;
+    }
+    if (await minecraftAddMod(VIVECRAFT)) {
+      localStorage.removeItem(`playMode:${MINECRAFT}`); // Play starts in VR again after setting it up
+      toast("Vivecraft installed");
+    }
+  } finally {
+    mcVrBusy = false;
+    // Other mods may need files for the new version; this also reads the page again.
+    if (setup.switchTo) await minecraftSwitched(game);
+    else await loadMinecraft(true);
+  }
+}
+
+function minecraftVrCard(game: Game): HTMLElement {
+  const card = el("details", { class: "card setup-card" }) as HTMLDetailsElement;
+  const draw = () => {
+    if (!mcVr) return;
+    const { steps, switchTo } = mcVr;
+    const ready = steps.every((s) => s.ok || s.optional);
+    const own = mcInfo?.instance;
+    // An instance's version and loader are its launcher's to change.
+    const blocked = !!own && (!mcVrStep("version")?.ok || !mcVrStep("loader")?.ok);
+    const canSetUp = !blocked && (!!switchTo || !!mcVrStep("version")?.ok) && (!mcVrStep("vivecraft")?.ok || !mcVrStep("loader")?.ok || !!switchTo);
+    card.open = mcVrOpen ?? (minecraftVrOn() && !ready);
+    const action = (s: VrStep): HTMLElement | string => {
+      if (s.ok || mcVrBusy) return "";
+      if (s.id === "steamvr") return button("SteamVR on Steam", ICONS.globe, () => call("open_page", { url: "https://store.steampowered.com/app/250820/" }), "button small");
+      if (s.id === "sodium" && mcVrStep("version")?.ok) {
+        const b = button("Install Sodium", ICONS.download, async () => {
+          b.setAttribute("disabled", "");
+          if (await minecraftAddMod(SODIUM)) toast("Sodium installed");
+          b.removeAttribute("disabled");
+        }, "button small");
+        return b;
+      }
+      return "";
+    };
+    card.replaceChildren(
+      ...vrChecklist(steps, ready ? "Ready for VR" : "Play Minecraft in VR", action, minecraftVrOn() || mcVrBusy),
+      canSetUp || mcVrBusy ? el("div", { class: "row-buttons setup-go" },
+        button(mcVrBusy ? "Setting up…" : "Set up for VR", ICONS.download, () => minecraftVrInstall(game), "button small primary", mcVrBusy)) : "",
+      el("p", { class: "muted setup-foot" }, ready
+        ? "Connect your headset and start SteamVR, then press Play in VR and start the game in the launcher that opens. The VR button on Minecraft's main menu switches too."
+        : "Vivecraft adds full VR to Minecraft, with room-scale or seated play. It needs a headset that works with SteamVR, and doesn't run on Intel graphics on Windows."),
+    );
+  };
+  card.append(el("summary", { class: "setup-summary" }, el("span", { class: "dep-dot" }), el("strong", {}, "Play Minecraft in VR"), el("span", { class: "muted" }, "Checking…")));
+  // Only a click on the heading counts as choosing; drawing the card opens and closes it too.
+  card.addEventListener("click", (e) => { if ((e.target as Element).closest("summary")) mcVrOpen = !card.open; });
+  draw();
+  invoke<VrSetup>("minecraft_vr_setup").then((s) => {
+    const before = minecraftVrOn();
+    mcVr = s;
+    // Play gets its VR choice when Vivecraft turns up in the mods folder.
+    if (before !== minecraftVrOn() && currentKey === MINECRAFT && !document.querySelector(".overlay")) renderMain();
+    else draw();
+  }).catch((e) => logError("minecraft vr", e));
+  return card;
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
-    const steps = await call<HaloStep[]>("halo_setup", { key: game.key });
+    const steps = await call<VrStep[]>("halo_setup", { key: game.key });
     if (!steps) return;
     const chimera = steps.find((s) => s.id === "chimera");
     if (chimera?.detail.startsWith("Version") && Date.now() - chimeraCheckedAt > 6 * 3600_000) {
@@ -972,7 +1107,7 @@ function haloSetupCard(game: Game): HTMLElement {
     }
     const ready = steps.every((s) => s.ok || s.optional);
     if (!ready) card.setAttribute("open", "");
-    const action = (s: HaloStep): HTMLElement | string => {
+    const action = (s: VrStep): HTMLElement | string => {
       if (s.ok && s.id !== "chimera" && s.id !== "folder") return "";
       const page = (label: string, url: string) => button(label, ICONS.globe, () => call("open_page", { url }), "button small");
       switch (s.id) {
@@ -1038,14 +1173,7 @@ function haloSetupCard(game: Game): HTMLElement {
       }
     };
     card.replaceChildren(
-      el("summary", { class: "setup-summary" },
-        el("span", { class: `dep-dot${ready ? " ok" : ""}` }),
-        el("strong", {}, ready ? "Ready for VR" : "Get Halo ready for VR"),
-        el("span", { class: "muted" }, `${steps.filter((s) => s.ok).length} of ${steps.length} done`)),
-      el("ol", { class: "setup-steps" }, ...steps.map((s) => el("li", { class: `setup-step${s.ok ? " done" : ""}` },
-        el("span", { class: `dep-dot${s.ok ? " ok" : s.optional ? " optional" : ""}` }),
-        el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, s.title), el("div", { class: "muted" }, s.detail)),
-        action(s)))),
+      ...vrChecklist(steps, ready ? "Ready for VR" : "Get Halo ready for VR", action),
       el("p", { class: "muted setup-foot" }, "Halo has to be the original 2003 PC edition from its disc. Second-hand copies work: the product keys can be reused."),
     );
   };
@@ -1426,7 +1554,7 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    if (game.key === "halo-ce" && game.loader?.version) {
+    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn())) {
       toolbar.append(vrPlayButton(game));
     } else {
       toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
@@ -1470,10 +1598,14 @@ function renderMain() {
  *  The choice is remembered per game; picking one only changes the button, like Steam. */
 function vrPlayButton(game: Game): HTMLElement {
   const saved = `playMode:${game.key}`;
-  const modes = {
+  const minecraft = game.key === MINECRAFT;
+  const modes = minecraft ? {
+    vr: { label: "Play in VR", item: "In VR", note: "Has Vivecraft start in VR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
+    monitor: { label: "Play on monitor", item: "On the monitor", note: "Has Vivecraft start with VR off, so Minecraft runs as the normal game.", kind: "play-flat" },
+  } : {
     vr: { label: "Play in VR", item: "In VR", note: "Starts HaloCEVR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Switches HaloCEVR off for this start, so Halo runs as the normal game.", kind: "play-flat" },
-  } as const;
+  };
   type Mode = keyof typeof modes;
   let mode: Mode = localStorage.getItem(saved) === "monitor" ? "monitor" : "vr";
   const wrap = el("div", { class: "menu-wrap split-play" });
@@ -1481,8 +1613,8 @@ function vrPlayButton(game: Game): HTMLElement {
     if (mode === "vr") {
       const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
       const problem = !h ? null
-        : !h.found ? "Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or Halo will stop with \"Hmd Not Found\"."
-        : h.meta && !h.metaRunning ? "Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or Halo can't find the headset."
+        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : "Halo will stop with \"Hmd Not Found\""}.`
+        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : "Halo"} can't find the headset.`
         : null;
       if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
     }
@@ -1554,7 +1686,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   if (game.key === MINECRAFT && game.found) {
     const switcher = minecraftSwitcher(game);
     if (switcher) parts.push(switcher);
-    parts.push(minecraftCard());
+    parts.push(minecraftCard(), minecraftVrCard(game));
   }
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),

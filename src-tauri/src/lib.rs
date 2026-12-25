@@ -25,6 +25,7 @@ mod netshare;
 mod keys;
 mod linker;
 mod mcinstances;
+mod mcvr;
 mod minecraft;
 mod loaders;
 mod local;
@@ -292,13 +293,16 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
         return Ok(());
     }
-    if kind == "play" && minecraft::is_minecraft(&key) {
+    let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
+    if (kind == "play" || vr.is_some()) && minecraft::is_minecraft(&key) {
         let default = minecraft::find_minecraft();
         let dir = mcinstances::current_dir(&app.data.lock().unwrap(), default.as_deref());
+        if let Some(on) = vr {
+            mcvr::set_vr(dir.as_deref().ok_or("Minecraft's folder wasn't found.")?, on)?;
+        }
         let found = mcinstances::find(&mcinstances::Roots::here());
         return mcinstances::current(&found, dir.as_deref()).map_or_else(minecraft::open_launcher, mcinstances::play);
     }
-    let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
     if (kind == "play" || vr.is_some()) && game.steam_appid.is_none() && game.battlenet.is_none() {
         let exe = game.exe.ok_or("Modnip doesn't know this game's .exe. Set it in the game's settings.")?;
         let status = current_status(&key, &app.data.lock().unwrap())?;
@@ -2717,6 +2721,34 @@ async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInf
     })
 }
 
+/// What Vivecraft still needs: the "Minecraft in VR" checklist.
+#[tauri::command]
+async fn minecraft_vr_setup(app: TauriState<'_, AppState>) -> CmdResult<mcvr::Setup> {
+    let support = mcvr::support().await.ok();
+    let (found, steamvr) = tauri::async_runtime::spawn_blocking(|| {
+        (mcinstances::find(&mcinstances::Roots::here()), steam::find_installed().contains_key(&halo::STEAMVR_APPID))
+    }).await.map_err(err)?;
+    let default = minecraft::find_minecraft();
+    let data = app.data.lock().unwrap();
+    let status = current_status(minecraft::KEY, &data)?;
+    let target = service::mc_target(&data, minecraft::KEY).ok_or("Choose a Minecraft version first.")?;
+    let game = mcinstances::current_dir(&data, default.as_deref()).ok_or("Minecraft's folder wasn't found.")?;
+    let own = mcinstances::current(&found, Some(&game));
+    let mods = status.target_dir.map_or_else(|| game.join("mods"), PathBuf::from);
+    Ok(mcvr::checklist(&mcvr::Facts {
+        loader: match own {
+            Some(i) => i.target().as_ref() == Some(&target),
+            None => minecraft::profile_for(&minecraft::launcher_dir(&game), &target).is_some(),
+        },
+        own: own.map(|i| match i.launcher.as_str() { "prism" => "Prism Launcher", "curseforge" => "the CurseForge app", _ => "the Minecraft Launcher" }),
+        target: &target,
+        support: support.as_ref(),
+        game: &game,
+        mods: &mods,
+        steamvr,
+    }))
+}
+
 // Minecraft server export
 
 /// The mods a server gets from a loadout (or the mods that are on), with the version
@@ -3604,6 +3636,7 @@ pub fn run() {
             creator_entry_mods,
             install_mod,
             minecraft_info,
+            minecraft_vr_setup,
             set_minecraft_target,
             set_minecraft_instance,
             install_minecraft_loader,
