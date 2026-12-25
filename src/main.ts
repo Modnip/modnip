@@ -101,6 +101,17 @@ let mcKind = "mod";
 type Profile = { name: string; avatar: string | null; cover: string | null; bio: string };
 let profile: Profile = { name: "", avatar: null, cover: null, bio: "" };
 invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }).catch(() => {});
+type Account = { id: string; name: string; username: string; avatar: string };
+/** Signed in with Discord: who as. */
+let discord: Account | null = null;
+invoke<Account | null>("get_discord_account").then((a) => {
+  discord = a; renderProfileChip();
+  // Their Discord name or picture may have changed, or the session ended.
+  if (a) invoke<Account | null>("refresh_discord_account").then((b) => { discord = b; renderProfileChip(); }).catch(() => {});
+}).catch(() => {});
+/** The name and picture shown for you: Discord's while signed in, otherwise your own. */
+const myName = () => discord?.name || profile.name;
+const myPicture = () => discord?.avatar || profile.avatar;
 /** Which type the Minecraft Installed list shows ("all", "mod", "resourcepack", "shader"). */
 let mcShown = "all";
 const kindOf = (m: { origin?: Origin | null }) => m.origin?.kind || "mod";
@@ -332,9 +343,9 @@ function textDialog(title: string, hint: string, initial: string, confirm: strin
 
 /** The loadout in use, above its mods: description, who put it together, Share. */
 function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
-  const curator = p.creator || p.by || (p.shared ? "Modnip" : profile.name || "You");
+  const curator = p.creator || p.by || (p.shared ? "Modnip" : myName() || "You");
   const own = !p.creator && !p.shared;
-  const pic = own && profile.avatar ? el("img", { class: "lv-avatar small pixel", src: profile.avatar, alt: "" }) : null;
+  const pic = own && myPicture() ? el("img", { class: discord ? "lv-avatar small" : "lv-avatar small pixel", src: myPicture()!, alt: "" }) : null;
   const editDescription = async () => {
     const text = await textDialog(`Description of “${p.name}”`, "What it's for, in a sentence or two. It shows here and with the loadout when you share it.", p.description ?? "", "Save");
     if (text === null) return;
@@ -2270,6 +2281,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
 
 /** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
 async function openSharedLink(link: string) {
+  if (/^modnip:\/\/signin\b/i.test(link.trim())) { finishSignin(link.trim()); return; }
   if (/^modnip:\/\/(mod|download|collection|video)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
   const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
   if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
@@ -2561,7 +2573,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     ),
   );
   // Who put it together: the creator, you, or Modnip until shared loadouts have accounts.
-  const curator = info.own ? { name: profile.name || "You", avatar: profile.avatar ?? "", url: "" }
+  const curator = info.own ? { name: myName() || "You", avatar: myPicture() ?? "", url: "" }
     : info.creator ? { name: info.creator, avatar: info.avatar ?? "", url: info.creatorUrl }
     : { name: "Modnip", avatar: "/brand/icon.png", url: "" };
   const curatorImg = curator.avatar ? el("img", { class: "lv-avatar", src: curator.avatar, alt: "" }) : el("div", { class: "lv-avatar lv-initial" }, curator.name.slice(0, 1).toUpperCase());
@@ -2905,20 +2917,21 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
 
 /** Your picture, or the first letter of your name. */
 function profilePic(cls: string): HTMLElement {
-  if (profile.avatar) return el("img", { class: `${cls} pixel`, src: profile.avatar, alt: "" });
-  return el("div", { class: `${cls} lv-initial` }, (profile.name || "?").slice(0, 1).toUpperCase());
+  const pic = myPicture();
+  if (pic) return el("img", { class: discord ? cls : `${cls} pixel`, src: pic, alt: "" });
+  return el("div", { class: `${cls} lv-initial` }, (myName() || "?").slice(0, 1).toUpperCase());
 }
 
 /** Bottom of the sidebar: you and the settings cog, once you've set a name or picture. Until then, Settings as usual. */
 function renderProfileChip() {
   const settingsButton = $("settings");
   document.querySelector(".profile-chip")?.remove();
-  const has = !!(profile.name || profile.avatar);
+  const has = !!(discord || profile.name || profile.avatar);
   settingsButton.hidden = has;
   if (!has) return;
   settingsButton.after(el("div", { class: "profile-chip" },
     el("button", { class: "profile-me", type: "button", title: "Your profile", "aria-haspopup": "dialog", onClick: () => openProfileCard() },
-      profilePic("profile-chip-pic"), el("span", { class: "label" }, profile.name || "You")),
+      profilePic("profile-chip-pic"), el("span", { class: "label" }, myName() || "You")),
     el("button", { class: "profile-cog", type: "button", title: "Settings", "aria-label": "Settings", onClick: () => openSettings() }, icon(ICONS.gear))));
 }
 
@@ -2950,7 +2963,8 @@ async function openProfileCard() {
     banner,
     el("button", { class: "profile-card-pic-button", type: "button", title: "Change your picture", "aria-label": "Change your picture", onClick: editProfile }, profilePic("profile-card-pic")),
     el("div", { class: "profile-card-body" },
-      el("div", { class: "profile-card-name" }, profile.name || "You"),
+      el("div", { class: "profile-card-name" }, myName() || "You"),
+      discord ? el("div", { class: "muted small profile-discord" }, `@${discord.username} on Discord`) : null,
       badges.length ? el("div", { class: "profile-badges" }, ...badges.map(([b, why]) => el("span", { class: "profile-badge", title: why }, b))) : null,
       profile.bio ? el("p", { class: "profile-bio" }, profile.bio) : null,
       playing ? el("div", { class: "profile-panel profile-playing" }, thumb(playing, "profile-game-icon"),
@@ -2984,6 +2998,51 @@ function myLoadouts(list: { key: string; game: Game; loadouts: string[] }[]) {
       el("div", { class: "my-loadouts-list" }, ...g.loadouts.map((n) => el("button", { class: "button small subtle", type: "button", title: `Open ${g.game.name}`, onClick: () => { close(); selectGame(g.key); } }, n)))))
     : [el("p", { class: "muted" }, "No loadouts yet. Save one from a game's Installed tab.")],
   [button("Close", null, () => close(), "button primary")]);
+}
+
+/** The browser handed back to Modnip after Discord: finish signing in. */
+async function finishSignin(link: string) {
+  let u: URL;
+  try { u = new URL(link); } catch { toast("That sign-in link couldn't be read.", "warn"); return; }
+  try {
+    discord = await invoke<Account>("finish_discord_signin", { code: u.searchParams.get("code") ?? "", value: u.searchParams.get("app") ?? "" });
+    renderProfileChip();
+    document.dispatchEvent(new Event("account-changed"));
+    toast(`Signed in with Discord as ${discord.name}`);
+  } catch (e) { toast(await logError("account", e), "warn"); }
+}
+
+/** Settings → Profile → Account: Sign in with Discord, or who you're signed in as. */
+function accountSection(): HTMLElement {
+  const box = el("div", {});
+  const draw = () => {
+    if (!discord) {
+      box.replaceChildren(
+        el("p", { class: "muted small" }, "Sign in to show your Discord name and picture on loadouts you share. Modnip only gets your Discord username and picture: never your email, servers or messages."),
+        el("div", { class: "row-buttons" }, button("Sign in with Discord", null, async () => {
+          if (await call("start_discord_signin") !== undefined) toast("Finish signing in in your browser. It comes back to Modnip by itself.");
+        }, "button small primary")));
+      return;
+    }
+    const pic = el("img", { class: "lv-avatar profile-avatar", src: discord.avatar, alt: "" });
+    box.replaceChildren(
+      el("div", { class: "lv-curator" }, pic, el("div", {}, el("strong", {}, discord.name), el("div", { class: "muted small" }, `Signed in with Discord as @${discord.username}`))),
+      el("p", { class: "muted small" }, "While you're signed in, your Discord name and picture are used on your profile card and on loadouts you share."),
+      el("div", { class: "row-buttons" },
+        button("Sign out", null, async () => {
+          if (await call("sign_out_discord") === undefined) return;
+          discord = null; renderProfileChip(); draw(); toast("Signed out");
+        }, "button small"),
+        button("Delete account…", null, async () => {
+          if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
+          if (await call("delete_discord_account") === undefined) return;
+          discord = null; renderProfileChip(); draw(); toast("Account deleted");
+        }, "button small danger")));
+  };
+  draw();
+  const redraw = () => { if (!box.isConnected) document.removeEventListener("account-changed", redraw); else draw(); };
+  document.addEventListener("account-changed", redraw);
+  return box;
 }
 
 /** Settings → Profile: a display name and picture, shown as Curated by on your loadouts. */
@@ -3072,10 +3131,7 @@ function profilePane(): HTMLElement {
     el("h3", { class: "section-title" }, "Modnip avatars"),
     builtIns,
     el("h3", { class: "section-title" }, "Account"),
-    el("p", { class: "muted small" }, "Signing in will let your name and picture show on loadouts you share, and let you edit or delete your shared links."),
-    el("div", { class: "row-buttons" },
-      el("button", { class: "button small", type: "button", disabled: true, title: "Coming soon" }, "Sign in with Discord"),
-      el("span", { class: "coming-soon" }, "Coming soon")),
+    accountSection(),
   );
 }
 

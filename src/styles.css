@@ -1315,3 +1315,4 @@ div.profile-card-pic { display: grid; }
 .profile-card-pic-button .profile-card-pic { margin: 0; }
 div.profile-card-pic { display: grid; place-items: center; background: var(--surface); color: var(--muted); font-weight: 750; }
 .cover-preview { height: 72px; border-radius: 10px; margin-bottom: 8px; }
+.profile-discord { margin-top: -6px; }

@@ -1,6 +1,7 @@
 // Some helpers (Battle.net, Halo, Windows APIs) are only used on Windows.
 #![cfg_attr(not(windows), allow(dead_code, unused_mut))]
 
+mod account;
 mod applog;
 mod battlenet;
 mod fileinfo;
@@ -871,6 +872,90 @@ fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult
     let missing = service::use_preset(&mut data, &key, &name)?;
     let warnings = missing.iter().map(|m| format!("{m} is in this loadout but no longer installed.")).collect();
     finish(&app, &mut data, &key, warnings)
+}
+
+// Sign in with Discord
+
+fn session_token(app: &AppState) -> Option<String> {
+    app.keys.lock().unwrap().get(account::SESSION_KEY).cloned()
+}
+
+/// Forget the session and who it was, here.
+fn forget_account(app: &AppState) -> CmdResult<()> {
+    {
+        let mut keys = app.keys.lock().unwrap();
+        keys.remove(account::SESSION_KEY);
+        keys::save(&keys, &app.keys_path).map_err(err)?;
+    }
+    let mut data = app.data.lock().unwrap();
+    data.discord = None;
+    state::save(&data, &app.path).map_err(err)
+}
+
+/// Open modnip.app's Sign in with Discord in the browser.
+#[tauri::command]
+fn start_discord_signin(app_handle: tauri::AppHandle) -> CmdResult<()> {
+    app_handle.opener().open_url(account::start_url(), None::<&str>).map_err(err)
+}
+
+/// Finish signing in from the modnip://signin link the browser hands back.
+#[tauri::command]
+async fn finish_discord_signin(code: String, value: String, app: TauriState<'_, AppState>) -> CmdResult<account::Account> {
+    account::take_pending(&value)?;
+    let (token, user) = account::exchange(&code, &value).await?;
+    applog::add_secret(&token);
+    {
+        let mut keys = app.keys.lock().unwrap();
+        keys.insert(account::SESSION_KEY.into(), token);
+        keys::save(&keys, &app.keys_path).map_err(err)?;
+    }
+    let mut data = app.data.lock().unwrap();
+    data.discord = Some(user.clone());
+    state::save(&data, &app.path).map_err(err)?;
+    applog::info("account", "signed in with Discord");
+    Ok(user)
+}
+
+#[tauri::command]
+fn get_discord_account(app: TauriState<AppState>) -> Option<account::Account> {
+    app.data.lock().unwrap().discord.clone()
+}
+
+/// Your Discord name and picture as they are now; forgets the sign-in if the session ended.
+#[tauri::command]
+async fn refresh_discord_account(app: TauriState<'_, AppState>) -> CmdResult<Option<account::Account>> {
+    let Some(token) = session_token(&app) else { return Ok(None) };
+    match account::me(&token).await {
+        Ok(Some(user)) => {
+            let mut data = app.data.lock().unwrap();
+            if data.discord.as_ref() != Some(&user) {
+                data.discord = Some(user.clone());
+                state::save(&data, &app.path).map_err(err)?;
+            }
+            Ok(Some(user))
+        }
+        Ok(None) => { forget_account(&app)?; Ok(None) }
+        // Offline: keep what's known.
+        Err(_) => Ok(app.data.lock().unwrap().discord.clone()),
+    }
+}
+
+#[tauri::command]
+async fn sign_out_discord(app: TauriState<'_, AppState>) -> CmdResult<()> {
+    if let Some(token) = session_token(&app) { account::sign_out(&token).await; }
+    forget_account(&app)?;
+    applog::info("account", "signed out");
+    Ok(())
+}
+
+/// Delete the account on modnip.app, then sign out here.
+#[tauri::command]
+async fn delete_discord_account(app: TauriState<'_, AppState>) -> CmdResult<()> {
+    let token = session_token(&app).ok_or("You're not signed in.")?;
+    account::delete(&token).await?;
+    forget_account(&app)?;
+    applog::info("account", "deleted the modnip.app account");
+    Ok(())
 }
 
 /// Stop using a loadout: every installed mod shows, and which ones are on stays the same.
@@ -1956,7 +2041,8 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
     if shared.m.is_empty() {
         return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
     }
-    let (link, short) = match share::shorten(&shared).await {
+    let session = app.keys.lock().unwrap().get(account::SESSION_KEY).cloned();
+    let (link, short) = match share::shorten(&shared, session.as_deref()).await {
         Ok(url) => (url, true),
         Err(e) => {
             applog::info("share", &format!("No short link, using the long one: {e}"));
@@ -3198,6 +3284,12 @@ pub fn run() {
             set_open_at_login,
             set_close_to_tray,
             leave_preset,
+            start_discord_signin,
+            finish_discord_signin,
+            get_discord_account,
+            refresh_discord_account,
+            sign_out_discord,
+            delete_discord_account,
             view_loadout,
             set_avatar_png,
             set_cover,

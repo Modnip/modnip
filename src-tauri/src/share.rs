@@ -98,10 +98,13 @@ pub fn short_id(input: &str) -> Option<String> {
 }
 
 /// Save a loadout on modnip.app and get its short link.
-pub async fn shorten(shared: &Shared) -> Result<String, String> {
+/// Signed in with Discord (`session`), modnip.app puts your Discord name and picture on it.
+pub async fn shorten(shared: &Shared, session: Option<&str>) -> Result<String, String> {
     #[derive(Deserialize)]
     struct Made { url: Option<String>, error: Option<String> }
-    let res = crate::platforms::client().post(SHARE_API).timeout(std::time::Duration::from_secs(10)).json(shared).send().await.map_err(|e| e.to_string())?;
+    let mut req = crate::platforms::client().post(SHARE_API).timeout(std::time::Duration::from_secs(10)).json(shared);
+    if let Some(token) = session { req = req.bearer_auth(token); }
+    let res = req.send().await.map_err(|e| e.to_string())?;
     let made: Made = res.json().await.map_err(|e| e.to_string())?;
     match (made.url, made.error) {
         (Some(url), _) if url.starts_with(SHORT_PAGE) => Ok(url),

@@ -116,6 +116,8 @@ pub struct State {
     pub profile_bio: String,
     /// How many loadout links you've made with Share, for the profile card.
     pub shares_made: u32,
+    /// Signed in with Discord: who as (the session itself is kept with the API keys).
+    pub discord: Option<crate::account::Account>,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -136,7 +138,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0 }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None }
     }
 }
 
