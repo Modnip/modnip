@@ -98,8 +98,9 @@ const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", sha
 /** What Browse and Top mods look for on Minecraft. */
 let mcKind = "mod";
 /** Settings → Profile: your display name and picture. */
-let profile: { name: string; avatar: string | null } = { name: "", avatar: null };
-invoke<{ name: string; avatar: string | null }>("get_profile").then((p) => { profile = p; }).catch(() => {});
+type Profile = { name: string; avatar: string | null; bio: string };
+let profile: Profile = { name: "", avatar: null, bio: "" };
+invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }).catch(() => {});
 /** Which type the Minecraft Installed list shows ("all", "mod", "resourcepack", "shader"). */
 let mcShown = "all";
 const kindOf = (m: { origin?: Origin | null }) => m.origin?.kind || "mod";
@@ -2898,6 +2899,86 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
 };
 
+/** Your picture, or the first letter of your name. */
+function profilePic(cls: string): HTMLElement {
+  if (profile.avatar) return el("img", { class: `${cls} pixel`, src: profile.avatar, alt: "" });
+  return el("div", { class: `${cls} lv-initial` }, (profile.name || "?").slice(0, 1).toUpperCase());
+}
+
+/** Bottom of the sidebar: you and the settings cog, once you've set a name or picture. Until then, Settings as usual. */
+function renderProfileChip() {
+  const settingsButton = $("settings");
+  document.querySelector(".profile-chip")?.remove();
+  const has = !!(profile.name || profile.avatar);
+  settingsButton.hidden = has;
+  if (!has) return;
+  settingsButton.after(el("div", { class: "profile-chip" },
+    el("button", { class: "profile-me", type: "button", title: "Your profile", "aria-haspopup": "dialog", onClick: () => openProfileCard() },
+      profilePic("profile-chip-pic"), el("span", { class: "label" }, profile.name || "You")),
+    el("button", { class: "profile-cog", type: "button", title: "Settings", "aria-label": "Settings", onClick: () => openSettings() }, icon(ICONS.gear))));
+}
+
+type ProfileCard = { games: { key: string; mods: number; loadouts: string[] }[]; shares: number; playing: [string, string | null] | null };
+
+/** Your profile card, like a chat app's: what you mod, worked out on this PC. Nothing is sent anywhere. */
+async function openProfileCard() {
+  document.querySelector(".profile-card")?.remove();
+  const data = await call<ProfileCard>("profile_card");
+  if (!data) return;
+  const named = data.games.map((g) => ({ ...g, game: games.find((x) => x.key === g.key) })).filter((g) => g.game) as (ProfileCard["games"][number] & { game: Game })[];
+  const mods = named.reduce((n, g) => n + g.mods, 0);
+  const loadouts = named.reduce((n, g) => n + g.loadouts.length, 0);
+  const badges: [string, string][] = [];
+  if (appVersion.includes("nightly")) badges.push(["Nightly tester", "Uses Modnip's nightly builds"]);
+  if (data.shares > 0) badges.push(["Sharer", `Shared ${plural(data.shares, "loadout link")}`]);
+  if (loadouts >= 5) badges.push(["Collector", `${loadouts} loadouts`]);
+  if (named.length >= 3) badges.push(["Multi-modder", `Mods in ${named.length} games`]);
+  if (named.some((g) => g.key === MINECRAFT)) badges.push(["Blockhead", "Mods Minecraft"]);
+  const playing = data.playing ? games.find((g) => g.key === data.playing![0]) : undefined;
+  const close = () => { card.remove(); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", esc, true); };
+  const outside = (e: Event) => { if (!card.contains(e.target as Node) && !(e.target as HTMLElement).closest(".profile-me")) close(); };
+  const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+  const go = (key: string) => { close(); selectGame(key); };
+  const card = el("div", { class: "profile-card", role: "dialog", "aria-label": "Your profile" },
+    el("div", { class: "profile-banner" }),
+    profilePic("profile-card-pic"),
+    el("div", { class: "profile-card-body" },
+      el("div", { class: "profile-card-name" }, profile.name || "You"),
+      badges.length ? el("div", { class: "profile-badges" }, ...badges.map(([b, why]) => el("span", { class: "profile-badge", title: why }, b))) : null,
+      profile.bio ? el("p", { class: "profile-bio" }, profile.bio) : null,
+      playing ? el("div", { class: "profile-panel profile-playing" }, thumb(playing, "profile-game-icon"),
+        el("div", {}, el("div", { class: "muted small" }, "Playing"), el("strong", {}, playing.name), data.playing![1] ? el("div", { class: "muted small" }, `with “${data.playing![1]}”`) : null)) : null,
+      named.length ? el("div", { class: "profile-panel" },
+        el("div", { class: "profile-panel-title" }, "Game collection"),
+        el("div", { class: "profile-games" }, ...named.map((g) => el("button", { class: "profile-game", type: "button", title: `${g.game.name}: ${plural(g.mods, "mod")}`, onClick: () => go(g.key) }, thumb(g.game, "profile-game-icon"))))) : null,
+      el("div", { class: "profile-panel" },
+        el("div", { class: "profile-panel-title" }, "Your modding"),
+        el("p", { class: "muted small profile-stats" }, `${plural(mods, "mod")} in ${plural(named.length, "game")} · ${plural(loadouts, "loadout")} · ${plural(data.shares, "link")} shared`),
+        named[0] ? el("p", { class: "muted small profile-stats" }, "Most modded: ", el("strong", {}, named[0].game.name)) : null),
+      el("div", { class: "profile-panel profile-menu" },
+        el("button", { type: "button", onClick: () => { close(); openSettings("profile"); } }, icon(ICONS.pencil), "Edit profile"),
+        el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts")),
+    ),
+  );
+  // Just above you, at the bottom of the sidebar.
+  const chip = document.querySelector(".profile-chip")?.getBoundingClientRect();
+  if (chip) card.style.bottom = `${Math.max(12, window.innerHeight - chip.top + 8)}px`;
+  document.body.append(card);
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("keydown", esc, true);
+}
+
+/** Every game's loadouts in one list; picking one opens its game. */
+function myLoadouts(list: { key: string; game: Game; loadouts: string[] }[]) {
+  const withLoadouts = list.filter((g) => g.loadouts.length);
+  const close = modal("My loadouts", withLoadouts.length
+    ? withLoadouts.map((g) => el("div", { class: "my-loadouts-game" },
+      el("div", { class: "my-loadouts-head" }, thumb(g.game, "profile-game-icon"), el("strong", {}, g.game.name)),
+      el("div", { class: "my-loadouts-list" }, ...g.loadouts.map((n) => el("button", { class: "button small subtle", type: "button", title: `Open ${g.game.name}`, onClick: () => { close(); selectGame(g.key); } }, n)))))
+    : [el("p", { class: "muted" }, "No loadouts yet. Save one from a game's Installed tab.")],
+  [button("Close", null, () => close(), "button primary")]);
+}
+
 /** Settings → Profile: a display name and picture, shown as Curated by on your loadouts. */
 type AvatarList = { characters: { id: string; name: string }[]; avatars: { id: string; character: string; label: string }[] };
 
@@ -2907,8 +2988,8 @@ function profilePane(): HTMLElement {
     const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }] });
     if (typeof path !== "string") return;
     if (await call("set_avatar", { path }) === undefined) return;
-    profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
-    drawPreview(); toast("Picture set");
+    profile = (await call<Profile>("get_profile")) ?? profile;
+    drawPreview(); renderProfileChip(); toast("Picture set");
   };
   const drawPreview = () => {
     const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar pixel", src: profile.avatar, alt: "" })
@@ -2927,8 +3008,8 @@ function profilePane(): HTMLElement {
         onClick: async () => {
           const bytes = new Uint8Array(await (await fetch(`/avatars/${a.id}.png`)).arrayBuffer());
           if (await call("set_avatar_png", { data: Array.from(bytes) }) === undefined) return;
-          profile = (await call<{ name: string; avatar: string | null }>("get_profile")) ?? profile;
-          drawPreview(); toast(`Picture set: ${a.label}`);
+          profile = (await call<Profile>("get_profile")) ?? profile;
+          drawPreview(); renderProfileChip(); toast(`Picture set: ${a.label}`);
         },
       }, el("img", { src: `/avatars/${a.id}.png`, alt: "" })))))));
   }).catch(() => {});
@@ -2937,20 +3018,27 @@ function profilePane(): HTMLElement {
   const saveName = async () => {
     const v = nameInput.value.trim();
     if (v === profile.name) return;
-    if (await call("set_display_name", { name: v }) !== undefined) { profile.name = v; drawPreview(); toast(v ? `Display name set to ${v}` : "Display name removed"); }
+    if (await call("set_display_name", { name: v }) !== undefined) { profile.name = v; drawPreview(); renderProfileChip(); toast(v ? `Display name set to ${v}` : "Display name removed"); }
   };
   nameInput.addEventListener("change", saveName);
   nameInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") nameInput.blur(); });
   const choose = button("Choose picture…", ICONS.folder, pickFile, "button small");
+  const bioInput = el("input", { class: "text-input", type: "text", maxlength: "120", value: profile.bio, placeholder: "One line about you", "aria-label": "About you" }) as HTMLInputElement;
+  bioInput.addEventListener("change", async () => {
+    const v = bioInput.value.trim();
+    if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) { profile.bio = v; toast(v ? "Saved" : "Removed"); }
+  });
+  bioInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") bioInput.blur(); });
   const remove = button("Remove picture", null, async () => {
     if (await call("set_avatar", { path: null }) === undefined) return;
-    profile.avatar = null; drawPreview(); toast("Picture removed");
+    profile.avatar = null; drawPreview(); renderProfileChip(); toast("Picture removed");
   }, "button small subtle");
   return el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Display name and picture"),
     el("p", { class: "muted small" }, "Shown as Curated by on your loadouts. Your name is also sent with loadouts you share, so friends see who they're from. Click the picture to choose your own (it stays on this PC), or pick a Parsnip below (it's tiny, so it's shared along with your name)."),
     preview,
     el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput),
+    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you (on your profile card)"), bioInput),
     el("div", { class: "row-buttons" }, choose, remove),
     el("h3", { class: "section-title" }, "Modnip avatars"),
     builtIns,
@@ -3011,7 +3099,7 @@ function extensionPane(): HTMLElement {
   return pane;
 }
 
-async function openSettings() {
+async function openSettings(start = "themes") {
   const [keys, loaded] = await Promise.all([call<KeyStatus[]>("get_api_keys"), call<Settings>("get_settings")]);
   if (!keys || !loaded) return;
   let settings = loaded;
@@ -3124,7 +3212,7 @@ async function openSettings() {
     )],
   };
   // Always start at the top of the list, so moving through it reads downward.
-  let settingsTab = "themes";
+  let settingsTab = panes[start] ? start : "themes";
   const navButtons = Object.entries(panes).map(([id, [label]]) =>
     el("button", { class: "settings-tab", type: "button", "data-id": id, onClick: () => showPane(id) }, label));
   const holder = el("div", { class: "settings-content" });

@@ -1708,6 +1708,49 @@ async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) 
 struct Profile {
     name: String,
     avatar: Option<String>,
+    bio: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CardGame {
+    key: String,
+    mods: usize,
+    loadouts: Vec<String>,
+}
+
+/// What the profile card shows, worked out on this PC: the games you mod, counts, and what's running.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileCard {
+    games: Vec<CardGame>,
+    shares: u32,
+    /// The game running now (launched from Modnip or not), and its loadout in use.
+    playing: Option<(String, Option<String>)>,
+}
+
+#[tauri::command]
+fn profile_card(app: TauriState<AppState>) -> ProfileCard {
+    let data = app.data.lock().unwrap();
+    let statuses = service::detect_games(&data, &steam::find_installed());
+    let mut games: Vec<CardGame> = statuses.iter().filter_map(|s| {
+        let mods = service::list_mods(&data, &s.key).len();
+        let loadouts = data.game_ref(&s.key).map(|g| g.presets.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+        (mods > 0).then(|| CardGame { key: s.key.clone(), mods, loadouts })
+    }).collect();
+    games.sort_by(|a, b| b.mods.cmp(&a.mods));
+    let playing = statuses.iter()
+        .filter(|s| games.iter().any(|g| g.key == s.key))
+        .find(|s| s.install_dir.as_deref().is_some_and(|d| running::game_running(Path::new(d))))
+        .map(|s| (s.key.clone(), data.game_ref(&s.key).map(|g| g.active_preset.clone()).filter(|p| !p.is_empty())));
+    ProfileCard { games, shares: data.shares_made, playing }
+}
+
+#[tauri::command]
+fn set_profile_bio(bio: String, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.profile_bio = clean_text(&bio, 120);
+    state::save(&data, &app.path).map_err(err)
 }
 
 fn avatar_path() -> PathBuf {
@@ -1716,9 +1759,9 @@ fn avatar_path() -> PathBuf {
 
 #[tauri::command]
 fn get_profile(app: TauriState<AppState>) -> Profile {
-    let name = app.data.lock().unwrap().display_name.clone();
+    let (name, bio) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone()) };
     let avatar = std::fs::read(avatar_path()).ok().map(|b| format!("data:image/png;base64,{}", base64_std(&b)));
-    Profile { name, avatar }
+    Profile { name, avatar, bio }
 }
 
 #[tauri::command]
@@ -1848,6 +1891,11 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
             (shared.link(), false)
         }
     };
+    {
+        let mut data = app.data.lock().unwrap();
+        data.shares_made = data.shares_made.saturating_add(1);
+        let _ = state::save(&data, &app.path);
+    }
     Ok(ShareInfo { link, short, included: shared.m.len(), left_out })
 }
 
@@ -3079,6 +3127,8 @@ pub fn run() {
             set_close_to_tray,
             view_loadout,
             set_avatar_png,
+            profile_card,
+            set_profile_bio,
             set_preset_description,
             get_profile,
             set_display_name,

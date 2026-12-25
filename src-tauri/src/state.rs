@@ -112,6 +112,10 @@ pub struct State {
     pub extension_off: bool,
     /// Settings → Profile: the name shown as Curated by on your loadouts, and sent with ones you share.
     pub display_name: String,
+    /// Settings → Profile: one line about you, shown on your profile card.
+    pub profile_bio: String,
+    /// How many loadout links you've made with Share, for the profile card.
+    pub shares_made: u32,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -132,7 +136,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new() }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0 }
     }
 }
 

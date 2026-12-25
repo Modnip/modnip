@@ -1268,3 +1268,41 @@ body:has(.overlay) .kofi-link { display: none; }
 .avatar-set { display: flex; align-items: center; gap: 12px; }
 .avatar-set-name { width: 56px; flex: none; }
 .avatar-set .avatar-choice { width: 40px; height: 40px; }
+
+/* You, at the bottom of the sidebar (only once a name or picture is set). */
+.profile-chip { display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 6px; border-radius: 10px; }
+.profile-chip:hover { background: var(--hover); }
+.profile-me { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 4px; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; text-align: left; border-radius: 8px; }
+.profile-me .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-chip-pic { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: none; font-size: 13px; }
+.profile-cog { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; flex: none; }
+.profile-cog:hover { background: var(--hover); color: var(--text); }
+.profile-cog svg { width: 18px; height: 18px; }
+.collapsed .profile-cog { display: none; }
+
+/* The profile card. */
+.profile-card { position: fixed; left: 12px; bottom: 64px; width: 320px; max-height: calc(100vh - 90px); overflow-y: auto; z-index: 50; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35); }
+.profile-banner { height: 72px; background: var(--accent); border-radius: 13px 13px 0 0; }
+.profile-card-pic { width: 80px; height: 80px; border-radius: 50%; object-fit: cover; margin: -40px 0 0 16px; border: 5px solid var(--bg); font-size: 30px; display: block; }
+div.profile-card-pic { display: grid; }
+.profile-card-body { padding: 6px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.profile-card-name { font-size: 20px; font-weight: 750; }
+.profile-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: -4px; }
+.profile-badge { font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.profile-bio { margin: 0; font-size: 13.5px; line-height: 1.45; }
+.profile-panel { border-radius: 10px; background: var(--surface); border: 1px solid var(--border); padding: 10px 12px; }
+.profile-panel-title { font-weight: 650; font-size: 13px; margin-bottom: 8px; }
+.profile-playing { display: flex; align-items: center; gap: 10px; }
+.profile-games { display: flex; flex-wrap: wrap; gap: 6px; }
+.profile-game { border: 0; padding: 0; background: none; border-radius: 8px; cursor: pointer; }
+.profile-game:hover .profile-game-icon { outline: 2px solid var(--accent); }
+.profile-game-icon { width: 32px; height: 32px; border-radius: 8px; display: block; }
+.profile-stats { margin: 0; }
+.profile-stats + .profile-stats { margin-top: 4px; }
+.profile-menu { padding: 4px; display: flex; flex-direction: column; }
+.profile-menu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 9px 10px; border-radius: 8px; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.profile-menu button:hover { background: var(--hover); }
+.profile-menu svg { width: 16px; height: 16px; color: var(--muted); }
+.my-loadouts-game + .my-loadouts-game { margin-top: 14px; }
+.my-loadouts-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.my-loadouts-list { display: flex; flex-wrap: wrap; gap: 6px; }
