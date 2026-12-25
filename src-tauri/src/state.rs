@@ -88,6 +88,9 @@ pub struct GameState {
     /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
     /// with each one's size and modified time, so only files still as Modnip left them are removed.
     pub placed: BTreeMap<String, String>,
+    /// Artwork chosen for this game ("icon", "hero", "logo"), instead of the usual pictures.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub art: crate::artwork::Picks,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

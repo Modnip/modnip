@@ -3,6 +3,7 @@
 
 mod account;
 mod applog;
+mod artwork;
 mod battlenet;
 mod fileinfo;
 mod access;
@@ -148,13 +149,15 @@ fn remove_mod(key: String, name: String, app: TauriState<AppState>) -> CmdResult
 }
 
 /// Sidebar icons by game key: the .exe's icon for installed games (as a data URL),
-/// else Steam's community icon.
+/// else Steam's community icon. An icon you chose comes first, unless `usual` asks for the
+/// game's own (for loadouts you share, since your artwork stays yours).
 #[tauri::command]
-async fn get_icons(app: TauriState<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
+async fn get_icons(usual: Option<bool>, app: TauriState<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
     let statuses = {
         let data = app.data.lock().unwrap();
         service::detect_games(&data, &steam::find_installed())
     };
+    let usual = usual.unwrap_or(false);
     let cache = state::app_dir().join("icons");
     // Steam's icon for games that aren't installed, saved so it's only downloaded once.
     let need: Vec<(String, u32)> = statuses
@@ -175,12 +178,18 @@ async fn get_icons(app: TauriState<'_, AppState>) -> CmdResult<std::collections:
             }
         }
     }
-    let games: Vec<(String, Option<String>, String)> = statuses.iter().map(|s| (s.key.clone(), s.install_dir.clone(), s.name.clone())).collect();
+    let games: Vec<(String, Option<String>, String, Option<String>)> = statuses
+        .iter()
+        .map(|s| (s.key.clone(), s.install_dir.clone(), s.name.clone(), s.art.get("icon").filter(|_| !usual).cloned()))
+        .collect();
     let icons = tauri::async_runtime::spawn_blocking(move || {
         games
             .into_iter()
-            .filter_map(|(key, dir, name)| {
-                let source = if key.starts_with("wow-") {
+            .filter_map(|(key, dir, name, own)| {
+                let own = own.and_then(|f| std::fs::read(sync::art_dir().join(f)).ok());
+                let source = if own.is_some() {
+                    own
+                } else if key.starts_with("wow-") {
                     Some(WOW_ICON.to_vec())
                 } else if minecraft::is_minecraft(&key) {
                     Some(MINECRAFT_ICON.to_vec())
@@ -1138,7 +1147,7 @@ struct KeyStatus {
 fn key_status(app: &AppState) -> Vec<KeyStatus> {
     let keys = app.keys.lock().unwrap();
     let premium = *app.nexus_premium.lock().unwrap();
-    ["nexus", "curseforge"]
+    ["nexus", "curseforge", "steamgriddb"]
         .into_iter()
         .map(|id| KeyStatus {
             id: id.into(),
@@ -1306,6 +1315,7 @@ async fn set_api_key(id: String, value: String, app: TauriState<'_, AppState>) -
             *app.nexus_premium.lock().unwrap() = premium;
         }
         "curseforge" => platforms::curseforge_validate(&value).await?,
+        "steamgriddb" => artwork::validate(&value).await?,
         _ => return Err("Unknown key.".into()),
     }
     let mut keys = app.keys.lock().unwrap();
@@ -1961,6 +1971,80 @@ fn set_cover(path: Option<String>) -> CmdResult<()> {
     let Some(path) = path else { remove_picture("cover"); return Ok(()) };
     let bytes = read_picture_file(&path, 6 * 1024 * 1024)?;
     save_picture("cover", &bytes, 6 * 1024 * 1024, |img| if img.width() > 1200 { img.resize(1200, 1200, image::imageops::FilterType::Lanczos3) } else { img })
+}
+
+// Your own artwork for a game
+
+/// The picture files are named after what's in them, so the window can keep each one it has loaded.
+#[tauri::command]
+async fn get_artwork(file: String) -> CmdResult<String> {
+    if !artwork::safe_name(&file) { return Err("That picture isn't Modnip's.".into()); }
+    let bytes = std::fs::read(sync::art_dir().join(&file)).map_err(|e| format!("Couldn't read that picture: {e}"))?;
+    Ok(format!("data:{};base64,{}", artwork::mime(&file), base64_std(&bytes)))
+}
+
+async fn use_artwork(app: &AppState, key: String, slot: String, bytes: Vec<u8>) -> CmdResult<()> {
+    let (k, s) = (key.clone(), slot.clone());
+    // Resizing a big picture takes a moment, so it stays off the main thread.
+    let file = tauri::async_runtime::spawn_blocking(move || artwork::store(&sync::art_dir(), &k, &s, &bytes)).await.map_err(err)??;
+    let mut data = app.data.lock().unwrap();
+    artwork::choose(&mut data, &sync::art_dir(), &key, &slot, file, service::now());
+    save(app, &data)
+}
+
+/// Use a picture from this PC as a game's icon, hero image or logo.
+#[tauri::command]
+async fn set_artwork_file(key: String, slot: String, path: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    game_or_err(&key)?;
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() as usize > artwork::MAX_BYTES) {
+        return Err("That picture is too big: choose one under 20 MB.".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read that picture: {e}"))?;
+    use_artwork(&app, key, slot, bytes).await
+}
+
+/// Use a picture from SteamGridDB.
+#[tauri::command]
+async fn set_artwork_url(key: String, slot: String, url: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    game_or_err(&key)?;
+    let bytes = artwork::download(&url).await?;
+    use_artwork(&app, key, slot, bytes).await
+}
+
+/// Back to the usual picture.
+#[tauri::command]
+fn clear_artwork(key: String, slot: String, app: TauriState<AppState>) -> CmdResult<()> {
+    game_or_err(&key)?;
+    if !artwork::slot_ok(&slot) { return Err("Unknown kind of artwork.".into()); }
+    let mut data = app.data.lock().unwrap();
+    artwork::choose(&mut data, &sync::art_dir(), &key, &slot, String::new(), service::now());
+    save(&app, &data)
+}
+
+fn steamgriddb_key(app: &AppState) -> CmdResult<String> {
+    app.keys.lock().unwrap().get("steamgriddb").cloned().ok_or_else(|| "Add your SteamGridDB API key in Settings → Mod sites first.".into())
+}
+
+/// SteamGridDB's games for a name; with none, the ones that fit this game, best first.
+#[tauri::command]
+async fn artwork_games(key: String, query: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<Vec<artwork::GridGame>> {
+    let game = game_or_err(&key)?;
+    let api_key = steamgriddb_key(&app)?;
+    if let Some(q) = query {
+        return artwork::search(&q, &api_key).await;
+    }
+    if let Some(id) = game.steam_appid {
+        if let Some(found) = artwork::steam_game(id, &api_key).await? {
+            return Ok(vec![found]);
+        }
+    }
+    artwork::search(game.name, &api_key).await
+}
+
+#[tauri::command]
+async fn artwork_images(slot: String, game: u64, page: u32, app: TauriState<'_, AppState>) -> CmdResult<artwork::GridImages> {
+    let api_key = steamgriddb_key(&app)?;
+    artwork::images(&slot, game, page, &api_key).await
 }
 
 fn base64_std(data: &[u8]) -> String {
@@ -3166,6 +3250,7 @@ async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
         Ok(n) => report.presets_in = n,
         Err(e) => report.errors.push(format!("Loadouts: {e}")),
     }
+    artwork::adopt(&mut data, &sync::art_dir(), std::mem::take(&mut report.art_in));
     data.last_sync = service::now();
     save(app, &data)?;
     Ok(report)
@@ -3353,6 +3438,12 @@ pub fn run() {
             remove_mod,
             remove_mods,
             get_icons,
+            get_artwork,
+            set_artwork_file,
+            set_artwork_url,
+            clear_artwork,
+            artwork_games,
+            artwork_images,
             set_install_folder,
             set_mods_folder,
             open_mods_folder,

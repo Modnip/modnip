@@ -4,6 +4,7 @@
 //! Layout inside the chosen folder:
 //!   <Game name>\<mod>\...          one folder per game, named so it's easy to browse
 //!   .modnip\presets.json            every game's presets
+//!   .modnip\artwork.json            which artwork each game uses
 //!   .modnip\art\...                 custom artwork
 //!
 //! Nothing is ever deleted from either side. When a mod is on both sides with
@@ -17,6 +18,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
+use crate::artwork;
 use crate::games::Game;
 use crate::state::{self, Preset, State};
 
@@ -145,6 +147,9 @@ pub struct Check {
     pub error: Option<String>,
     pub games: Vec<GameSync>,
     pub presets_to_pull: usize,
+    /// Artwork choices that are newer in the backup folder, and newer here.
+    pub art_to_pull: usize,
+    pub art_to_push: usize,
 }
 
 fn reachable(root: &Path) -> Result<(), String> {
@@ -173,7 +178,8 @@ pub fn check(state: &State, root: &Path) -> Check {
         })
         .filter(|s| !s.to_pull.is_empty() || !s.to_push.is_empty())
         .collect();
-    Check { available: true, error: None, games, presets_to_pull: presets_to_pull(state, &read_presets(root)) }
+    let (art_to_pull, art_to_push) = artwork::waiting(state, &meta_dir(root));
+    Check { available: true, error: None, games, presets_to_pull: presets_to_pull(state, &read_presets(root)), art_to_pull, art_to_push }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -183,12 +189,16 @@ pub struct Report {
     pub pushed: usize,
     pub updated: usize,
     pub presets_in: usize,
+    /// Pictures copied, either way.
     pub art: usize,
+    /// Artwork choices from other PCs, to be put into the saved settings with `artwork::adopt`.
+    #[serde(skip)]
+    pub art_in: Vec<(String, String, artwork::Pick)>,
     pub errors: Vec<String>,
 }
 
-/// Copy mods and artwork both ways. Presets are merged separately with `merge_presets`,
-/// since that needs to change the saved settings.
+/// Copy mods and artwork both ways. Presets are merged separately with `merge_presets`, and
+/// artwork choices that came in with `artwork::adopt`, since that needs to change the saved settings.
 pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, String> {
     reachable(root)?;
     let mut report = Report::default();
@@ -214,30 +224,11 @@ pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, 
             }
         }
     }
-    report.art = sync_flat(art_dir, &meta_dir(root).join("art")).unwrap_or_else(|e| {
-        report.errors.push(format!("Artwork: {e}"));
-        0
-    });
+    let art = artwork::sync(state, art_dir, &meta_dir(root));
+    report.art = art.copied;
+    report.art_in = art.came_in;
+    report.errors.extend(art.errors);
     Ok(report)
-}
-
-/// Copy files missing on either side between two folders (no subfolders).
-fn sync_flat(a: &Path, b: &Path) -> io::Result<usize> {
-    let list = |d: &Path| -> BTreeSet<String> {
-        fs::read_dir(d)
-            .map(|es| es.flatten().filter(|e| e.path().is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
-            .unwrap_or_default()
-    };
-    let (in_a, in_b) = (list(a), list(b));
-    let mut copied = 0;
-    for (from, to, names) in [(a, b, in_a.difference(&in_b)), (b, a, in_b.difference(&in_a))] {
-        for name in names {
-            fs::create_dir_all(to)?;
-            fs::copy(from.join(name), to.join(name))?;
-            copied += 1;
-        }
-    }
-    Ok(copied)
 }
 
 /// Bring in presets that are new or newer in the backup folder, then write the combined
