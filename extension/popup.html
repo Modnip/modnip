@@ -25,10 +25,13 @@
   .yours small { color: #6e6b78; }
   .version { display: flex; align-items: center; justify-content: space-between; padding: 2px 14px; font-size: 12px; color: #6e6b78; }
   .version a { color: #6d5bd0; font-weight: 600; }
+  #access { margin: 8px 14px; padding: 10px 12px; border-radius: 8px; background: #f1edff; font-size: 13px; }
+  #access button { margin-top: 8px; }
 </style>
 </head>
 <body>
   <header><img src="icons/32.png" alt="">Modnip<span id="status">Checking…</span></header>
+  <div id="access" hidden>Firefox needs your OK before Modnip can work on mod sites.<br><button id="allow" type="button">Allow on mod sites</button></div>
   <label><input type="checkbox" id="showButton"><span>Show the Modnip button on mod pages<small>Shows if you have the mod, opens it in Modnip, and adds it to a loadout. Also on collections, modpacks and YouTube videos with mod links.</small></span></label>
   <label><input type="checkbox" id="showBadges"><span>Mark mods you have in lists<small>A small “In Modnip” badge in search results and on shared loadouts.</small></span></label>
   <label><input type="checkbox" id="sendDownloads"><span>Send finished mod downloads to Modnip<small>When you download a mod from its page, Modnip adds it to the right game.</small></span></label>

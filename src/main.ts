@@ -3178,7 +3178,7 @@ function extensionPane(): HTMLElement {
     el("h3", { class: "section-title" }, "What it does"),
     el("p", { class: "muted small" }, "On Nexus Mods, CurseForge, Thunderstore and Modrinth it shows whether you have a mod, opens it in Modnip and adds it to a loadout. Mods you download by hand go to the right game, including flightsim.to (for both Flight Simulators) and sites you add. It also opens collections, modpacks and YouTube videos with mod links."),
     el("div", { class: "row-buttons" }, button("Get the extension", ICONS.download, () => call("open_page", { url: EXTENSION_DOWNLOAD }), "button small primary")),
-    el("p", { class: "muted small" }, "Download the Modnip-browser-extension zip from the latest release and unzip it. In Chrome or Edge, open the extensions page, turn on Developer mode, choose Load unpacked and pick the unzipped folder. Until it's in the browsers' stores, updates are installed the same way."),
+    el("p", { class: "muted small" }, "Download the Modnip-extension zip for your browser (Chrome, Edge or Firefox) from the latest release. In Chrome or Edge, unzip it, open the extensions page, turn on Developer mode, choose Load unpacked and pick the unzipped folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on and pick the zip (Firefox removes it when it closes). Until it's in the browsers' stores, updates are installed the same way."),
     el("h3", { class: "section-title" }, "Privacy"),
     switchRow("Let the extension see which mods you have", true, async (on) => {
       const ok = await call("set_extension_service", { on }) !== undefined;

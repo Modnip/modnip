@@ -52,10 +52,8 @@ const manifest = {
   pub_date: new Date().toISOString(),
   platforms: { "windows-x86_64": { signature: readFileSync(`${exe}.sig`, "utf8").trim(), url: `https://github.com/${repo}/releases/download/${tag}/${assetName}` } },
 };
-// The browser extension, as a zip to load unpacked (Chrome, Edge) or as a temporary add-on (Firefox).
-const extVersion = JSON.parse(readFileSync("extension/manifest.json", "utf8")).version;
-const extZip = join(work, `Modnip-browser-extension-${extVersion}.zip`);
-run("tar", ["-a", "-c", "-f", extZip, "-C", "extension", "."]);
+// The browser extension, one zip each for Chrome, Edge and Firefox (scripts/build-extension.mjs).
+const extZips = execFileSync(process.execPath, ["scripts/build-extension.mjs"], { encoding: "utf8" }).trim().split(/\r?\n/);
 
 const latest = join(work, "latest.json");
 writeFileSync(latest, JSON.stringify(manifest, null, 2));
@@ -67,7 +65,7 @@ const pushed = execFileSync("git", ["branch", "-r", "--contains", commit], { enc
 if (!pushed) { console.error("Push this commit to GitHub before releasing."); process.exit(1); }
 const notesFile = process.env.RELEASE_NOTES_FILE;
 const title = nightly ? `Modnip ${version} (nightly)` : `Modnip ${version} (beta)`;
-run("gh", ["release", "create", tag, exe, extZip, ...(nightly ? [] : [latest]), "--repo", repo, "--title", title, "--target", commit,
+run("gh", ["release", "create", tag, exe, ...extZips, ...(nightly ? [] : [latest]), "--repo", repo, "--title", title, "--target", commit,
   ...(nightly ? ["--prerelease"] : []),
   ...(notesFile ? ["--notes-file", notesFile] : ["--notes", manifest.notes])]);
 

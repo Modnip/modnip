@@ -5,6 +5,17 @@ for (const id of ["showButton", "showBadges", "sendDownloads"]) {
   box.addEventListener("change", () => api.storage.local.set({ [id]: box.checked }));
 }
 
+// Firefox can leave the extension's own sites unapproved: ask for them here.
+// (Chrome and Edge approve them on install, so this stays hidden there.)
+const needed = (api.runtime.getManifest().host_permissions ?? []).filter((o) => o.startsWith("https://"));
+const access = document.getElementById("access");
+api.permissions?.contains({ origins: needed }).then((ok) => { access.hidden = ok; }).catch(() => {});
+document.getElementById("allow").addEventListener("click", async () => {
+  // Must be called straight from the click, before anything else is awaited.
+  const ok = await api.permissions.request({ origins: needed }).catch(() => false);
+  access.hidden = ok;
+});
+
 // Per site: ask the first time, or always or never send downloads to Modnip.
 const sites = document.getElementById("sites");
 for (const site of ["nexus", "curseforge", "thunderstore"]) {

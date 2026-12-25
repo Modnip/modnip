@@ -21,10 +21,12 @@ The browser downloads the file as usual, and you click the site's own buttons: t
 
 ## Install it (until it's in the stores)
 
-Download or clone this repository, then:
+Each Modnip release has a zip for each browser: `Modnip-extension-chrome-<version>.zip`, `…-edge-…` and `…-firefox-…`.
 
-- **Chrome or Edge:** open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, choose **Load unpacked**, and pick the `extension` folder. After an update, click the reload arrow on Modnip's card.
-- **Firefox:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**, and pick `extension/manifest.json`. Firefox removes temporary add-ons when it closes.
+- **Chrome or Edge:** unzip yours, open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, choose **Load unpacked**, and pick the unzipped folder. After an update, click the reload arrow on Modnip's card.
+- **Firefox (128 or newer):** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**, and pick the Firefox zip. Firefox removes temporary add-ons when it closes. If the extension's menu says Firefox needs your OK, click **Allow on mod sites**.
+
+From the code, `extension/` itself loads in all three browsers. `node scripts/build-extension.mjs` writes the three store-ready versions to `dist-extension/` (a folder and a zip each): Chrome and Edge get a service worker, and Firefox gets background scripts, its add-on id (`extension@modnip.app`) and a statement that it collects no data.
 
 Modnip must be installed and opened at least once, so your browser knows it opens `modnip://` links.
 
