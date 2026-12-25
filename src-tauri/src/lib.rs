@@ -1804,6 +1804,8 @@ struct Profile {
     /// The profile card's cover; None for Modnip's grass field.
     cover: Option<String>,
     bio: String,
+    /// The experimental sidebar profile card is turned on.
+    card: bool,
 }
 
 #[derive(Serialize)]
@@ -1917,8 +1919,15 @@ fn square(img: image::DynamicImage, side: u32, filter: image::imageops::FilterTy
 
 #[tauri::command]
 fn get_profile(app: TauriState<AppState>) -> Profile {
-    let (name, bio) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone()) };
-    Profile { name, avatar: picture_url("avatar"), cover: picture_url("cover"), bio }
+    let (name, bio, card) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone(), d.profile_card) };
+    Profile { name, avatar: picture_url("avatar"), cover: picture_url("cover"), bio, card }
+}
+
+#[tauri::command]
+fn set_profile_card(on: bool, app: TauriState<AppState>) -> CmdResult<()> {
+    let mut data = app.data.lock().unwrap();
+    data.profile_card = on;
+    state::save(&data, &app.path).map_err(err)
 }
 
 #[tauri::command]
@@ -3283,6 +3292,7 @@ pub fn run() {
             uninstall_other_manager,
             set_open_at_login,
             set_close_to_tray,
+            set_profile_card,
             leave_preset,
             start_discord_signin,
             finish_discord_signin,

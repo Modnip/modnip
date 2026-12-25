@@ -98,8 +98,8 @@ const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", sha
 /** What Browse and Top mods look for on Minecraft. */
 let mcKind = "mod";
 /** Settings → Profile: your display name and picture. */
-type Profile = { name: string; avatar: string | null; cover: string | null; bio: string };
-let profile: Profile = { name: "", avatar: null, cover: null, bio: "" };
+type Profile = { name: string; avatar: string | null; cover: string | null; bio: string; card: boolean };
+let profile: Profile = { name: "", avatar: null, cover: null, bio: "", card: false };
 invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }).catch(() => {});
 type Account = { id: string; name: string; username: string; avatar: string };
 /** Signed in with Discord: who as. */
@@ -2926,7 +2926,8 @@ function profilePic(cls: string): HTMLElement {
 function renderProfileChip() {
   const settingsButton = $("settings");
   document.querySelector(".profile-chip")?.remove();
-  const has = !!(discord || profile.name || profile.avatar);
+  // Experimental and off by default: only with the switch on in Settings → Profile, and a profile set up.
+  const has = profile.card && !!(discord || profile.name || profile.avatar);
   settingsButton.hidden = has;
   if (!has) return;
   settingsButton.after(el("div", { class: "profile-chip" },
@@ -3132,6 +3133,11 @@ function profilePane(): HTMLElement {
     builtIns,
     el("h3", { class: "section-title" }, "Account"),
     accountSection(),
+    el("h3", { class: "section-title" }, "Experimental"),
+    switchRow("Profile card in the sidebar", profile.card, async (on) => {
+      if (await call("set_profile_card", { on }) === undefined) return false;
+      profile.card = on; renderProfileChip(); return true;
+    }, "Shows your name and picture at the bottom of the sidebar, with a profile card when clicked. Needs a display name, picture or Discord sign-in."),
   );
 }
 
