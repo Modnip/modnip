@@ -3762,7 +3762,8 @@ async function artworkDialog(game: Game, slot: ArtSlot, done: () => void) {
         page = next;
         tiles.append(...r.items.map((i) => {
           const by = i.author ? ` by ${i.author}` : "";
-          const tile = el("button", { class: "art-tile", type: "button", title: `${i.width} × ${i.height}${by}`, "aria-label": `${label}${by}, ${i.width} × ${i.height}`, onClick: () => use("set_artwork_url", { url: i.url }, tile) },
+          const size = i.width && i.height ? `${i.width} × ${i.height}` : "";
+          const tile = el("button", { class: "art-tile", type: "button", title: `${size}${by}`.trim(), "aria-label": `${label}${by}${size && `, ${size}`}`, onClick: () => use("set_artwork_url", { url: i.url }, tile) },
             el("img", { src: i.thumb, alt: "", loading: "lazy" }));
           return tile;
         }));
