@@ -41,6 +41,7 @@ Parsnip is Modnip's mascot (the name is a play on his). Keep him the same everyw
 - `docs/brand/app-icon.svg`: the app icon master, the Modnip logo (Parsnip's head as a white pixel mark, `#fdfcfe`) on a lavender circle (`#ab9ff2`). The icon files are drawn by `node scripts/make-icons.mjs`, which holds the same shape and redraws it for each size with every edge on a whole pixel. Don't use `npx tauri icon`: it shrinks one master, which blurs the edges at taskbar sizes. If the shape changes, change both. Until 0.12 the app icon was Parsnip's full-colour face on navy; that version is in the Git history.
 - `docs/brand/app-icon-1024.png`: the app icon at 1024 px, for anything large.
 - `public/brand/icon.png`: the app icon at 128 px.
+- Discord server icon: upload `docs/brand/app-icon-1024.png` (Server Settings → Overview). It is already a circle, so Discord's round crop keeps all of it.
 - Don't blow up the small files; scale down from the originals instead.
 
 ## Avatars
