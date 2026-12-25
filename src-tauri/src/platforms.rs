@@ -360,12 +360,23 @@ async fn curseforge_by_slug(game_id: u32, version_type: u32, slug: &str, key: &s
     Ok(mods.iter().find(|m| m["slug"].as_str() == Some(slug)).map(|m| curseforge_result(m, version_type)))
 }
 
+/// A CurseForge mod's number, from the short name in its page address.
+pub async fn curseforge_id_for_slug(game_id: u32, slug: &str, key: &str) -> Result<Option<String>, String> {
+    Ok(curseforge_by_slug(game_id, 0, slug, key).await?.map(|r| r.id.split(':').next().unwrap_or_default().to_string()))
+}
+
+/// The file to offer for a game flavor, from a mod's index: its newest release, as CurseForge's
+/// own Download button gives, or its newest beta or alpha when it has no release.
+pub(crate) fn curseforge_latest(m: &Value, version_type: u32) -> Option<Value> {
+    m["latestFilesIndexes"].as_array()?.iter()
+        .filter(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64))
+        .max_by_key(|f| (f["releaseType"].as_u64() == Some(1), f["fileId"].as_u64()))
+        .cloned()
+}
+
 fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
     let allowed = m["allowModDistribution"].as_bool() != Some(false);
-    let file = m["latestFilesIndexes"]
-        .as_array()
-        .and_then(|idx| idx.iter().find(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64)))
-        .cloned();
+    let file = curseforge_latest(m, version_type);
     let file_id = file.as_ref().and_then(|f| f["fileId"].as_u64());
     let install_note = if !allowed {
         Some("The author only allows downloads from CurseForge itself.".into())

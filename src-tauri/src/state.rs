@@ -92,6 +92,9 @@ pub struct GameState {
     /// "" is the launcher's own .minecraft. The one in use is in the fields above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mc_places: BTreeMap<String, McPlace>,
+    /// Artwork chosen for this game ("icon", "hero", "logo"), instead of the usual pictures.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub art: crate::artwork::Picks,
 }
 
 /// The mods that are on in one Minecraft folder, and the files Modnip put there.

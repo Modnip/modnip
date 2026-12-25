@@ -434,6 +434,21 @@ async fn curseforge_post(path: &str, key: &str, body: Value) -> Result<Value, St
     resp.json().await.map_err(platforms::err)
 }
 
+/// Whether CurseForge's `latest` file is newer than the installed one. File numbers only go up,
+/// so an alpha you have isn't "updated" to the release before it.
+fn cf_update(m: &Value, origin: &Origin, latest_id: u64, latest_name: &str) -> bool {
+    let version = squash(origin.version.trim_start_matches(['v', 'V']));
+    // Added from Downloads, only the file's name is known: find its number in the mod's list.
+    let listed = || m["latestFilesIndexes"].as_array()?.iter()
+        .find(|f| !version.is_empty() && squash(&s(&f["filename"])) == version)?["fileId"].as_u64();
+    let installed = origin.id.split(':').nth(1).and_then(|f| f.parse::<u64>().ok()).filter(|f| *f > 0).or_else(listed);
+    latest_id > 0 && match installed {
+        Some(file) => latest_id > file,
+        // Imported addons know their version but not their file: compare with the file's name.
+        None => !version.is_empty() && !squash(latest_name).contains(&version),
+    }
+}
+
 async fn curseforge(
     game: &Game,
     version_type: u32,
@@ -451,7 +466,7 @@ async fn curseforge(
 
     // The newest file for this game version, per mod, and its dependencies.
     let latest_file = |m: &Value| -> Option<(u64, String)> {
-        m["latestFilesIndexes"].as_array()?.iter().find(|f| f["gameVersionTypeId"].as_u64() == Some(version_type as u64)).map(|f| (f["fileId"].as_u64().unwrap_or_default(), s(&f["filename"])))
+        platforms::curseforge_latest(m, version_type).map(|f| (f["fileId"].as_u64().unwrap_or_default(), s(&f["filename"])))
     };
     let file_ids: Vec<u64> = mods.iter().filter_map(|m| latest_file(m).map(|f| f.0)).filter(|id| *id > 0).collect();
     let files = if file_ids.is_empty() { Value::Null } else { curseforge_post("/v1/mods/files", key, json!({ "fileIds": file_ids })).await? };
@@ -469,17 +484,9 @@ async fn curseforge(
     for (name, origin) in mine {
         let mod_id = base_id("curseforge", &origin.id);
         let Some(m) = mods.iter().find(|m| m["id"].as_u64().map(|i| i.to_string()) == Some(mod_id.clone())) else { continue };
-        let installed_file = origin.id.split(':').nth(1).and_then(|f| f.parse::<u64>().ok()).unwrap_or_default();
         let (latest_id, latest_name) = latest_file(m).unwrap_or_default();
         let allowed = m["allowModDistribution"].as_bool() != Some(false);
-        let update = latest_id > 0
-            && if installed_file > 0 {
-                latest_id != installed_file
-            } else {
-                // Imported addons know their version but not their file: compare with the file's name.
-                let version = squash(origin.version.trim_start_matches(['v', 'V']));
-                !version.is_empty() && !squash(&latest_name).contains(&version)
-            };
+        let update = cf_update(m, origin, latest_id, &latest_name);
         let file = files.iter().find(|f| f["id"].as_u64() == Some(latest_id));
         let deps = file
             .and_then(|f| f["dependencies"].as_array().cloned())
@@ -539,6 +546,24 @@ mod tests {
         let none = BTreeMap::new();
         assert!(is_installed("curseforge", "1", "Syndicator", &none, &["Syndicator-296-1-g7a8aa34".into()]));
         assert!(!is_installed("curseforge", "1", "Syndicator", &none, &["Baganator-878".into()]));
+    }
+
+    #[test]
+    fn curseforge_offers_releases_and_never_goes_back() {
+        let file = |id: u64, name: &str, kind: u64| json!({ "gameVersionTypeId": 517, "fileId": id, "filename": name, "releaseType": kind });
+        let m = json!({ "latestFilesIndexes": [file(20, "Baganator-878-1-g3b55d76.zip", 3), file(10, "Baganator-878.zip", 1), file(5, "Baganator-870.zip", 1)] });
+        let latest = platforms::curseforge_latest(&m, 517).unwrap();
+        assert_eq!(latest["fileId"], 10, "the newest release, not the alpha after it");
+        assert!(platforms::curseforge_latest(&m, 1).is_none());
+        let alpha = json!({ "latestFilesIndexes": [file(7, "a.zip", 2), file(8, "b.zip", 3)] });
+        assert_eq!(platforms::curseforge_latest(&alpha, 517).unwrap()["fileId"], 8, "no release: the newest there is");
+        let update = |id: &str, version: &str| cf_update(&m, &Origin { source: "curseforge".into(), id: id.into(), version: version.into(), ..Default::default() }, 10, "Baganator-878.zip");
+        assert!(update("1:5", ""));
+        assert!(!update("1:10", "") && !update("1:20", ""));
+        assert!(update("1", "Baganator-870.zip") && update("1", "Baganator-860.zip"));
+        assert!(!update("1", "Baganator-878.zip"));
+        assert!(!update("1", "Baganator-878-1-g3b55d76.zip"), "the alpha is newer");
+        assert!(!update("1", ""));
     }
 
     #[test]

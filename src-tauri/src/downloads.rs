@@ -18,6 +18,9 @@ pub struct Watch {
     pub key: String,
     pub source: String,
     pub id: String,
+    /// The mod's short name in its page's address, when `id` is looked up from it (CurseForge).
+    #[serde(default)]
+    pub slug: String,
     pub name: String,
     /// The exact file name, when the browser extension said which download it is.
     #[serde(default)]
@@ -66,6 +69,15 @@ pub enum Found {
 fn in_progress(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     matches!(ext.as_str(), "crdownload" | "part" | "partial" | "tmp" | "download" | "opdownload")
+}
+
+/// A file's name on the site: without the " (1)" browsers add when Downloads already has one.
+pub fn original_name(file: &str) -> String {
+    let (stem, ext) = file.rsplit_once('.').map_or((file, None), |(s, e)| (s, Some(e)));
+    let plain = stem.strip_suffix(')').and_then(|s| s.rsplit_once('('))
+        .filter(|(name, n)| !name.trim().is_empty() && !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(stem, |(name, _)| name.trim_end());
+    match ext { Some(e) => format!("{plain}.{e}"), None => plain.to_string() }
 }
 
 /// Lower-case words of 3+ letters or digits.
@@ -165,7 +177,7 @@ mod tests {
     use super::*;
 
     fn watching(name: &str) -> Watching {
-        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), name: name.into(), file: None, loadout: None, since: SystemTime::now() }, started: Instant::now() }
+        Watching { watch: Watch { key: "wow-forever".into(), source: "curseforge".into(), id: "1".into(), slug: String::new(), name: name.into(), file: None, loadout: None, since: SystemTime::now() }, started: Instant::now() }
     }
 
     #[test]
@@ -203,6 +215,15 @@ mod tests {
         assert_eq!(best_match("somemod-12-1-0.zip", &list).unwrap().watch.name, "Some mod");
         assert_eq!(best_match("Questie-9.zip", &list).unwrap().watch.name, "Questie");
         assert!(best_match("x7.zip", &list).unwrap().watch.name == "Questie", "a watch for an exact file takes nothing else");
+    }
+
+    #[test]
+    fn drops_the_number_browsers_add() {
+        assert_eq!(original_name("Baganator-878 (1).zip"), "Baganator-878.zip");
+        assert_eq!(original_name("Baganator-878(12).zip"), "Baganator-878.zip");
+        assert_eq!(original_name("Farm (Winter).zip"), "Farm (Winter).zip");
+        assert_eq!(original_name("Pack (2024).7z"), "Pack (2024).7z");
+        assert_eq!(original_name("(1).zip"), "(1).zip");
     }
 
     #[test]

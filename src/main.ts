@@ -7,6 +7,9 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 
+type ArtSlot = "icon" | "hero" | "logo";
+type GridGame = { id: number; name: string; year: number | null };
+type GridImage = { url: string; thumb: string; width: number; height: number; author: string };
 type Loader = { name: string; url: string; version: string | null; installable: boolean; off: boolean };
 type Game = {
   key: string;
@@ -28,6 +31,8 @@ type Game = {
   custom: boolean;
   flmmFound: boolean;
   launchHint: { option: string; set: boolean; proton: boolean } | null;
+  /** Your own artwork: slot to the picture's file. */
+  art: Partial<Record<ArtSlot, string>>;
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
 type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
@@ -69,7 +74,7 @@ type ModCheck = { mods: ModSiteInfo[]; problems: string[] };
 type LocalMod = { path: string; added: number | null; files: number; bytes: number };
 type KeyStatus = { id: string; hint: string | null; note: string | null };
 type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number; openAtLogin: boolean; closeToTray: boolean };
-type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number };
+type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number; artToPull: number; artToPush: number };
 type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: number; art: number; errors: string[] };
 type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
@@ -268,12 +273,13 @@ const fmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFract
 
 // Modals
 
-function modal(title: string, body: (Node | string | null)[], actions: HTMLElement[], opts: { wide?: boolean; dismissable?: boolean; onClose?: () => void } = {}) {
+function modal(title: string, body: (Node | string | null)[], actions: HTMLElement[], opts: { wide?: boolean; dismissable?: boolean; onClose?: () => void; icon?: HTMLElement } = {}) {
   const dismissable = opts.dismissable ?? true;
   const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); opts.onClose?.(); };
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && dismissable) close(); };
+  // With windows on top of each other, Escape closes only the top one.
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && dismissable && [...document.querySelectorAll(".overlay")].pop() === overlay) close(); };
   const dialog = el("div", { class: `modal${opts.wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title },
-    el("div", { class: "modal-head" }, el("h2", {}, title), dismissable ? iconButton("Close", ICONS.close, () => close()) : null),
+    el("div", { class: "modal-head" }, opts.icon ? el("div", { class: "modal-title" }, opts.icon, el("h2", {}, title)) : el("h2", {}, title), dismissable ? iconButton("Close", ICONS.close, () => close()) : null),
     el("div", { class: "modal-body" }, ...body),
     actions.length ? el("div", { class: "modal-actions" }, ...actions) : null,
   );
@@ -394,11 +400,33 @@ function initials(game: Game, cls: string): HTMLElement {
   return el("div", { class: `${cls} initials` }, letters || game.name[0]);
 }
 
-/** The game's logo from Steam, falling back to its name in text. */
+/** Your own pictures that have been loaded, by file name (a new picture gets a new name). */
+const artUrls = new Map<string, string>();
+
+/** Load a game's own hero image and logo, so the page can be drawn with them straight away. */
+async function loadArt(game: Game | undefined) {
+  await Promise.all([game?.art.hero, game?.art.logo].map(async (file) => {
+    if (!file || artUrls.has(file)) return;
+    const url = await invoke<string>("get_artwork", { file }).catch(() => null);
+    if (url) artUrls.set(file, url);
+  }));
+}
+
+/** The picture to show: yours, else the usual one. */
+function heroUrl(game: Game): string | null {
+  return artUrls.get(game.art.hero ?? "") ?? LOCAL_ART[game.key]?.hero ?? (game.steamAppid ? `${STEAM_ART}/${game.steamAppid}/library_hero.jpg` : null);
+}
+
+function logoUrl(game: Game): string | null {
+  return artUrls.get(game.art.logo ?? "") ?? (game.steamAppid ? `${STEAM_ART}/${game.steamAppid}/logo.png` : null);
+}
+
+/** The game's logo (yours or Steam's), falling back to its name in text. */
 function title(game: Game): HTMLElement {
   const text = el("h1", {}, game.name);
-  if (!game.steamAppid) return text;
-  const img = el("img", { class: "hero-logo", src: `${STEAM_ART}/${game.steamAppid}/logo.png`, alt: game.name });
+  const src = logoUrl(game);
+  if (!src) return text;
+  const img = el("img", { class: "hero-logo", src, alt: game.name });
   img.addEventListener("error", () => img.replaceWith(text));
   return el("div", { class: "hero-title" }, img);
 }
@@ -1378,7 +1406,7 @@ function renderMain() {
   }
 
   const hero = el("header", { class: "hero" });
-  const heroArt = LOCAL_ART[game.key]?.hero ?? (game.steamAppid ? `${STEAM_ART}/${game.steamAppid}/library_hero.jpg` : null);
+  const heroArt = heroUrl(game);
   // Set on main, not the hero, so a theme can also use the artwork behind the page.
   main.style.setProperty("--hero", heroArt ? `url("${heroArt}")` : "none");
   if (heroArt) hero.classList.add("has-art");
@@ -1647,6 +1675,8 @@ function syncBanner(game: Game): HTMLElement | null {
   if (g?.toPull.length) pieces.push(`${plural(g.toPull.length, "mod")} in your backup folder ${g.toPull.length === 1 ? "isn't" : "aren't"} on this PC`);
   if (g?.toPush.length) pieces.push(`${plural(g.toPush.length, "mod")} here ${g.toPush.length === 1 ? "isn't" : "aren't"} backed up yet`);
   if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "loadout")} changed on another PC`);
+  if (syncInfo.artToPull) pieces.push(`${plural(syncInfo.artToPull, "artwork choice")} changed on another PC`);
+  if (syncInfo.artToPush) pieces.push(`${plural(syncInfo.artToPush, "artwork choice")} here ${syncInfo.artToPush === 1 ? "isn't" : "aren't"} backed up yet`);
   if (!pieces.length) return null;
   const names = [...(g?.toPull ?? []).map((n) => `↓ ${n}`), ...(g?.toPush ?? []).map((n) => `↑ ${n}`)].join("\n");
   return el("div", { class: "sync-banner", title: names }, icon(ICONS.sync),
@@ -1815,7 +1845,6 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
-    actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
       if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
@@ -2324,7 +2353,9 @@ function watchDownloadsSetting(): HTMLElement {
 
 /** Share one of your loadouts: a link anyone with Modnip can open, or a file. */
 async function shareLoadoutDialog(game: Game, name: string) {
-  const info = await call<{ link: string; short: boolean; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name, icon: gameIcons[game.key] ?? null });
+  // An icon you chose stays yours: the link carries the game's usual one.
+  const icons = game.art.icon ? await invoke<Record<string, string>>("get_icons", { usual: true }).catch(() => ({} as Record<string, string>)) : gameIcons;
+  const info = await call<{ link: string; short: boolean; included: number; leftOut: string[] }>("share_loadout", { key: game.key, name, icon: icons[game.key] ?? null });
   if (!info) return;
   const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
   field.addEventListener("focus", () => field.select());
@@ -2988,6 +3019,11 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
     about: "Needed to search and install addons from CurseForge. Sign in to the CurseForge developer console, open API keys, and copy the key there. It starts with $2a$10$ and is about 60 characters; your account and organization IDs on the console won't work.",
     getUrl: "https://console.curseforge.com/#/api-keys",
   },
+  steamgriddb: {
+    title: "SteamGridDB",
+    about: "Not a mod site: it has icons, hero images and logos made by its community, to pick from in each game's settings. The key is free. Sign in at SteamGridDB with Steam, open Preferences → API, and copy the key there. Using your own pictures needs no key.",
+    getUrl: "https://www.steamgriddb.com/profile/preferences/api",
+  },
 };
 
 /** Your picture, or the first letter of your name. */
@@ -3193,7 +3229,7 @@ function profilePane(): HTMLElement {
       el("h3", { class: "section-title" }, "Display name and picture"),
       el("p", { class: "muted small" }, "Shown as Curated by on your loadouts, and sent with loadouts you share so friends see who they're from. Click the picture to change it."),
       el("div", { class: "profile-identity" }, preview,
-        el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput)));
+        el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Display name"), nameInput)));
   };
   drawIdentity();
   const redraw = () => { if (!identity.isConnected) document.removeEventListener("account-changed", redraw); else drawIdentity(); };
@@ -3228,7 +3264,7 @@ function profilePane(): HTMLElement {
     accountSection(),
     identity,
     el("h3", { class: "section-title" }, "Profile card"),
-    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you"), bioInput),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About you"), bioInput),
     el("p", { class: "muted small" }, "Cover: the top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
     coverPreview,
     coverButtons,
@@ -3495,7 +3531,7 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
       el("div", { class: "toolbar-spacer" }),
       button("Get a key", ICONS.arrow, () => call("open_page", { url: info.getUrl }), "button small subtle"),
     ),
-    el("p", { class: "key-games" }, el("span", { class: "muted" }, "For: "), gamesFor(k.id)),
+    el("p", { class: "key-games" }, el("span", { class: "muted" }, "For: "), k.id === "steamgriddb" ? "Artwork for every game" : gamesFor(k.id)),
     el("p", { class: "muted small" }, info.about),
     k.note ? el("p", { class: "key-note" }, k.note) : null,
     k.id === "nexus" ? nxmSwitch() : null,
@@ -3563,7 +3599,11 @@ function thunderstoreCard(): HTMLElement {
 function gameSettings(game: Game) {
   if (!detail) return;
   const d = detail;
+  const headIcon = el("span", { class: "head-icon" }, thumb(game, "game-thumb"));
   const body: (Node | string)[] = [
+    el("h3", { class: "section-title" }, "Artwork"),
+    el("p", { class: "muted" }, "Pick your own pictures for this game. They stay on your PC, and other PCs using your backup folder get them when you sync."),
+    artworkSection(game.key, () => headIcon.replaceChildren(thumb(game, "game-thumb"))),
     el("h3", { class: "section-title" }, "Where mods are kept"),
     el("code", { class: "path" }, d.modsDir),
     el("p", { class: "muted" }, "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
@@ -3636,7 +3676,130 @@ function gameSettings(game: Game) {
       }, "button small danger")),
     );
   }
-  const close = modal(`${game.name} settings`, body, [], { wide: true });
+  const close = modal(`${game.name} settings`, body, [], { wide: true, icon: headIcon });
+}
+
+const ART_SLOTS: { slot: ArtSlot; label: string; what: string; note: string }[] = [
+  { slot: "icon", label: "Icon", what: "an icon", note: "Turned into 16-bit pixel art, like the other icons in the sidebar." },
+  { slot: "hero", label: "Hero image", what: "a hero image", note: "The wide picture at the top of the game's page. 1920 × 620 fits best." },
+  { slot: "logo", label: "Logo", what: "a logo", note: "Shown on the hero image. A PNG with a see-through background works best." },
+];
+
+/** After a picture changed: read the choices again and redraw with them. */
+async function artChanged() {
+  await refresh(true);
+  await loadIcons();
+  renderMain();
+  checkSync();
+}
+
+/** Game settings → Artwork: what's used now, Change and Reset for the icon, hero image and logo. */
+function artworkSection(key: string, changed: () => void): HTMLElement {
+  const rows = el("div", { class: "art-rows" });
+  const draw = () => {
+    const game = games.find((g) => g.key === key);
+    if (!game) return;
+    rows.replaceChildren(...ART_SLOTS.map(({ slot, label, note }) => {
+      const src = slot === "hero" ? heroUrl(game) : slot === "logo" ? logoUrl(game) : null;
+      const picture = slot === "icon" ? thumb(game, "game-thumb") : src ? el("img", { src, alt: "" }) : null;
+      if (picture instanceof HTMLImageElement && slot !== "icon") picture.addEventListener("error", () => picture.remove());
+      const own = !!game.art[slot];
+      return el("div", { class: "art-row" },
+        el("div", { class: `art-preview art-${slot}` }, picture),
+        el("div", { class: "art-text" }, el("strong", {}, label), own ? el("span", { class: "muted small" }, " · Your choice") : null, el("div", { class: "muted small" }, note)),
+        el("div", { class: "art-buttons" },
+          own ? button("Reset", null, async () => {
+            if (await call("clear_artwork", { key, slot }) === undefined) return;
+            await artChanged(); draw(); changed(); toast(`${label} changed back`);
+          }, "button small subtle") : null,
+          el("button", { class: "button small", type: "button", "aria-label": `Change the ${label.toLowerCase()}`, onClick: () => artworkDialog(game, slot, () => { draw(); changed(); }) }, "Change…")),
+      );
+    }));
+  };
+  draw();
+  return rows;
+}
+
+/** Choose a picture for one slot: your own, or one from SteamGridDB. */
+async function artworkDialog(game: Game, slot: ArtSlot, done: () => void) {
+  const { label, what } = ART_SLOTS.find((s) => s.slot === slot)!;
+  const key = (await call<KeyStatus[]>("get_api_keys"))?.find((k) => k.id === "steamgriddb");
+  if (!key) return;
+  let saving = false;
+  const use = async (cmd: string, args: Record<string, unknown>, tile?: HTMLElement) => {
+    if (saving) return;
+    saving = true; tile?.classList.add("saving");
+    const ok = await call(cmd, { key: game.key, slot, ...args }) !== undefined;
+    saving = false; tile?.classList.remove("saving");
+    if (!ok) return;
+    close();
+    await artChanged(); done(); toast(`${label} changed`);
+  };
+  const own = button("Use my own picture…", ICONS.folder, async () => {
+    const extensions = slot === "icon" ? ["png", "jpg", "jpeg", "ico"] : ["png", "jpg", "jpeg", "webp", "gif"];
+    const picked = await open({ title: `Choose ${what} for ${game.name}`, filters: [{ name: "Pictures", extensions }] });
+    if (typeof picked === "string") await use("set_artwork_file", { path: picked });
+  }, "button small");
+  const grid = el("div", {});
+
+  const browse = () => {
+    const input = el("input", { class: "text-input", type: "search", value: game.name, "aria-label": "Search SteamGridDB for a game" });
+    const which = el("select", { class: "select", "aria-label": "Game on SteamGridDB" });
+    const tiles = el("div", { class: `art-grid art-grid-${slot}` });
+    const status = el("p", { class: "muted small", role: "status" }, "");
+    const more = button("Show more", null, () => load(page + 1), "button small");
+    let page = 0;
+    // Only the newest request may fill the list.
+    let turn = 0;
+    const fail = async (area: string, e: unknown, mine: number) => { const text = await logError(area, e); if (mine === turn) status.textContent = text; };
+    const load = async (next: number) => {
+      const mine = ++turn;
+      if (!next) tiles.replaceChildren();
+      more.hidden = true; status.textContent = "Loading pictures…";
+      try {
+        const r = await invoke<{ items: GridImage[]; more: boolean }>("artwork_images", { slot, game: Number(which.value), page: next });
+        if (mine !== turn) return;
+        page = next;
+        tiles.append(...r.items.map((i) => {
+          const by = i.author ? ` by ${i.author}` : "";
+          const tile = el("button", { class: "art-tile", type: "button", title: `${i.width} × ${i.height}${by}`, "aria-label": `${label}${by}, ${i.width} × ${i.height}`, onClick: () => use("set_artwork_url", { url: i.url }, tile) },
+            el("img", { src: i.thumb, alt: "", loading: "lazy" }));
+          return tile;
+        }));
+        more.hidden = !r.more;
+        status.textContent = tiles.childElementCount ? "" : `SteamGridDB has no ${label.toLowerCase()}s for this game yet.`;
+      } catch (e) { await fail("artwork_images", e, mine); }
+    };
+    const find = async (query: string | null) => {
+      const mine = ++turn;
+      tiles.replaceChildren(); more.hidden = true; which.hidden = true; status.textContent = "Looking for the game…";
+      try {
+        const found = await invoke<GridGame[]>("artwork_games", { key: game.key, query });
+        if (mine !== turn) return;
+        if (!found.length) { status.textContent = "SteamGridDB has no game by that name. Try a shorter name."; return; }
+        which.replaceChildren(...found.map((g) => el("option", { value: String(g.id) }, g.year ? `${g.name} (${g.year})` : g.name)));
+        which.hidden = false;
+        await load(0);
+      } catch (e) { await fail("artwork_games", e, mine); }
+    };
+    which.addEventListener("change", () => load(0));
+    const go = () => { if (input.value.trim()) find(input.value.trim()); };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    grid.replaceChildren(
+      el("div", { class: "key-row" }, input, button("Search", ICONS.search, go, "button small")),
+      el("div", { class: "art-which" }, which),
+      tiles, status, el("div", { class: "row-buttons center" }, more),
+      el("p", { class: "muted small" }, "Made and shared by SteamGridDB's community. Point at a picture to see who made it."),
+    );
+    find(null);
+  };
+  const close = modal(`Choose ${what}`, [
+    el("div", { class: "row-buttons" }, own),
+    el("h3", { class: "section-title" }, "SteamGridDB"),
+    grid,
+  ], [], { wide: true, icon: thumb(game, "game-thumb") });
+  if (key.hint) browse();
+  else grid.replaceChildren(keyCard(key, (ks) => { if (ks.find((k) => k.id === "steamgriddb")?.hint) browse(); }));
 }
 
 /** Parsnip, the app's mascot, saying hello. Same portrait and colours everywhere. */
@@ -3817,12 +3980,16 @@ async function refresh(quiet = false) {
   const newGames = (await (quiet ? invoke<Game[]>("get_games").catch(() => undefined) : call<Game[]>("get_games"))) ?? games;
   const newDetail = currentKey ? await invoke<Detail>("get_detail", { key: currentKey }).catch(() => undefined) : undefined;
   const changed = JSON.stringify([newGames, newDetail]) !== JSON.stringify([games, detail]);
+  const iconsOf = (list: Game[]) => JSON.stringify(list.map((g) => g.art.icon ?? ""));
+  const newIcons = games.length > 0 && iconsOf(newGames) !== iconsOf(games);
   games = newGames;
+  if (newIcons) loadIcons();
   if (newDetail) detail = newDetail;
   if (!games.some((g) => g.key === currentKey)) {
     currentKey = games.find((g) => g.found)?.key ?? games[0]?.key ?? null;
     if (currentKey) detail = await invoke<Detail>("get_detail", { key: currentKey });
   }
+  await loadArt(games.find((g) => g.key === currentKey));
   if (changed || !quiet) {
     renderSidebar();
     // Don't redraw under someone who's typing or has a window open.
@@ -3841,7 +4008,9 @@ async function selectGame(key: string) {
   localStorage.setItem("lastGame", key);
   lastOpened[key] = Date.now();
   localStorage.setItem("lastOpened", JSON.stringify(lastOpened));
-  detail = (await call<Detail>("get_detail", { key })) ?? null;
+  const [next] = await Promise.all([call<Detail>("get_detail", { key }), loadArt(games.find((g) => g.key === key))]);
+  if (key !== currentKey) return; // another game was picked meanwhile
+  detail = next ?? null;
   renderSidebar();
   renderMain();
   refreshModCheck(key);
@@ -3962,8 +4131,8 @@ async function downloadsChanged(key: string) {
   const d = await invoke<Detail>("get_detail", { key }).catch(() => undefined);
   if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
 }
-listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null }>("download-added", (e) => {
-  toast(`Added ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
+listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null; updated?: boolean }>("download-added", (e) => {
+  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
 }).catch(() => {});
 listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
 listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});

@@ -68,6 +68,8 @@ pub struct GameStatus {
     /// Freelancer: Freelancer Mod Manager's program was found, so it can be opened.
     pub flmm_found: bool,
     pub launch_hint: Option<LaunchHint>,
+    /// Your own artwork: "icon", "hero" and "logo" to the picture's file name.
+    pub art: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,6 +186,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         custom: games::is_custom(game.key),
         flmm_found: game.key == "freelancer" && target_dir.as_deref().and_then(games::flmm_exe).is_some(),
         launch_hint,
+        art: crate::artwork::in_use(state, &crate::sync::art_dir(), game.key),
     }
 }
 
