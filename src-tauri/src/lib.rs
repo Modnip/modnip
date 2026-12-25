@@ -2159,16 +2159,81 @@ fn save_loadout_file(key: String, name: String, path: String, app: TauriState<Ap
 
 /// Watch the Downloads folder for a mod being downloaded by hand, and add it when it's done.
 #[tauri::command]
-fn watch_download(key: String, source: String, id: String, name: String, file: Option<String>, loadout: Option<String>, app_handle: tauri::AppHandle) -> CmdResult<String> {
-    game_or_err(&key)?;
+async fn watch_download(key: String, source: String, id: String, name: String, file: Option<String>, loadout: Option<String>, app_handle: tauri::AppHandle) -> CmdResult<String> {
+    use tauri::Manager;
+    let game = game_or_err(&key)?;
     let folder = downloads::folder().ok_or("Couldn't find your Downloads folder.")?;
     // Only a bare file name in the Downloads folder.
     let file = file.filter(|f| !f.is_empty() && !f.contains(['/', '\\']) && f != "." && f != "..");
     let loadout = loadout.filter(|l| !l.trim().is_empty());
-    if downloads::add(downloads::Watch { key, source, id, name, file, loadout, since: std::time::SystemTime::now() }) {
+    // CurseForge pages name the mod by slug. Its number is what finds the copy you have, and its updates.
+    let mut slug = String::new();
+    let mut id = id;
+    if source == "curseforge" && !id.is_empty() && modinfo::base_id(&source, &id).parse::<u64>().is_err() {
+        let cf_key = key_info(&app_handle.state::<AppState>()).curseforge;
+        let game_id = game.sources.iter().find_map(|s| match s { Source::CurseForge { game_id, .. } => Some(*game_id), _ => None });
+        slug = id.clone();
+        if let (Some(k), Some(g)) = (cf_key, game_id) {
+            match platforms::curseforge_id_for_slug(g, &slug, &k).await {
+                Ok(Some(n)) => id = n,
+                Ok(None) => {}
+                Err(e) => applog::info("downloads", &format!("Couldn't look up {slug} on CurseForge: {e}")),
+            }
+        }
+    }
+    if downloads::add(downloads::Watch { key, source, id, slug, name, file, loadout, since: std::time::SystemTime::now() }) {
         std::thread::spawn(move || downloads::run(|found| downloaded(&app_handle, found)));
     }
     Ok(folder.to_string_lossy().to_string())
+}
+
+/// The installed mod a finished download is a new copy of, if any. Going by the file's name
+/// isn't enough: browsers save a second "Mod-1.zip" as "Mod-1 (1).zip".
+fn installed_copy(data: &state::State, w: &downloads::Watch, file: &str) -> Option<String> {
+    if w.source.is_empty() || w.id.is_empty() {
+        return None;
+    }
+    let names = service::mod_names(data, &w.key);
+    let origins = data.game_ref(&w.key).map(|g| g.origins.clone()).unwrap_or_default();
+    let base = |id: &str| modinfo::base_id(&w.source, id).split(':').next().unwrap_or_default().to_lowercase();
+    let same_mod = |n: &&String, id: &str| !id.is_empty() && origins.get(*n).is_some_and(|o| o.source == w.source && base(&o.id) == base(id));
+    if w.source == "nexus" {
+        // One Nexus page can have several files that are all kept (a main file and optional
+        // ones), so the part of the file's name before the mod's number has to match too.
+        let id = base(&w.id);
+        let title = |n: &str| n.split_once(&format!("-{id}-")).map(|(t, _)| modinfo::squash(t)).filter(|t| !t.is_empty());
+        let want = title(file)?;
+        return names.iter().find(|n| same_mod(n, &w.id) && title(n).as_ref() == Some(&want)).cloned();
+    }
+    if let Some(n) = names.iter().find(|n| same_mod(n, &w.id)).or_else(|| names.iter().find(|n| same_mod(n, &w.slug))) {
+        return Some(n.clone());
+    }
+    // A copy added by hand, with no record of where it came from: by name.
+    let want = modinfo::squash(&w.slug);
+    names.iter().find(|n| !want.is_empty() && !origins.contains_key(*n) && modinfo::squash(modinfo::without_version(n)) == want).cloned()
+}
+
+/// Add a finished archive to the game, in place of the copy already installed when there is
+/// one (which keeps its name, loadouts and on/off state). Returns its name, and whether it
+/// replaced a copy.
+fn add_download(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<(String, bool)> {
+    let file = downloads::original_name(&path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let existing = installed_copy(data, w, &file);
+    let had = service::mod_names(data, &w.key);
+    let added = service::add_mod_zip(data, &w.key, path, existing.as_deref()).map_err(err)?;
+    // From a site Modnip doesn't know (added in the extension), there's nothing to check for updates.
+    if !w.source.is_empty() {
+        // Which file of the mod it is isn't known, only its name, so don't keep a file number.
+        let id = if w.source == "curseforge" { modinfo::base_id(&w.source, &w.id) } else { w.id.clone() };
+        let version = if w.source == "curseforge" { file } else { String::new() };
+        data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id, version, ..Default::default() });
+    }
+    // The folder inside the archive can also be one that's already there.
+    let updated = had.contains(&added);
+    if !updated || w.loadout.is_some() {
+        service::set_enabled(data, &w.key, &added, true);
+    }
+    Ok((added, updated))
 }
 
 /// Add a finished download, and tell the window.
@@ -2181,25 +2246,23 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
             let added = {
                 let mut data = app.data.lock().unwrap();
                 let jar = minecraft::is_minecraft(&w.key) && file(&path).to_lowercase().ends_with(".jar");
-                let added = if jar { add_mc_jar(&mut data, &w, &path) } else {
-                    service::add_mod_zip(&data, &w.key, &path, None).map_err(err).map(|added| {
-                        // From a site Modnip doesn't know (added in the extension), there's nothing to check for updates.
-                        if !w.source.is_empty() {
-                            data.game(&w.key).origins.insert(added.clone(), state::Origin { source: w.source.clone(), id: w.id.clone(), version: String::new(), ..Default::default() });
-                        }
-                        added
+                let added = if jar {
+                    add_mc_jar(&mut data, &w, &path).map(|added| {
+                        service::set_enabled(&mut data, &w.key, &added, true);
+                        (added, false)
                     })
+                } else {
+                    add_download(&mut data, &w, &path)
                 };
-                added.and_then(|added| {
-                    service::set_enabled(&mut data, &w.key, &added, true);
+                added.and_then(|(added, updated)| {
                     if let Some(l) = &w.loadout { add_to_loadout(&mut data, &w.key, l, &added); }
-                    finish(&app, &mut data, &w.key, Vec::new()).map(|_| added)
+                    finish(&app, &mut data, &w.key, Vec::new()).map(|_| (added, updated))
                 })
             };
             match added {
-                Ok(name) => {
-                    applog::info("downloads", &format!("Added {name} from {}", file(&path)));
-                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path), "loadout": w.loadout }));
+                Ok((name, updated)) => {
+                    applog::info("downloads", &format!("{} {name} from {}", if updated { "Updated" } else { "Added" }, file(&path)));
+                    let _ = handle.emit("download-added", serde_json::json!({ "key": w.key, "name": name, "mod": w.name, "file": file(&path), "loadout": w.loadout, "updated": updated }));
                 }
                 Err(e) => {
                     applog::error("downloads", &e);
@@ -3538,6 +3601,61 @@ mod tests {
     }
 
     #[test]
+    fn a_downloaded_update_replaces_the_installed_copy() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("modnip-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut data = state::State { central_root: root.join("mods").to_string_lossy().into(), ..Default::default() };
+        let zip = |file: &str, inner: &str, text: &str| {
+            let path = root.join(file);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            z.start_file(inner, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+            z.finish().unwrap();
+            path
+        };
+        let watch = |key: &str, source: &str, id: &str, slug: &str| downloads::Watch { key: key.into(), source: source.into(), id: id.into(), slug: slug.into(), name: "x".into(), file: None, loadout: None, since: std::time::SystemTime::now() };
+        let mods = |data: &state::State, key: &str| service::mod_names(data, key);
+
+        // Installed from Browse, turned off, then downloaded again by hand with the extension.
+        let old = zip("Baganator-878.zip", "Baganator/a.toc", "old");
+        assert_eq!(add_download(&mut data, &watch("wow-retail", "curseforge", "100:5", ""), &old).unwrap(), ("Baganator-878".into(), false));
+        assert!(data.game("wow-retail").enabled.contains(&"Baganator-878".to_string()));
+        service::set_enabled(&mut data, "wow-retail", "Baganator-878", false);
+        let new = zip("Baganator-878 (1).zip", "Baganator/a.toc", "new");
+        assert_eq!(add_download(&mut data, &watch("wow-retail", "curseforge", "100", "baganator"), &new).unwrap(), ("Baganator-878".into(), true));
+        assert_eq!(mods(&data, "wow-retail"), ["Baganator-878"]);
+        assert_eq!(std::fs::read_to_string(data.central_dir("wow-retail").join("Baganator-878/Baganator/a.toc")).unwrap(), "new");
+        assert!(data.game("wow-retail").enabled.is_empty(), "stays off");
+        let o = data.game("wow-retail").origins["Baganator-878"].clone();
+        assert_eq!((o.id.as_str(), o.version.as_str()), ("100", "Baganator-878.zip"));
+
+        // Another mod is added next to it, and a copy with no record is found by name.
+        let other = zip("Syndicator-296.zip", "Syndicator/a.toc", "1");
+        service::add_mod_zip(&data, "wow-retail", &other, None).unwrap();
+        let other = zip("Syndicator-297.zip", "Syndicator/a.toc", "2");
+        assert_eq!(add_download(&mut data, &watch("wow-retail", "curseforge", "200", "syndicator"), &other).unwrap(), ("Syndicator-296".into(), true));
+        assert_eq!(mods(&data, "wow-retail").len(), 2);
+
+        // Nexus: a newer version of a file replaces it; another file from the same page doesn't.
+        let w = watch("stardew", "nexus", "42", "");
+        for f in ["Big Farm-42-1-0-1700000000.zip", "Big Farm 4K-42-1-0-1700000001.zip"] {
+            assert!(!add_download(&mut data, &w, &zip(f, "a.txt", "1")).unwrap().1, "{f}");
+        }
+        let (name, updated) = add_download(&mut data, &w, &zip("Big Farm-42-1-1-1700000002.zip", "a.txt", "2")).unwrap();
+        assert_eq!((name.as_str(), updated), ("Big Farm-42-1-0-1700000000", true));
+        assert_eq!(mods(&data, "stardew").len(), 2);
+
+        // From a site Modnip doesn't know, same-named files stay separate.
+        let w = watch("stardew", "", "", "");
+        add_download(&mut data, &w, &zip("mod.zip", "a.txt", "1")).unwrap();
+        assert!(!add_download(&mut data, &w, &zip("mod (1).zip", "a.txt", "2")).unwrap().1);
+        assert_eq!(mods(&data, "stardew").len(), 4);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn matches_mod_pages_to_installed_mods() {
         let mut origins = std::collections::BTreeMap::new();
         origins.insert("Content Patcher".to_string(), state::Origin { source: "nexus".into(), id: "1915:12345".into(), ..Default::default() });
@@ -3577,7 +3695,7 @@ mod tests {
         data.game(minecraft::KEY).presets.push(state::Preset { name: "DogCraft".into(), mods: vec!["Chisel".into()], ..Default::default() });
         let jar = tmp.path().join("Decocraft-2.4.2_1.7.10.jar");
         std::fs::write(&jar, "jar").unwrap();
-        let w = downloads::Watch { key: minecraft::KEY.into(), source: "curseforge".into(), id: "79616".into(), name: "Decocraft".into(), file: None, loadout: Some("DogCraft".into()), since: std::time::SystemTime::now() };
+        let w = downloads::Watch { key: minecraft::KEY.into(), source: "curseforge".into(), id: "79616".into(), slug: String::new(), name: "Decocraft".into(), file: None, loadout: Some("DogCraft".into()), since: std::time::SystemTime::now() };
         let name = add_mc_jar(&mut data, &w, &jar).unwrap();
         assert_eq!(name, "Decocraft");
         assert!(data.central_dir(minecraft::KEY).join("Decocraft/1.7.10-forge/Decocraft-2.4.2_1.7.10.jar").is_file());

@@ -1773,7 +1773,6 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     if (r) { applyChange(r); toast(`Saved ${name}`); }
   }, "button small"));
   if (active) {
-    actions.push(iconButton(`Share loadout ${active}`, ICONS.share, () => shareLoadoutDialog(game, active), "icon-button subtle"));
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
     actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
       if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
@@ -3155,7 +3154,7 @@ function profilePane(): HTMLElement {
       el("h3", { class: "section-title" }, "Display name and picture"),
       el("p", { class: "muted small" }, "Shown as Curated by on your loadouts, and sent with loadouts you share so friends see who they're from. Click the picture to change it."),
       el("div", { class: "profile-identity" }, preview,
-        el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput)));
+        el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Display name"), nameInput)));
   };
   drawIdentity();
   const redraw = () => { if (!identity.isConnected) document.removeEventListener("account-changed", redraw); else drawIdentity(); };
@@ -3190,7 +3189,7 @@ function profilePane(): HTMLElement {
     accountSection(),
     identity,
     el("h3", { class: "section-title" }, "Profile card"),
-    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you"), bioInput),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About you"), bioInput),
     el("p", { class: "muted small" }, "Cover: the top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
     coverPreview,
     coverButtons,
@@ -4056,8 +4055,8 @@ async function downloadsChanged(key: string) {
   const d = await invoke<Detail>("get_detail", { key }).catch(() => undefined);
   if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
 }
-listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null }>("download-added", (e) => {
-  toast(`Added ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
+listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null; updated?: boolean }>("download-added", (e) => {
+  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
 }).catch(() => {});
 listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
 listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});
