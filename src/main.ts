@@ -1741,7 +1741,6 @@ function presetBar(game: Game, d: Detail): HTMLElement {
     }, "icon-button subtle"));
   }
   return el("div", { class: "preset-bar" },
-    el("span", { class: "preset-label" }, "Loadout"),
     select,
     d.presetChanged ? el("span", { class: "changed-badge" }, "changed") : null,
     el("div", { class: "toolbar-spacer" }),
