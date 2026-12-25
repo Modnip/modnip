@@ -38,6 +38,8 @@ struct Watching {
 }
 
 static WATCHES: Mutex<Vec<Watching>> = Mutex::new(Vec::new());
+/// Downloads already dealt with, as (path, size), so a later watch doesn't take them again.
+static HANDLED: Mutex<Option<HashSet<(PathBuf, u64)>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn folder() -> Option<PathBuf> {
@@ -107,13 +109,19 @@ fn same_file(picked: &Watch, file: &str, watches: &[Watching]) -> Vec<Watch> {
     watches.iter().filter(|w| w.watch.file.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(file))).map(|w| w.watch.clone()).collect()
 }
 
+/// Whether to leave a finished file alone: it was dealt with before, and no watch asks for that
+/// exact file (the same download again, or for another game).
+fn already_handled(handled: &HashSet<(PathBuf, u64)>, path: &Path, size: u64, watches: &[Watching]) -> bool {
+    let name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    handled.contains(&(path.to_path_buf(), size)) && !watches.iter().any(|w| w.watch.file.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&name)))
+}
+
 /// Run until no watches are left, calling `found` for each finished download.
 pub fn run(found: impl Fn(Found)) {
     let Some(dir) = folder() else {
         RUNNING.store(false, Ordering::SeqCst);
         return;
     };
-    let mut seen: HashSet<PathBuf> = HashSet::new();
     // Size when last seen, so a file only counts once it stops growing.
     let mut sizes: std::collections::HashMap<PathBuf, u64> = Default::default();
     loop {
@@ -130,7 +138,7 @@ pub fn run(found: impl Fn(Found)) {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
-            if seen.contains(&path) || in_progress(&path) {
+            if in_progress(&path) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -140,9 +148,16 @@ pub fn run(found: impl Fn(Found)) {
             if sizes.insert(path.clone(), meta.len()) != Some(meta.len()) || meta.len() == 0 {
                 continue; // still growing (or new): look again next time
             }
-            seen.insert(path.clone());
             let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
             let mut list = WATCHES.lock().unwrap();
+            {
+                let mut handled = HANDLED.lock().unwrap();
+                let handled = handled.get_or_insert_default();
+                if already_handled(handled, &path, meta.len(), &list) {
+                    continue;
+                }
+                handled.insert((path.clone(), meta.len()));
+            }
             let picked = best_match(&file, &list).map(|w| w.watch.clone());
             // Minecraft mods are single .jar files.
             let jar = file.to_lowercase().ends_with(".jar");
@@ -215,6 +230,20 @@ mod tests {
         assert_eq!(best_match("somemod-12-1-0.zip", &list).unwrap().watch.name, "Some mod");
         assert_eq!(best_match("Questie-9.zip", &list).unwrap().watch.name, "Questie");
         assert!(best_match("x7.zip", &list).unwrap().watch.name == "Questie", "a watch for an exact file takes nothing else");
+    }
+
+    #[test]
+    fn a_handled_download_is_left_alone() {
+        let a = PathBuf::from("ModA-1.zip");
+        let handled = HashSet::from([(a.clone(), 10)]);
+        let mut b = watching("Mod B");
+        b.watch.file = Some("ModB-1.zip".into());
+        let mut list = vec![b, watching("Questie")];
+        assert!(already_handled(&handled, &a, 10, &list), "a later watch doesn't take it again");
+        assert!(!already_handled(&handled, &a, 11, &list), "another file with the same name");
+        assert!(!already_handled(&handled, Path::new("ModB-1.zip"), 10, &list));
+        list[0].watch.file = Some("moda-1.zip".into());
+        assert!(!already_handled(&handled, &a, 10, &list), "asked for by name");
     }
 
     #[test]

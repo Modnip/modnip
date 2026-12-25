@@ -2652,8 +2652,10 @@ struct MinecraftInfo {
     profile: Option<String>,
     can_install_loader: bool,
     loader_page: String,
-    /// Mods from Modrinth that are on but have no file for the chosen version yet.
+    /// Mods that are on but have no file for the chosen version here yet.
     missing: Vec<String>,
+    /// Mods that are on and have no file for it on Modrinth either, so there's nothing to download.
+    not_out: Vec<String>,
     /// The launchers' installations and instances to choose from.
     instances: Vec<mcinstances::Choice>,
     /// The one in use, when it has a folder of its own: its launcher sets its version.
@@ -2672,6 +2674,31 @@ fn ensure_mc_target(app: &AppState, dir: Option<&Path>, newest: Option<&str>) ->
     data.game(minecraft::KEY).mc_target = t.id();
     let _ = save(app, &data);
     t
+}
+
+/// Of the mods without a file here, the ones Modrinth has none of for this version, then the rest.
+/// Asked in one go; when it can't be asked, all of them are worth a try.
+async fn split_not_out(app: &AppState, missing: Vec<String>, target: &minecraft::Target) -> (Vec<String>, Vec<String>) {
+    let ids: Vec<(String, String)> = {
+        let data = app.data.lock().unwrap();
+        data.game_ref(minecraft::KEY).map(|g| missing.iter()
+            .filter_map(|n| g.origins.get(n).map(|o| (n, o)))
+            // Packs for another version still load, and data packs aren't tied to a loader.
+            .filter(|(_, o)| o.source == "modrinth" && matches!(o.kind.as_str(), "" | "mod"))
+            .map(|(n, o)| (n.clone(), o.id.clone())).collect()).unwrap_or_default()
+    };
+    if ids.is_empty() { return (Vec::new(), missing); }
+    let wanted: Vec<String> = ids.iter().map(|(_, id)| id.clone()).collect();
+    let projects = platforms::modrinth_projects(&wanted).await.unwrap_or_default();
+    missing.into_iter().partition(|n| ids.iter().find(|(m, _)| m == n).is_some_and(|(_, id)| {
+        projects.iter().find(|p| platforms::s(&p["id"]) == *id || platforms::s(&p["slug"]) == *id).is_some_and(|p| not_out_for(p, target))
+    }))
+}
+
+/// A Modrinth project lists no file for this Minecraft version, or none for this loader.
+fn not_out_for(project: &serde_json::Value, target: &minecraft::Target) -> bool {
+    let lacks = |key: &str, want: &str| project[key].as_array().is_some_and(|l| !l.iter().any(|v| v.as_str() == Some(want)));
+    lacks("game_versions", &target.version) || lacks("loaders", &target.loader)
 }
 
 #[tauri::command]
@@ -2695,15 +2722,19 @@ async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInf
             versions.insert(0, v);
         }
     }
-    let (missing, instances) = {
+    let (missing, mut instances) = {
         let data = app.data.lock().unwrap();
         let central = data.central_dir(minecraft::KEY);
         let instances = mcinstances::choices(&data, &found, default.as_deref());
         (data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
             .filter(|n| g.origins.get(*n).is_some_and(|o| is_mc_source(&o.source)))
             .filter(|n| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
-            .cloned().collect()).unwrap_or_default(), instances)
+            .cloned().collect::<Vec<String>>()).unwrap_or_default(), instances)
     };
+    if let Some(c) = instances.iter_mut().find(|c| c.current) {
+        c.mods_on = c.mods_on.saturating_sub(missing.len());
+    }
+    let (not_out, missing) = split_not_out(&app, missing, &target).await;
     Ok(MinecraftInfo {
         label: target.label(),
         profile: match &instance {
@@ -2716,6 +2747,7 @@ async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInf
         versions,
         installed,
         missing,
+        not_out,
         instances,
         instance,
     })
@@ -3660,6 +3692,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_when_a_mod_isnt_out_for_a_version() {
+        let p = serde_json::json!({ "game_versions": ["26.2", "26.3"], "loaders": ["fabric", "neoforge"] });
+        let out = |t: &str| !not_out_for(&p, &minecraft::Target::parse(t).unwrap());
+        assert!(out("26.3-fabric") && !out("26.4.1-fabric") && !out("26.3-forge"));
+        assert!(!not_out_for(&serde_json::json!({}), &minecraft::Target::parse("26.3-fabric").unwrap()), "unknown is worth a try");
+    }
 
     #[test]
     fn finds_the_version_most_mods_fit() {

@@ -56,7 +56,7 @@ type McTarget = { version: string; loader: string };
 type McProfile = { id: string; version: string; loader: string; loaderVersion: string };
 type MinecraftInfo = {
   target: McTarget; label: string; versions: string[]; installed: McProfile[]; profile: string | null;
-  canInstallLoader: boolean; loaderPage: string; missing: string[];
+  canInstallLoader: boolean; loaderPage: string; missing: string[]; notOut: string[];
   instances: McInstance[]; instance: McInstance | null;
 };
 /** An installation in the Minecraft Launcher, or a Prism or CurseForge instance. */
@@ -823,6 +823,7 @@ function minecraftCard(): HTMLElement {
         loaderAction),
       step(!missing, "Mods for this version", missing
         ? `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${t.version} · ${loader} yet: ${info.missing.join(", ")}.`
+        : info.notOut.length ? `${info.notOut.join(", ")} ${info.notOut.length === 1 ? "isn't" : "aren't"} out for ${t.version} · ${loader} yet, so ${info.notOut.length === 1 ? "it stays" : "they stay"} out of the game.`
         : "Every mod that's on has a file for this version.",
         fetch),
       step(false, "To play", own && own.launcher !== "minecraft"
