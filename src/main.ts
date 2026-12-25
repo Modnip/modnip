@@ -1681,12 +1681,17 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
-    el("option", { value: "" }, d.presets.length ? "No loadout" : "No loadouts yet"),
+    el("option", { value: "" }, d.presets.length ? "All mods" : "No loadouts yet"),
     ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.shared ? " · shared" : ""}`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
-    if (!select.value) return;
+    // All mods: stop using the loadout, so every installed mod shows. What's on doesn't change.
+    if (!select.value) {
+      const r = await call<Changed>("leave_preset", { key: game.key });
+      if (r) { showAllMods.delete(game.key); applyChange(r); }
+      return;
+    }
     const r = await call<Changed>("use_preset", { key: game.key, name: select.value });
     if (r) {
       showAllMods.delete(game.key);

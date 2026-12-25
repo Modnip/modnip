@@ -873,6 +873,14 @@ fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult
     finish(&app, &mut data, &key, warnings)
 }
 
+/// Stop using a loadout: every installed mod shows, and which ones are on stays the same.
+#[tauri::command]
+fn leave_preset(key: String, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).active_preset.clear();
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 #[tauri::command]
 fn edit_preset(key: String, old: String, name: String, mods: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
@@ -3189,6 +3197,7 @@ pub fn run() {
             uninstall_other_manager,
             set_open_at_login,
             set_close_to_tray,
+            leave_preset,
             view_loadout,
             set_avatar_png,
             set_cover,
