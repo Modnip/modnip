@@ -3032,12 +3032,12 @@ function accountSection(): HTMLElement {
       el("div", { class: "row-buttons" },
         button("Sign out", null, async () => {
           if (await call("sign_out_discord") === undefined) return;
-          discord = null; renderProfileChip(); draw(); toast("Signed out");
+          discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Signed out");
         }, "button small"),
         button("Delete account…", null, async () => {
           if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
           if (await call("delete_discord_account") === undefined) return;
-          discord = null; renderProfileChip(); draw(); toast("Account deleted");
+          discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Account deleted");
         }, "button small danger")));
   };
   draw();
@@ -3050,21 +3050,33 @@ function accountSection(): HTMLElement {
 type AvatarList = { characters: { id: string; name: string }[]; avatars: { id: string; character: string; label: string }[] };
 
 function profilePane(): HTMLElement {
-  const preview = el("div", {});
+  // Name and picture: yours, or Discord's while you're signed in (then they're not shown here).
+  const identity = el("div", {});
+  const preview = el("div", { class: "avatar-anchor" });
+  const pop = el("div", { class: "avatar-pop", role: "dialog", "aria-label": "Choose a picture", hidden: "" });
+  const closePop = () => { pop.hidden = true; document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", onKey, true); };
+  const outside = (e: Event) => { if (!preview.contains(e.target as Node)) closePop(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); closePop(); } };
+  const openPop = () => {
+    if (!pop.hidden) { closePop(); return; }
+    pop.hidden = false;
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", onKey, true);
+  };
+  const picked = async (label: string) => {
+    profile = (await call<Profile>("get_profile")) ?? profile;
+    closePop(); drawPreview(); renderProfileChip(); toast(label);
+  };
   const pickFile = async () => {
     const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg, .gif, .webp)", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
     if (typeof path !== "string") return;
     if (await call("set_avatar", { path }) === undefined) return;
-    profile = (await call<Profile>("get_profile")) ?? profile;
-    drawPreview(); renderProfileChip(); toast("Picture set");
+    await picked("Picture set");
   };
-  const drawPreview = () => {
-    const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar pixel", src: profile.avatar, alt: "" })
-      : el("div", { class: "lv-avatar profile-avatar lv-initial" }, (profile.name || "You").slice(0, 1).toUpperCase());
-    preview.replaceChildren(el("div", { class: "lv-curator" },
-      el("button", { class: "avatar-button", type: "button", title: "Choose a picture", "aria-label": "Choose a picture", onClick: pickFile }, pic, el("span", { class: "avatar-edit" }, icon(ICONS.pencil))),
-      el("span", {}, profile.name || "You")));
-  };
+  const removeButton = button("Remove picture", null, async () => {
+    if (await call("set_avatar", { path: null }) === undefined) return;
+    profile.avatar = null; closePop(); drawPreview(); renderProfileChip(); toast("Picture removed");
+  }, "button small subtle");
   // Modnip's own avatars, one row per character, in every theme's colours.
   const builtIns = el("div", { class: "avatar-sets" });
   fetch("/avatars/index.json").then((r) => r.json() as Promise<AvatarList>).then((list) => {
@@ -3075,22 +3087,44 @@ function profilePane(): HTMLElement {
         onClick: async () => {
           const bytes = new Uint8Array(await (await fetch(`/avatars/${a.id}.png`)).arrayBuffer());
           if (await call("set_avatar_png", { data: Array.from(bytes) }) === undefined) return;
-          profile = (await call<Profile>("get_profile")) ?? profile;
-          drawPreview(); renderProfileChip(); toast(`Picture set: ${a.label}`);
+          await picked(`Picture set: ${a.label}`);
         },
       }, el("img", { src: `/avatars/${a.id}.png`, alt: "" })))))));
   }).catch(() => {});
+  pop.append(
+    el("div", { class: "row-buttons" }, button("Choose your own…", ICONS.folder, pickFile, "button small"), removeButton),
+    el("p", { class: "muted small" }, "Or pick a Modnip avatar. These are tiny, so they're shared along with your name; your own picture stays on this PC."),
+    builtIns);
+  const drawPreview = () => {
+    const pic = profile.avatar ? el("img", { class: "lv-avatar profile-avatar pixel", src: profile.avatar, alt: "" })
+      : el("div", { class: "lv-avatar profile-avatar lv-initial" }, (profile.name || "You").slice(0, 1).toUpperCase());
+    removeButton.hidden = !profile.avatar;
+    preview.replaceChildren(
+      el("button", { class: "avatar-button", type: "button", title: "Change picture", "aria-label": "Change picture", "aria-haspopup": "dialog", onClick: openPop }, pic, el("span", { class: "avatar-edit" }, icon(ICONS.pencil))),
+      pop);
+  };
   drawPreview();
   const nameInput = el("input", { class: "text-input", type: "text", maxlength: "40", value: profile.name, placeholder: "Your name", "aria-label": "Display name" }) as HTMLInputElement;
-  const saveName = async () => {
+  nameInput.addEventListener("change", async () => {
     const v = nameInput.value.trim();
     if (v === profile.name) return;
     if (await call("set_display_name", { name: v }) !== undefined) { profile.name = v; drawPreview(); renderProfileChip(); toast(v ? `Display name set to ${v}` : "Display name removed"); }
-  };
-  nameInput.addEventListener("change", saveName);
+  });
   nameInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") nameInput.blur(); });
-  const choose = button("Choose picture…", ICONS.folder, pickFile, "button small");
-  // The profile card's cover: yours, or Modnip's grass field.
+  const drawIdentity = () => {
+    closePop();
+    if (discord) { identity.replaceChildren(); return; }
+    identity.replaceChildren(
+      el("h3", { class: "section-title" }, "Display name and picture"),
+      el("p", { class: "muted small" }, "Shown as Curated by on your loadouts, and sent with loadouts you share so friends see who they're from. Click the picture to change it."),
+      el("div", { class: "profile-identity" }, preview,
+        el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput)));
+  };
+  drawIdentity();
+  const redraw = () => { if (!identity.isConnected) document.removeEventListener("account-changed", redraw); else drawIdentity(); };
+  document.addEventListener("account-changed", redraw);
+
+  // The profile card's cover: yours, or Modnip's grass field. Yours to change, signed in or not.
   const coverPreview = el("button", { class: "cover-preview profile-banner", type: "button", title: "Choose a cover", "aria-label": "Choose a cover" });
   const drawCover = () => { coverPreview.style.backgroundImage = profile.cover ? `url("${profile.cover}")` : ""; };
   const pickCover = async () => {
@@ -3114,25 +3148,15 @@ function profilePane(): HTMLElement {
     if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) { profile.bio = v; toast(v ? "Saved" : "Removed"); }
   });
   bioInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") bioInput.blur(); });
-  const remove = button("Remove picture", null, async () => {
-    if (await call("set_avatar", { path: null }) === undefined) return;
-    profile.avatar = null; drawPreview(); renderProfileChip(); toast("Picture removed");
-  }, "button small subtle");
   return el("div", { class: "settings-pane" },
-    el("h3", { class: "section-title" }, "Display name and picture"),
-    el("p", { class: "muted small" }, "Shown as Curated by on your loadouts. Your name is also sent with loadouts you share, so friends see who they're from. Click the picture to choose your own (it stays on this PC), or pick a Parsnip below (it's tiny, so it's shared along with your name)."),
-    preview,
-    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput),
-    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you (on your profile card)"), bioInput),
-    el("div", { class: "row-buttons" }, choose, remove),
-    el("h3", { class: "section-title" }, "Cover"),
-    el("p", { class: "muted small" }, "The top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
+    el("h3", { class: "section-title" }, "Discord"),
+    accountSection(),
+    identity,
+    el("h3", { class: "section-title" }, "Profile card"),
+    el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you"), bioInput),
+    el("p", { class: "muted small" }, "Cover: the top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
     coverPreview,
     coverButtons,
-    el("h3", { class: "section-title" }, "Modnip avatars"),
-    builtIns,
-    el("h3", { class: "section-title" }, "Account"),
-    accountSection(),
     el("h3", { class: "section-title" }, "Experimental"),
     switchRow("Profile card in the sidebar", profile.card, async (on) => {
       if (await call("set_profile_card", { on }) === undefined) return false;
