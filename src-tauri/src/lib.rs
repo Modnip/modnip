@@ -23,6 +23,7 @@ mod winstate;
 mod netshare;
 mod keys;
 mod linker;
+mod mcinstances;
 mod minecraft;
 mod loaders;
 mod local;
@@ -90,6 +91,9 @@ struct Changed {
 
 /// Apply links if the game is installed, save, and return the new detail.
 fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>) -> CmdResult<Changed> {
+    if minecraft::is_minecraft(key) && mcinstances::settle(data) {
+        warnings.push("The Minecraft instance you were using is gone, so Modnip switched to another one.".into());
+    }
     let status = current_status(key, data)?;
     if status.found {
         warnings.extend(service::apply(data, &status).map_err(err)?);
@@ -102,7 +106,10 @@ fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>
 
 #[tauri::command]
 fn get_games(app: TauriState<AppState>) -> Vec<GameStatus> {
-    let data = app.data.lock().unwrap();
+    let mut data = app.data.lock().unwrap();
+    if mcinstances::settle(&mut data) {
+        let _ = save(&app, &data);
+    }
     service::detect_games(&data, &steam::find_installed())
 }
 
@@ -219,7 +226,11 @@ fn remove_mods(key: String, names: Vec<String>, app: TauriState<AppState>) -> Cm
 #[tauri::command]
 fn set_install_folder(key: String, path: String, app: TauriState<AppState>) -> CmdResult<()> {
     let mut data = app.data.lock().unwrap();
-    data.game(&key).install_dir = path;
+    if minecraft::is_minecraft(&key) {
+        mcinstances::switch_place(&mut data, &path, "", None, minecraft::find_minecraft().as_deref());
+    } else {
+        data.game(&key).install_dir = path;
+    }
     finish(&app, &mut data, &key, Vec::new()).map(|_| ())
 }
 
@@ -273,7 +284,10 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         return Ok(());
     }
     if kind == "play" && minecraft::is_minecraft(&key) {
-        return minecraft::open_launcher();
+        let default = minecraft::find_minecraft();
+        let dir = mcinstances::current_dir(&app.data.lock().unwrap(), default.as_deref());
+        let found = mcinstances::find(&mcinstances::Roots::here());
+        return mcinstances::current(&found, dir.as_deref()).map_or_else(minecraft::open_launcher, mcinstances::play);
     }
     let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
     if (kind == "play" || vr.is_some()) && game.steam_appid.is_none() && game.battlenet.is_none() {
@@ -510,7 +524,13 @@ fn set_mods_target(key: String, path: Option<String>, app: TauriState<'_, AppSta
         }
         None => String::new(),
     };
-    data.game(&key).mods_target = chosen;
+    if minecraft::is_minecraft(&key) {
+        // Each folder Minecraft is played from keeps its own mods on.
+        let dir = data.game(&key).install_dir.clone();
+        mcinstances::switch_place(&mut data, &dir, &chosen, None, minecraft::find_minecraft().as_deref());
+    } else {
+        data.game(&key).mods_target = chosen;
+    }
     finish(&app, &mut data, &key, Vec::new())
 }
 
@@ -2483,6 +2503,10 @@ struct MinecraftInfo {
     loader_page: String,
     /// Mods from Modrinth that are on but have no file for the chosen version yet.
     missing: Vec<String>,
+    /// The launchers' installations and instances to choose from.
+    instances: Vec<mcinstances::Choice>,
+    /// The one in use, when it has a folder of its own: its launcher sets its version.
+    instance: Option<mcinstances::Instance>,
 }
 
 /// Choose a first version for Minecraft if none is, from what the launcher has.
@@ -2501,9 +2525,13 @@ fn ensure_mc_target(app: &AppState, dir: Option<&Path>, newest: Option<&str>) ->
 
 #[tauri::command]
 async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInfo> {
-    let dir = {
+    let found = tauri::async_runtime::spawn_blocking(|| mcinstances::find(&mcinstances::Roots::here())).await.map_err(err)?;
+    let default = minecraft::find_minecraft();
+    let (dir, instance) = {
         let data = app.data.lock().unwrap();
-        current_status(minecraft::KEY, &data)?.install_dir.map(PathBuf::from)
+        let dir = current_status(minecraft::KEY, &data)?.install_dir.map(PathBuf::from);
+        let playing = mcinstances::current_dir(&data, default.as_deref());
+        (dir.map(|d| minecraft::launcher_dir(&d)), mcinstances::current(&found, playing.as_deref()).cloned())
     };
     fill_sides(&app).await;
     let mut versions = minecraft::releases().await.unwrap_or_default();
@@ -2516,23 +2544,29 @@ async fn minecraft_info(app: TauriState<'_, AppState>) -> CmdResult<MinecraftInf
             versions.insert(0, v);
         }
     }
-    let missing = {
+    let (missing, instances) = {
         let data = app.data.lock().unwrap();
         let central = data.central_dir(minecraft::KEY);
-        data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
+        let instances = mcinstances::choices(&data, &found, default.as_deref());
+        (data.game_ref(minecraft::KEY).map(|g| g.enabled.iter()
             .filter(|n| g.origins.get(*n).is_some_and(|o| is_mc_source(&o.source)))
             .filter(|n| minecraft::files_for(&central.join(n), Some(&target)).is_empty())
-            .cloned().collect()).unwrap_or_default()
+            .cloned().collect()).unwrap_or_default(), instances)
     };
     Ok(MinecraftInfo {
         label: target.label(),
-        profile: dir.as_deref().and_then(|d| minecraft::profile_for(d, &target)).map(|p| p.id),
+        profile: match &instance {
+            Some(i) => (i.target().as_ref() == Some(&target)).then(|| i.name.clone()),
+            None => dir.as_deref().and_then(|d| minecraft::profile_for(d, &target)).map(|p| p.id),
+        },
         can_install_loader: minecraft::can_install_loader(&target.loader),
         loader_page: minecraft::loader_page(&target.loader).into(),
         target,
         versions,
         installed,
         missing,
+        instances,
+        instance,
     })
 }
 
@@ -2684,6 +2718,25 @@ fn set_minecraft_target(version: String, loader: String, app: TauriState<AppStat
     switch_mc_target(&app, &version, &loader)
 }
 
+/// Play another install or instance. Its launcher's files are read again, so it's really there
+/// and its version is the one it has now.
+#[tauri::command]
+async fn set_minecraft_instance(id: String, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    let found = tauri::async_runtime::spawn_blocking(|| mcinstances::find(&mcinstances::Roots::here())).await.map_err(err)?;
+    let default = minecraft::find_minecraft();
+    let mut data = app.data.lock().unwrap();
+    let choice = mcinstances::choices(&data, &found, default.as_deref()).into_iter().find(|c| c.instance.id == id)
+        .ok_or("That instance isn't there anymore.")?;
+    if !choice.usable {
+        return Err("That instance has no mod loader, so it can't use mods. Add one in its launcher first.".into());
+    }
+    // An instance that was never started has no game folder yet; its launcher would make the same one.
+    std::fs::create_dir_all(&choice.instance.dir).map_err(err)?;
+    mcinstances::switch_place(&mut data, &choice.instance.dir, "", choice.instance.target(), default.as_deref());
+    applog::info("minecraft", &format!("switched to a {} instance", choice.instance.launcher));
+    finish(&app, &mut data, minecraft::KEY, Vec::new())
+}
+
 fn switch_mc_target(app: &AppState, version: &str, loader: &str) -> CmdResult<Changed> {
     let target = minecraft::Target::new(version, loader).ok_or("Choose a Minecraft version and a loader.")?;
     let mut data = app.data.lock().unwrap();
@@ -2698,6 +2751,7 @@ async fn install_minecraft_loader(app: TauriState<'_, AppState>) -> CmdResult<St
     let (dir, target) = {
         let data = app.data.lock().unwrap();
         let dir = current_status(minecraft::KEY, &data)?.install_dir.map(PathBuf::from).ok_or("Minecraft's folder wasn't found.")?;
+        let dir = minecraft::launcher_dir(&dir);
         (dir, service::mc_target(&data, minecraft::KEY).ok_or("Choose a Minecraft version first.")?)
     };
     let id = minecraft::install_loader(&dir, &target).await?;
@@ -3397,6 +3451,7 @@ pub fn run() {
             install_mod,
             minecraft_info,
             set_minecraft_target,
+            set_minecraft_instance,
             install_minecraft_loader,
             minecraft_server_plan,
             games_for_mod_page,

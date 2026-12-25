@@ -81,6 +81,15 @@ pub fn find_minecraft() -> Option<PathBuf> {
     candidates.into_iter().find(|d| d.join("versions").is_dir() || d.join("launcher_profiles.json").is_file())
 }
 
+/// The folder with the launcher's versions: `dir` itself, or .minecraft when `dir` is only a
+/// folder the game is played from.
+pub fn launcher_dir(dir: &Path) -> PathBuf {
+    if dir.join("versions").is_dir() || dir.join("launcher_profiles.json").is_file() {
+        return dir.to_path_buf();
+    }
+    find_minecraft().unwrap_or_else(|| dir.to_path_buf())
+}
+
 /// A version the launcher can start, from `.minecraft/versions`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

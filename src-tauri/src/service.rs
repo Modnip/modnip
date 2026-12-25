@@ -12,7 +12,7 @@ use crate::fileinfo;
 use crate::games::{self, Game};
 use crate::linker;
 use crate::minecraft;
-use crate::state::{Origin, Preset, State};
+use crate::state::{GameState, McPlace, Origin, Preset, State};
 use crate::steam::Installed;
 
 #[derive(Debug, Clone, Serialize)]
@@ -522,18 +522,52 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
 
 /// Minecraft: put the enabled mods' files for the chosen version and loader into its mods folder.
 fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<String>> {
+    let g = state.game(key);
+    let mut place = McPlace {
+        enabled: g.enabled.clone(),
+        links: g.links.clone(),
+        placed: g.placed.clone(),
+        linked_dir: g.linked_dir.clone(),
+        mc_target: g.mc_target.clone(),
+        active_preset: String::new(),
+    };
+    let warnings = place_files(state, key, &mut place, target)?;
+    let g = state.game(key);
+    (g.enabled, g.links, g.placed, g.linked_dir) = (place.enabled, place.links, place.placed, place.linked_dir);
+    // Other instances use the same mods, so one that was updated or removed changes there too.
+    for (name, mut place) in state.game(key).mc_places.clone() {
+        let dir = PathBuf::from(&place.linked_dir);
+        // Only where Modnip has put files before, and never into an instance that's gone.
+        if place.linked_dir.is_empty() || dir == target || !dir.parent().is_some_and(Path::is_dir) {
+            continue;
+        }
+        match place_files(state, key, &mut place, &dir) {
+            Ok(_) => { state.game(key).mc_places.insert(name, place); }
+            Err(e) => { crate::applog::error("minecraft", &format!("couldn't update the mods in another instance: {e}")); }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Put one Minecraft folder's mods in place.
+fn place_files(state: &State, key: &str, place: &mut McPlace, target: &Path) -> io::Result<Vec<String>> {
     let central = state.central_dir(key);
-    let chosen = mc_target(state, key);
+    let chosen = minecraft::Target::parse(&place.mc_target);
     let mut warnings = Vec::new();
     let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
-    for name in &enabled {
+    place.enabled.retain(|n| central.join(n).is_dir());
+    for name in &place.enabled {
         // Mods go in the mods folder; resource packs and shaders in the folders beside it.
         let (kind, world) = state.game_ref(key).and_then(|g| g.origins.get(name)).map(|o| (o.kind.clone(), o.world.clone())).unwrap_or_default();
         let Some(prefix) = minecraft::kind_prefix(&kind, &world) else {
             warnings.push(if kind == "datapack" { format!("{name} is a data pack with no world chosen, so it was skipped.") } else { format!("{name} is a kind of Minecraft item Modnip can't put in place, so it was skipped.") });
             continue;
         };
+        // A data pack's world is in one instance; don't make a folder for it in the others.
+        if kind == "datapack" && !target.parent().is_some_and(|d| d.join("saves").join(&world).is_dir()) {
+            warnings.push(format!("{name} is a data pack for the world “{world}”, which isn't here, so it was skipped."));
+            continue;
+        }
         for file in minecraft::files_for(&central.join(name), chosen.as_ref()) {
             let file_name = format!("{prefix}{}", file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
             if entries.contains_key(&file_name) {
@@ -543,19 +577,29 @@ fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<St
             entries.insert(file_name, file);
         }
     }
-    let game = state.game(key);
-    if !game.linked_dir.is_empty() && Path::new(&game.linked_dir) != target {
-        linker::remove_files(Path::new(&game.linked_dir), &game.links, &game.placed);
-        game.placed.clear();
-        game.links.clear();
+    if !place.linked_dir.is_empty() && Path::new(&place.linked_dir) != target {
+        linker::remove_files(Path::new(&place.linked_dir), &place.links, &place.placed);
+        place.placed.clear();
+        place.links.clear();
     }
-    let (present, more) = linker::sync_files(target, &entries, &game.placed.clone())?;
+    let (present, more) = linker::sync_files(target, &entries, &place.placed)?;
     warnings.extend(more);
-    game.links = present.keys().cloned().collect();
-    game.placed = present;
-    game.linked_dir = target.to_string_lossy().into();
-    game.enabled = enabled;
+    place.links = present.keys().cloned().collect();
+    place.placed = present;
+    place.linked_dir = target.to_string_lossy().into();
     Ok(warnings)
+}
+
+/// Take down the files in the Minecraft folders that aren't in use now. Returns what was left.
+fn clear_other_places(game: &mut GameState) -> Vec<String> {
+    let mut left = Vec::new();
+    for place in game.mc_places.values_mut().filter(|p| !p.linked_dir.is_empty()) {
+        let kept = linker::remove_files(Path::new(&place.linked_dir), &place.links, &place.placed);
+        place.placed.retain(|n, _| kept.contains(n));
+        left.extend(kept.iter().cloned());
+        place.links = kept;
+    }
+    left
 }
 
 /// Remove every link this app made, in every game. Used by the uninstaller.
@@ -563,6 +607,7 @@ fn apply_files(state: &mut State, key: &str, target: &Path) -> io::Result<Vec<St
 pub fn remove_all_links(state: &mut State) -> Vec<String> {
     let mut problems = Vec::new();
     for (key, game) in state.games.iter_mut() {
+        problems.extend(clear_other_places(game).iter().map(|n| format!("{key}: {n}")));
         if game.linked_dir.is_empty() || game.links.is_empty() {
             continue;
         }
@@ -576,8 +621,9 @@ pub fn remove_all_links(state: &mut State) -> Vec<String> {
 
 /// Recreate links for enabled mods in installed games (after an update or reinstall).
 pub fn resync_all(state: &mut State, installed: &HashMap<u32, Installed>) {
+    crate::mcinstances::settle(state);
     for game in games::all() {
-        let has_enabled = state.game_ref(game.key).is_some_and(|g| !g.enabled.is_empty());
+        let has_enabled = state.game_ref(game.key).is_some_and(|g| !g.enabled.is_empty() || g.mc_places.values().any(|p| !p.enabled.is_empty()));
         if !has_enabled {
             continue;
         }
@@ -607,6 +653,7 @@ pub fn move_mods_dir(state: &mut State, status: &GameStatus, new_dir: &Path) -> 
         return Err(io::Error::other("Choose an empty folder, so nothing already there gets mixed in."));
     }
     let game = state.game(key);
+    clear_other_places(game);
     if !game.linked_dir.is_empty() {
         let kept = linker::remove_files(Path::new(&game.linked_dir), &game.links, &game.placed);
         game.placed.retain(|n, _| kept.contains(n));
@@ -778,6 +825,72 @@ mod tests {
         let h = hint_for(tmp.path(), None);
         assert!(!h.proton && !h.set && h.option == "./start_game_bepinex.sh %command%");
         assert!(hint_for(tmp.path(), Some("./start_game_bepinex.sh %command%")).set);
+    }
+
+    #[test]
+    fn minecraft_instances_keep_their_own_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = temp_state(tmp.path());
+        let key = minecraft::KEY;
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir.join("mods")).unwrap();
+            fs::write(dir.join("mods/mine.jar"), "the player's own").unwrap();
+        }
+        fs::create_dir_all(a.join("saves/World")).unwrap();
+        let store = state.central_dir(key);
+        for (name, file) in [("Sodium", "sodium.jar"), ("JEI", "jei.jar"), ("Pack", "pack.zip")] {
+            fs::create_dir_all(store.join(name)).unwrap();
+            fs::write(store.join(name).join(file), name).unwrap();
+        }
+        state.game(key).origins.insert("Pack".into(), Origin { kind: "datapack".into(), world: "World".into(), ..Default::default() });
+        let files = |dir: &Path| {
+            let mut n: Vec<String> = fs::read_dir(dir.join("mods")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+            n.sort();
+            n
+        };
+        let apply_now = |state: &mut State| {
+            let status = status_for(games::by_key(key).unwrap(), state, &HashMap::new());
+            apply(state, &status).unwrap()
+        };
+        let go = |state: &mut State, dir: &Path| {
+            crate::mcinstances::switch_place(state, &dir.to_string_lossy(), "", minecraft::Target::parse("1.21.4-fabric"), None);
+        };
+
+        go(&mut state, &a);
+        state.game(key).enabled = vec!["Sodium".into(), "JEI".into(), "Pack".into()];
+        assert!(apply_now(&mut state).is_empty());
+        assert!(a.join("saves/World/datapacks/pack.zip").exists());
+        go(&mut state, &b);
+        apply_now(&mut state);
+        assert_eq!(files(&a), vec!["jei.jar", "mine.jar", "sodium.jar"], "the instance left keeps its mods");
+        assert_eq!(files(&b), vec!["mine.jar"], "a new one starts with none of Modnip's");
+
+        // A data pack's world isn't made up in an instance that doesn't have it.
+        state.game(key).enabled = vec!["Sodium".into(), "Pack".into()];
+        assert_eq!(apply_now(&mut state).len(), 1);
+        assert!(!b.join("saves").exists());
+
+        // A new version, and a removed mod, reach the instance that isn't in use too.
+        fs::remove_file(store.join("Sodium/sodium.jar")).unwrap();
+        fs::write(store.join("Sodium/sodium-2.jar"), "newer").unwrap();
+        remove_mod(&mut state, key, "JEI").unwrap();
+        apply_now(&mut state);
+        assert_eq!(files(&a), vec!["mine.jar", "sodium-2.jar"]);
+        assert_eq!(files(&b), vec!["mine.jar", "sodium-2.jar"]);
+
+        // An instance deleted in its launcher isn't brought back.
+        fs::rename(&a, tmp.path().join("gone")).unwrap();
+        apply_now(&mut state);
+        assert!(!a.exists());
+        fs::rename(tmp.path().join("gone"), &a).unwrap();
+
+        // Uninstalling takes down every instance's files, and only Modnip's.
+        assert!(remove_all_links(&mut state).is_empty());
+        assert_eq!(files(&a), vec!["mine.jar"]);
+        assert_eq!(files(&b), vec!["mine.jar"]);
+        apply_now(&mut state);
+        assert_eq!(files(&a), vec!["mine.jar", "sodium-2.jar"], "and they come back when it's opened again");
     }
 
     #[test]

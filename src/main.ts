@@ -52,6 +52,12 @@ type McProfile = { id: string; version: string; loader: string; loaderVersion: s
 type MinecraftInfo = {
   target: McTarget; label: string; versions: string[]; installed: McProfile[]; profile: string | null;
   canInstallLoader: boolean; loaderPage: string; missing: string[];
+  instances: McInstance[]; instance: McInstance | null;
+};
+/** An installation in the Minecraft Launcher, or a Prism or CurseForge instance. */
+type McInstance = {
+  id: string; launcher: "minecraft" | "prism" | "curseforge"; name: string; dir: string; version: string; loader: string;
+  shared: boolean; current: boolean; modsOn: number; usable: boolean;
 };
 type Dependency = { name: string; source: string; installId: string | null; version: string; pageUrl: string; required: boolean; loader: boolean; installed: boolean };
 type ModSiteInfo = {
@@ -84,6 +90,8 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
 const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
+const MC_LAUNCHERS: [McInstance["launcher"], string][] = [["minecraft", "Minecraft Launcher"], ["prism", "Prism Launcher"], ["curseforge", "CurseForge app"]];
+const mcLauncherName = (id: string) => MC_LAUNCHERS.find(([l]) => l === id)?.[1] ?? id;
 const mcLoaderName = (id: string) => MC_LOADERS.find(([l]) => l === id)?.[1] ?? id;
 /** Where a Minecraft mod is needed, as Modrinth says. */
 const MC_SIDES: Record<string, [string, string]> = {
@@ -682,11 +690,62 @@ function loadMinecraft(force = false): Promise<void> {
   return mcLoading;
 }
 
+/** A launcher's name inside a sentence. */
+const mcLauncherTitle = (id: string) => (id === "prism" ? "Prism Launcher" : `the ${mcLauncherName(id)}`);
+const mcVersionLabel = (i: McInstance) => (i.usable && i.version ? `${i.version} · ${mcLoaderName(i.loader)}` : [i.version, "no mod loader"].filter(Boolean).join(" · "));
+
+/** Which install or instance is played, with a button to switch. Only when there's more than one. */
+function minecraftSwitcher(game: Game): HTMLElement | null {
+  const list = mcInfo?.instances ?? [];
+  if (list.length < 2) return null;
+  const now = list.find((i) => i.current);
+  return el("div", { class: "card mc-switcher" },
+    el("div", { class: "setup-text" },
+      el("div", { class: "setup-title" }, now?.name ?? "Another folder"),
+      el("div", { class: "muted small", title: now?.dir ?? game.targetDir ?? "" }, now ? `${mcLauncherName(now.launcher)} · ${mcVersionLabel(now)}` : game.targetDir ?? "")),
+    button(`Switch instance (${list.length})`, ICONS.chevron, () => minecraftInstanceDialog(game), "button small"));
+}
+
+async function minecraftInstanceDialog(game: Game) {
+  // Read again, in case one was made or changed in its launcher meanwhile.
+  await loadMinecraft(true);
+  const list = mcInfo?.instances ?? [];
+  let close = () => {};
+  const row = (i: McInstance) => el("div", { class: "mod-row mc-instance" },
+    el("span", { class: `dep-dot${i.current ? " ok" : " optional"}` }),
+    el("div", { class: "setup-text", title: i.dir },
+      el("div", { class: "setup-title" }, i.name),
+      el("div", { class: "muted small" }, `${mcVersionLabel(i)}${i.modsOn ? ` · ${plural(i.modsOn, "mod")} on` : ""}`)),
+    i.current ? el("span", { class: "muted small" }, "In use")
+      : button("Switch", null, async () => {
+        close();
+        const r = await call<Changed>("set_minecraft_instance", { id: i.id });
+        if (!r) return;
+        applyChange(r);
+        await refresh(true);
+        toast(`Now using ${i.name}`);
+        await minecraftSwitched(game);
+      }, "button small", !i.usable));
+  close = modal("Minecraft instances", [
+    el("p", {}, "The installs and instances found on this PC. Each folder keeps its own mods on, so switching leaves the others as they are. Modnip only removes files it put there."),
+    ...MC_LAUNCHERS.flatMap(([id, name]) => {
+      const mine = list.filter((i) => i.launcher === id);
+      return mine.length ? [el("h3", { class: "section-title" }, name), el("div", { class: "card" }, ...mine.map(row))] : [];
+    }),
+    list.filter((i) => i.shared).length > 1 ? el("p", { class: "muted small" }, "Minecraft Launcher installations without a folder of their own share .minecraft, so they share its mods too.") : null,
+    list.some((i) => !i.usable) ? el("p", { class: "muted small" }, "An instance with no mod loader can't use mods. Add a loader in its launcher, then come back.") : null,
+  ], [button("Done", null, () => close(), "button subtle")], { wide: true });
+}
+
 function minecraftPill(game: Game): HTMLElement | null {
   if (!game.found) return null;
   const t = detail?.mcTarget ?? mcInfo?.target;
   if (!t) return el("div", { class: "pill pill-off" }, el("span", { class: "dot" }), "Minecraft version…");
   const ready = !!mcInfo?.profile;
+  // An instance's version is set in its own launcher.
+  const own = mcInfo?.instance;
+  if (own) return el("div", { class: `pill ${ready ? "pill-ok" : "pill-warn"}`, title: `The version of “${own.name}”, set in ${mcLauncherTitle(own.launcher)}` },
+    el("span", { class: "dot" }), `${t.version} · ${mcLoaderName(t.loader)}`);
   return el("div", { class: `pill ${ready ? "pill-ok" : "pill-warn"} pill-update`, title: ready ? `${mcLoaderName(t.loader)} for ${t.version} is installed in the Minecraft Launcher` : `${mcLoaderName(t.loader)} for ${t.version} isn't installed in the Minecraft Launcher yet` },
     el("span", { class: "dot" }), `${t.version} · ${mcLoaderName(t.loader)}`,
     el("button", { class: "pill-link", type: "button", onClick: () => minecraftVersionDialog(game) }, "Change"));
@@ -707,7 +766,11 @@ function minecraftCard(): HTMLElement {
       el("span", { class: `dep-dot${ok ? " ok" : ""}` }),
       el("div", { class: "setup-text" }, el("div", { class: "setup-title" }, title), el("div", { class: "muted" }, text)),
       action ?? "");
-  const loaderAction = info.profile ? null : info.canInstallLoader
+  const own = info.instance;
+  const loaderAction = own ? (info.profile || !own.version ? null : button("Use the instance's version", null, async () => {
+    const r = await call<Changed>("set_minecraft_target", { version: own.version, loader: own.loader });
+    if (r) { applyChange(r); await minecraftSwitched(games.find((g) => g.key === MINECRAFT)!); }
+  }, "button small primary")) : info.profile ? null : info.canInstallLoader
     ? button(`Install ${loader}`, ICONS.download, () => installMinecraftLoader(t), "button small primary")
     : button(`Get ${loader}`, ICONS.globe, () => call("open_page", { url: info.loaderPage }), "button small primary");
   const missing = info.missing.length;
@@ -721,7 +784,10 @@ function minecraftCard(): HTMLElement {
       el("span", { class: "muted" }, ready ? "Ready" : "Needs a step"),
     ),
     el("ul", { class: "setup-steps" },
-      step(!!info.profile, `${loader} in the Minecraft Launcher`, info.profile
+      own ? step(!!info.profile, `${loader} in “${own.name}”`, info.profile
+        ? `Set in ${mcLauncherTitle(own.launcher)}. To change the version, do it there.`
+        : `The instance plays ${mcVersionLabel(own)}, so these mods won't load in it.`, loaderAction)
+      : step(!!info.profile, `${loader} in the Minecraft Launcher`, info.profile
         ? `Installed, as ${info.profile}.`
         : info.canInstallLoader
           ? `Not installed for ${t.version} yet. Modnip can add it, the way ${loader}'s own installer does.`
@@ -731,7 +797,9 @@ function minecraftCard(): HTMLElement {
         ? `${plural(missing, "mod")} that ${missing === 1 ? "is" : "are"} on ${missing === 1 ? "has" : "have"} no file for ${t.version} · ${loader} yet: ${info.missing.join(", ")}.`
         : "Every mod that's on has a file for this version.",
         fetch),
-      step(false, "To play", el("span", {}, "Press Play to open the Minecraft Launcher, choose the ", el("strong", {}, name), " installation, and play.")),
+      step(false, "To play", own && own.launcher !== "minecraft"
+        ? (own.launcher === "prism" ? `Press Play to start “${own.name}” with Prism Launcher.` : `Press Play to open the CurseForge app, then play “${own.name}” there.`)
+        : el("span", {}, "Press Play to open the Minecraft Launcher, choose the ", el("strong", {}, own?.name ?? name), " installation, and play.")),
       step(false, "Playing on a server", "Servers need the same mods, minus the ones only for players' games. Modnip can copy them to a server's mods folder, or make a Docker Compose file that downloads them.",
         button("Set up a server…", ICONS.folder, () => serverDialog(detail?.activePreset ?? null), "button small")),
     ),
@@ -1455,7 +1523,11 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
-  if (game.key === MINECRAFT && game.found) parts.push(minecraftCard());
+  if (game.key === MINECRAFT && game.found) {
+    const switcher = minecraftSwitcher(game);
+    if (switcher) parts.push(switcher);
+    parts.push(minecraftCard());
+  }
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
     el("div", { class: "row-buttons" }, game.flmmFound
@@ -1779,6 +1851,9 @@ function applyChange(r: Changed) {
   r.warnings.forEach((w) => toast(w, "warn"));
   r.notes?.forEach((n) => toast(n));
   renderMain();
+  // A loadout can bring another Minecraft version with it.
+  const t = currentKey === MINECRAFT ? r.detail.mcTarget : null;
+  if (t && mcInfo && (t.version !== mcInfo.target.version || t.loader !== mcInfo.target.loader)) loadMinecraft(true);
   if (currentKey) refreshModCheck(currentKey, true);
 }
 
@@ -3517,11 +3592,11 @@ function gameSettings(game: Game) {
           const picked = await open({ directory: true, title: `Choose the folder ${game.name} loads mods from`, defaultPath: game.targetDir ?? game.installDir ?? undefined });
           if (typeof picked !== "string") return;
           const r = await call<Changed>("set_mods_target", { key: game.key, path: picked });
-          if (r) { close(); applyChange(r); await refresh(true); toast("Mods folder changed"); }
+          if (r) { close(); applyChange(r); await refresh(true); if (game.key === MINECRAFT) loadMinecraft(true); toast("Mods folder changed"); }
         }, "button small"),
         game.targetChosen ? button("Use the one Modnip finds", null, async () => {
           const r = await call<Changed>("set_mods_target", { key: game.key, path: null });
-          if (r) { close(); applyChange(r); await refresh(true); toast("Mods folder changed back"); }
+          if (r) { close(); applyChange(r); await refresh(true); if (game.key === MINECRAFT) loadMinecraft(true); toast("Mods folder changed back"); }
         }, "button small subtle") : "",
       ),
     );
@@ -3831,6 +3906,7 @@ async function chooseInstallFolder(game: Game) {
   if (typeof picked !== "string") return;
   await call("set_install_folder", { key: game.key, path: picked });
   await refresh();
+  if (game.key === MINECRAFT) loadMinecraft(true);
 }
 
 // Drag and drop zips or folders onto the window.

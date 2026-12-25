@@ -88,6 +88,22 @@ pub struct GameState {
     /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
     /// with each one's size and modified time, so only files still as Modnip left them are removed.
     pub placed: BTreeMap<String, String>,
+    /// Minecraft: what's on in each other folder it's played from (see mcinstances.rs), by folder;
+    /// "" is the launcher's own .minecraft. The one in use is in the fields above.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mc_places: BTreeMap<String, McPlace>,
+}
+
+/// The mods that are on in one Minecraft folder, and the files Modnip put there.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McPlace {
+    pub enabled: Vec<String>,
+    pub links: Vec<String>,
+    pub placed: BTreeMap<String, String>,
+    pub linked_dir: String,
+    pub mc_target: String,
+    pub active_preset: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

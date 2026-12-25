@@ -781,6 +781,9 @@ body:has(.overlay) .kofi-link { display: none; }
 .flmm-note p { margin: 0 0 8px; }
 
 .setup-card { margin-bottom: 14px; }
+.mc-switcher { display: flex; align-items: center; gap: 12px; padding: 10px 16px; margin-bottom: 14px; }
+.mc-instance { padding-block: 8px; }
+.mc-switcher .muted, .mc-switcher .setup-title, .mc-instance .setup-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .access-note p { margin: 0 0 8px; }
 .about-made { margin-top: 2px; }
 /* Sidebar width handle */

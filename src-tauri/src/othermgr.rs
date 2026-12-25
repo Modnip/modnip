@@ -47,6 +47,13 @@ pub fn installed() -> Vec<OtherManager> {
     find().into_iter().map(|(m, _)| m).collect()
 }
 
+/// The folder an app is installed in: the one its uninstaller is in.
+#[cfg(windows)]
+pub fn folder(id: &str) -> Option<std::path::PathBuf> {
+    let (_, command) = find().into_iter().find(|(m, _)| m.id == id)?;
+    std::path::Path::new(&split_command(&command).0).parent().map(|p| p.to_path_buf())
+}
+
 /// Starts the app's own uninstaller. Windows asks for permission if it needs it.
 #[cfg(windows)]
 pub fn uninstall(id: &str) -> Result<(), String> {
