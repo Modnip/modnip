@@ -98,8 +98,8 @@ const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", sha
 /** What Browse and Top mods look for on Minecraft. */
 let mcKind = "mod";
 /** Settings → Profile: your display name and picture. */
-type Profile = { name: string; avatar: string | null; bio: string };
-let profile: Profile = { name: "", avatar: null, bio: "" };
+type Profile = { name: string; avatar: string | null; cover: string | null; bio: string };
+let profile: Profile = { name: "", avatar: null, cover: null, bio: "" };
 invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }).catch(() => {});
 /** Which type the Minecraft Installed list shows ("all", "mod", "resourcepack", "shader"). */
 let mcShown = "all";
@@ -2939,9 +2939,12 @@ async function openProfileCard() {
   const outside = (e: Event) => { if (!card.contains(e.target as Node) && !(e.target as HTMLElement).closest(".profile-me")) close(); };
   const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
   const go = (key: string) => { close(); selectGame(key); };
+  const editProfile = () => { close(); openSettings("profile"); };
+  const banner = el("button", { class: "profile-banner", type: "button", title: "Change your cover", "aria-label": "Change your cover", onClick: editProfile });
+  if (profile.cover) banner.style.backgroundImage = `url("${profile.cover}")`;
   const card = el("div", { class: "profile-card", role: "dialog", "aria-label": "Your profile" },
-    el("div", { class: "profile-banner" }),
-    profilePic("profile-card-pic"),
+    banner,
+    el("button", { class: "profile-card-pic-button", type: "button", title: "Change your picture", "aria-label": "Change your picture", onClick: editProfile }, profilePic("profile-card-pic")),
     el("div", { class: "profile-card-body" },
       el("div", { class: "profile-card-name" }, profile.name || "You"),
       badges.length ? el("div", { class: "profile-badges" }, ...badges.map(([b, why]) => el("span", { class: "profile-badge", title: why }, b))) : null,
@@ -2956,7 +2959,7 @@ async function openProfileCard() {
         el("p", { class: "muted small profile-stats" }, `${plural(mods, "mod")} in ${plural(named.length, "game")} · ${plural(loadouts, "loadout")} · ${plural(data.shares, "link")} shared`),
         named[0] ? el("p", { class: "muted small profile-stats" }, "Most modded: ", el("strong", {}, named[0].game.name)) : null),
       el("div", { class: "profile-panel profile-menu" },
-        el("button", { type: "button", onClick: () => { close(); openSettings("profile"); } }, icon(ICONS.pencil), "Edit profile"),
+        el("button", { type: "button", onClick: editProfile }, icon(ICONS.pencil), "Edit profile"),
         el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts")),
     ),
   );
@@ -2985,7 +2988,7 @@ type AvatarList = { characters: { id: string; name: string }[]; avatars: { id: s
 function profilePane(): HTMLElement {
   const preview = el("div", {});
   const pickFile = async () => {
-    const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg)", extensions: ["png", "jpg", "jpeg"] }] });
+    const path = await open({ multiple: false, title: "Choose a picture", filters: [{ name: "Pictures (.png, .jpg, .gif, .webp)", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
     if (typeof path !== "string") return;
     if (await call("set_avatar", { path }) === undefined) return;
     profile = (await call<Profile>("get_profile")) ?? profile;
@@ -3023,6 +3026,24 @@ function profilePane(): HTMLElement {
   nameInput.addEventListener("change", saveName);
   nameInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") nameInput.blur(); });
   const choose = button("Choose picture…", ICONS.folder, pickFile, "button small");
+  // The profile card's cover: yours, or Modnip's grass field.
+  const coverPreview = el("button", { class: "cover-preview profile-banner", type: "button", title: "Choose a cover", "aria-label": "Choose a cover" });
+  const drawCover = () => { coverPreview.style.backgroundImage = profile.cover ? `url("${profile.cover}")` : ""; };
+  const pickCover = async () => {
+    const path = await open({ multiple: false, title: "Choose a cover", filters: [{ name: "Pictures (.png, .jpg, .gif, .webp)", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] });
+    if (typeof path !== "string") return;
+    if (await call("set_cover", { path }) === undefined) return;
+    profile = (await call<Profile>("get_profile")) ?? profile;
+    drawCover(); toast("Cover set");
+  };
+  coverPreview.addEventListener("click", pickCover);
+  drawCover();
+  const coverButtons = el("div", { class: "row-buttons" },
+    button("Choose cover…", ICONS.folder, pickCover, "button small"),
+    button("Use the grass field", null, async () => {
+      if (await call("set_cover", { path: null }) === undefined) return;
+      profile.cover = null; drawCover(); toast("Back to the grass field");
+    }, "button small subtle"));
   const bioInput = el("input", { class: "text-input", type: "text", maxlength: "120", value: profile.bio, placeholder: "One line about you", "aria-label": "About you" }) as HTMLInputElement;
   bioInput.addEventListener("change", async () => {
     const v = bioInput.value.trim();
@@ -3040,6 +3061,10 @@ function profilePane(): HTMLElement {
     el("label", { class: "form-field" }, el("span", { class: "muted small" }, "Display name"), nameInput),
     el("label", { class: "form-field" }, el("span", { class: "muted small" }, "About you (on your profile card)"), bioInput),
     el("div", { class: "row-buttons" }, choose, remove),
+    el("h3", { class: "section-title" }, "Cover"),
+    el("p", { class: "muted small" }, "The top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
+    coverPreview,
+    coverButtons,
     el("h3", { class: "section-title" }, "Modnip avatars"),
     builtIns,
     el("h3", { class: "section-title" }, "Account"),

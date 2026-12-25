@@ -1708,6 +1708,8 @@ async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) 
 struct Profile {
     name: String,
     avatar: Option<String>,
+    /// The profile card's cover; None for Modnip's grass field.
+    cover: Option<String>,
     bio: String,
 }
 
@@ -1753,15 +1755,77 @@ fn set_profile_bio(bio: String, app: TauriState<AppState>) -> CmdResult<()> {
     state::save(&data, &app.path).map_err(err)
 }
 
-fn avatar_path() -> PathBuf {
-    state::app_dir().join("avatar.png")
+/// What kind of picture some bytes are, from how the file starts: (extension, MIME type, animated).
+fn picture_kind(bytes: &[u8]) -> Option<(&'static str, &'static str, bool)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // An animated PNG has an acTL chunk before its image data.
+        let head = &bytes[..bytes.len().min(4096)];
+        let animated = head.windows(4).any(|w| w == b"acTL");
+        Some(("png", "image/png", animated))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("gif", "image/gif", true))
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("jpg", "image/jpeg", false))
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("webp", "image/webp", true))
+    } else {
+        None
+    }
+}
+
+const PICTURE_EXTS: [&str; 4] = ["png", "gif", "jpg", "webp"];
+
+/// The saved avatar or cover, whatever kind it is: its file and bytes.
+fn stored_picture(base: &str) -> Option<(PathBuf, Vec<u8>)> {
+    PICTURE_EXTS.iter().map(|e| state::app_dir().join(format!("{base}.{e}"))).find(|p| p.is_file())
+        .and_then(|p| std::fs::read(&p).ok().map(|b| (p, b)))
+}
+
+fn remove_picture(base: &str) {
+    for e in PICTURE_EXTS { let _ = std::fs::remove_file(state::app_dir().join(format!("{base}.{e}"))); }
+}
+
+fn picture_url(base: &str) -> Option<String> {
+    let (_, bytes) = stored_picture(base)?;
+    let (_, mime, _) = picture_kind(&bytes)?;
+    Some(format!("data:{mime};base64,{}", base64_std(&bytes)))
+}
+
+/// Keep a picture: animated ones (GIF, animated PNG, WebP) exactly as they are, so they keep
+/// moving; still ones resized with `fit` and saved as PNG (or JPG for a photo cover).
+fn save_picture(base: &str, bytes: &[u8], max_bytes: usize, fit: impl Fn(image::DynamicImage) -> image::DynamicImage) -> CmdResult<()> {
+    let (ext, _, animated) = picture_kind(bytes).ok_or("That isn't a picture Modnip can use. Choose a PNG, JPG, GIF or WebP.")?;
+    std::fs::create_dir_all(state::app_dir()).map_err(err)?;
+    if animated {
+        if bytes.len() > max_bytes {
+            return Err(format!("That picture is too big: keep animated ones under {} MB.", max_bytes / (1024 * 1024)));
+        }
+        remove_picture(base);
+        return std::fs::write(state::app_dir().join(format!("{base}.{ext}")), bytes).map_err(err);
+    }
+    let img = image::load_from_memory(bytes).map_err(|_| "That picture couldn't be read.".to_string())?;
+    let out = fit(img);
+    remove_picture(base);
+    let (format, ext) = if ext == "jpg" { (image::ImageFormat::Jpeg, "jpg") } else { (image::ImageFormat::Png, "png") };
+    out.save_with_format(state::app_dir().join(format!("{base}.{ext}")), format).map_err(err)
+}
+
+fn read_picture_file(path: &str, max_bytes: usize) -> CmdResult<Vec<u8>> {
+    let len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+    if len > max_bytes * 4 { return Err("That picture is too big.".into()); }
+    std::fs::read(path).map_err(|e| format!("Couldn't read that picture: {e}"))
+}
+
+/// The square middle of a picture, at `side` pixels.
+fn square(img: image::DynamicImage, side: u32, filter: image::imageops::FilterType) -> image::DynamicImage {
+    let s = img.width().min(img.height());
+    img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s).resize_exact(side, side, filter)
 }
 
 #[tauri::command]
 fn get_profile(app: TauriState<AppState>) -> Profile {
     let (name, bio) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone()) };
-    let avatar = std::fs::read(avatar_path()).ok().map(|b| format!("data:image/png;base64,{}", base64_std(&b)));
-    Profile { name, avatar, bio }
+    Profile { name, avatar: picture_url("avatar"), cover: picture_url("cover"), bio }
 }
 
 #[tauri::command]
@@ -1776,25 +1840,25 @@ fn set_display_name(name: String, app: TauriState<AppState>) -> CmdResult<()> {
 #[tauri::command]
 fn set_avatar_png(data: Vec<u8>) -> CmdResult<()> {
     if data.len() > 512 * 1024 { return Err("That picture is too big.".into()); }
-    let img = image::load_from_memory_with_format(&data, image::ImageFormat::Png).map_err(|_| "That picture couldn't be read.".to_string())?;
-    let small = img.resize_exact(128, 128, image::imageops::FilterType::Nearest);
-    std::fs::create_dir_all(state::app_dir()).map_err(err)?;
-    small.save_with_format(avatar_path(), image::ImageFormat::Png).map_err(err)
+    save_picture("avatar", &data, 512 * 1024, |img| img.resize_exact(128, 128, image::imageops::FilterType::Nearest))
 }
 
-/// Your picture: any image, made into a 128 × 128 PNG kept in the app's data folder. None removes it.
+/// Your picture: a still one is cropped square and kept at 128 × 128; an animated one as it is
+/// (up to 2 MB). None removes it.
 #[tauri::command]
 fn set_avatar(path: Option<String>) -> CmdResult<()> {
-    let Some(path) = path else {
-        let _ = std::fs::remove_file(avatar_path());
-        return Ok(());
-    };
-    let img = image::open(&path).map_err(|_| "That picture couldn't be read. Choose a PNG or JPG.".to_string())?;
-    let side = img.width().min(img.height());
-    let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
-    let small = square.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
-    std::fs::create_dir_all(state::app_dir()).map_err(err)?;
-    small.save_with_format(avatar_path(), image::ImageFormat::Png).map_err(err)
+    let Some(path) = path else { remove_picture("avatar"); return Ok(()) };
+    let bytes = read_picture_file(&path, 2 * 1024 * 1024)?;
+    save_picture("avatar", &bytes, 2 * 1024 * 1024, |img| square(img, 128, image::imageops::FilterType::Lanczos3))
+}
+
+/// Your profile card's cover: a still one is kept at most 1200 px wide; an animated one as it is
+/// (up to 6 MB). None removes it, back to Modnip's grass field.
+#[tauri::command]
+fn set_cover(path: Option<String>) -> CmdResult<()> {
+    let Some(path) = path else { remove_picture("cover"); return Ok(()) };
+    let bytes = read_picture_file(&path, 6 * 1024 * 1024)?;
+    save_picture("cover", &bytes, 6 * 1024 * 1024, |img| if img.width() > 1200 { img.resize(1200, 1200, image::imageops::FilterType::Lanczos3) } else { img })
 }
 
 fn base64_std(data: &[u8]) -> String {
@@ -1878,8 +1942,8 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
     // The game's icon from the sidebar, for the share page's header (short links only).
     if let Some(i) = icon.filter(|i| i.starts_with("data:image/png;base64,") && i.len() <= 8000) { shared.i = i; }
     // Your avatar travels too when it's small (Modnip's own are about 330 bytes); a photo stays here.
-    if let Ok(bytes) = std::fs::read(avatar_path()) {
-        if bytes.len() <= 4096 { shared.a = format!("data:image/png;base64,{}", base64_std(&bytes)); }
+    if let Some((_, bytes)) = stored_picture("avatar") {
+        if bytes.len() <= 4096 && matches!(picture_kind(&bytes), Some(("png", _, false))) { shared.a = format!("data:image/png;base64,{}", base64_std(&bytes)); }
     }
     if shared.m.is_empty() {
         return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
@@ -3127,6 +3191,7 @@ pub fn run() {
             set_close_to_tray,
             view_loadout,
             set_avatar_png,
+            set_cover,
             profile_card,
             set_profile_bio,
             set_preset_description,
@@ -3281,6 +3346,18 @@ mod tests {
         assert_eq!(at("https://thunderstore.io/c/valheim/p/Owner/ModMenu/").as_deref(), Some("ModMenu"));
         assert_eq!(at("https://www.curseforge.com/wow/addons/baganator").as_deref(), Some("Baganator-878"));
         assert_eq!(at("https://www.nexusmods.com/stardewvalley/mods/2400"), None);
+    }
+
+    #[test]
+    fn tells_pictures_apart() {
+        let mut apng = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        apng.extend_from_slice(b"\0\0\0\x08acTL");
+        assert_eq!(picture_kind(&apng), Some(("png", "image/png", true)));
+        assert_eq!(picture_kind(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0IDAT"), Some(("png", "image/png", false)));
+        assert_eq!(picture_kind(b"GIF89a.."), Some(("gif", "image/gif", true)));
+        assert_eq!(picture_kind(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(("jpg", "image/jpeg", false)));
+        assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some(("webp", "image/webp", true)));
+        assert_eq!(picture_kind(b"<svg"), None);
     }
 
     fn jars(dir: &Path) -> Vec<String> {

@@ -1306,3 +1306,12 @@ div.profile-card-pic { display: grid; }
 .my-loadouts-game + .my-loadouts-game { margin-top: 14px; }
 .my-loadouts-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .my-loadouts-list { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Cover: yours, or the grass field from the welcome screen (day in light mode, night in dark). */
+.profile-banner { display: block; width: 100%; border: 0; padding: 0; cursor: pointer; background: var(--accent) url(/brand/covers/field-day.png) center bottom / cover no-repeat; image-rendering: pixelated; }
+:root[data-theme="dark"] .profile-banner { background-image: url(/brand/covers/field-night.png); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .profile-banner { background-image: url(/brand/covers/field-night.png); } }
+.profile-banner[style*="background-image"] { image-rendering: auto; }
+.profile-card-pic-button { display: block; border: 0; padding: 0; margin: -40px 0 0 16px; background: none; border-radius: 50%; cursor: pointer; width: fit-content; }
+.profile-card-pic-button .profile-card-pic { margin: 0; }
+div.profile-card-pic { display: grid; place-items: center; background: var(--surface); color: var(--muted); font-weight: 750; }
+.cover-preview { height: 72px; border-radius: 10px; margin-bottom: 8px; }
