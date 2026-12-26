@@ -2,7 +2,7 @@
 //   dist-extension/<browser>/          a folder to load unpacked
 //   dist-extension/Modnip-extension-<browser>-<version>.zip   to upload to that browser's store
 // Chrome and Edge get a service worker; Firefox gets background scripts, its add-on id and
-// its data statement (browsing activity). The code itself is the same everywhere.
+// its data statement. The code itself is the same everywhere.
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { deflateRawSync, crc32 } from "node:zlib";
@@ -26,9 +26,10 @@ const firefox = () => {
       id: base.browser_specific_settings?.gecko?.id ?? "extension@modnip.app",
       // 140: the first Firefox that shows the statement below when installing.
       strict_min_version: "140.0",
-      // Mod page addresses go to Modnip on the same PC. Mozilla counts anything handled outside
+      // Mod page addresses, mod names and links from those pages, and which mod downloads finished
+      // go to Modnip on the same PC. Mozilla counts anything handled outside
       // the browser, even by an app on the same PC, so "none" would be wrong.
-      data_collection_permissions: { required: ["browsingActivity"] },
+      data_collection_permissions: { required: ["browsingActivity", "websiteContent", "websiteActivity"] },
     },
   };
   return m;
