@@ -143,7 +143,7 @@ button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
 
 /* Main */
 
-.main { overflow-y: auto; scrollbar-gutter: stable; padding: 20px 28px 56px; }
+.main { grid-area: 1 / 2; overflow-y: auto; scrollbar-gutter: stable; padding: 20px 28px 56px; }
 .empty-main { height: 100%; display: grid; place-items: center; color: var(--muted); }
 
 .hero {
@@ -401,24 +401,37 @@ button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
 .game-pick .game-thumb { width: 22px; height: 22px; border-radius: 6px; }
 .game-pick .small { margin-left: auto; }
 
-/* Backup folder banner */
-.sync-banner {
-  display: flex; align-items: center; gap: 10px;
-  margin: 0 0 12px; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+/* Backup folder pill, over the bottom of the main area. Pop-up messages sit above it. */
+.sync-pill {
+  grid-area: 1 / 2; place-self: end center; margin: 0 24px 20px; z-index: 4;
+  display: flex; align-items: center; gap: 10px; max-width: 640px;
+  padding: 7px 8px 7px 14px; border: 1px solid var(--border); border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface)); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
   font-size: 13px;
 }
-.sync-banner svg { flex: none; width: 16px; height: 16px; color: var(--accent); }
-.sync-banner span { flex: 1; min-width: 0; }
-.sync-banner.warn { background: color-mix(in srgb, #d4a017 12%, transparent); }
-.sync-banner.warn svg { color: #b8860b; }
+.sync-pill[hidden] { display: none; }
+.sync-pill > svg { flex: none; width: 16px; height: 16px; color: var(--accent); }
+.sync-pill span { flex: 1; min-width: 0; }
+.sync-pill .button { flex: none; }
+.sync-pill.warn { background: color-mix(in srgb, #d4a017 12%, var(--surface)); }
+.sync-pill.warn > svg { color: #b8860b; }
+body:has(.sync-pill:not([hidden])) .toasts { bottom: 76px; }
+body:has(.sync-pill:not([hidden])) .main { padding-bottom: 96px; }
+
+/* Minecraft mods with no file for the version being played */
+.unfit-head { min-height: 40px; flex-wrap: wrap; }
+.unfit-toggle { display: flex; align-items: center; gap: 6px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.unfit-toggle svg { width: 14px; height: 14px; transform: rotate(-90deg); }
+.unfit-toggle[aria-expanded="true"] svg { transform: none; }
+.mod-row.unfit > :not(input, .row-action) { opacity: 0.6; }
+
 .path.muted { opacity: 0.7; }
 .cloud-choices:empty { display: none; }
 
 /* Selecting mods */
 .mod-row input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
-.mod-head { min-height: 40px; justify-content: space-between; }
+.mod-head { min-height: 40px; justify-content: space-between; flex-wrap: wrap; }
+.mod-head :is(.button, .select-all) { white-space: nowrap; }
 .mod-foot { min-height: 40px; }
 .select-all { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); }
 .mod-row.selected { background: color-mix(in srgb, var(--accent) 7%, transparent); }
@@ -883,7 +896,7 @@ body:has(.overlay) .kofi-link { display: none; }
 [data-palette="kettle"] :is(.button, .select, .sort-select, .text-input, .search-field, .icon-button, .segmented, .segmented button,
   .path, .report-text, .menu-item, .pill, .pill-link, .store-tag, .installed-badge, .changed-badge, .beta-tag, .app-beta, .needs-tag,
   .update-tag, .update-count, .update-button, .ghost-button, .collapse-button, .star-button, .footer-link, .kofi-link, .settings-tab,
-  .game-pick, .palette-pick, .palette-swatch, .dep-row, .toast, .sync-banner, .warn-note, .import-list, .game-thumb, .result-img, .details-image) { border-radius: 2px; }
+  .game-pick, .palette-pick, .palette-swatch, .dep-row, .toast, .sync-pill, .warn-note, .import-list, .game-thumb, .result-img, .details-image) { border-radius: 2px; }
 [data-palette="kettle"] :is(.modal, .menu, .drop-hint, .about-card) { border-radius: 4px; }
 
 /* Artwork: full width, fading into a blurred copy of itself behind the page */
@@ -941,7 +954,7 @@ body:has(.overlay) .kofi-link { display: none; }
 [data-palette="kettle"] .mod-row { min-height: 42px; }
 [data-palette="kettle"] .mod-row:not(.mod-head, .selected):hover { background: var(--hover); }
 [data-palette="kettle"] .mod-row.selected { background: color-mix(in srgb, var(--accent) 20%, transparent); }
-[data-palette="kettle"] :is(.mod-state.warn, .sync-banner.warn svg) { color: var(--warn); }
+[data-palette="kettle"] :is(.mod-state.warn, .sync-pill.warn > svg) { color: var(--warn); }
 [data-palette="kettle"] .tabs .store-tag, [data-palette="kettle"] .tabs button.store-tag:hover { background: var(--kettle-chrome); border-color: var(--border); color: var(--text); }
 [data-palette="kettle"] .modal-head { background: var(--kettle-chrome); padding-bottom: 14px; margin-bottom: 14px; }
 [data-palette="kettle"] .overlay { background: rgba(6, 10, 14, 0.6); }

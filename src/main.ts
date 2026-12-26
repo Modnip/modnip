@@ -1291,6 +1291,10 @@ function canImport(game: Game) {
   return game.sources.length > 0 || game.custom;
 }
 
+function importButton(game: Game): HTMLElement {
+  return button(game.key === "freelancer" ? "Import from Freelancer Mod Manager" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
+}
+
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
 type ImportBackup = { path: string; bytes: number; files: number };
 
@@ -1529,6 +1533,7 @@ function reportDialog() {
 function renderMain() {
   const main = $("main");
   const game = games.find((g) => g.key === currentKey);
+  renderSyncPill(detail ? game : undefined);
   if (!game || !detail) {
     main.replaceChildren(el("div", { class: "empty-main" }, el("p", {}, "Choose a game on the left.")));
     return;
@@ -1676,6 +1681,8 @@ function tabButton(id: typeof tab, label: string) {
 
 /** Games showing every mod rather than just the loadout in use's. */
 const showAllMods = new Set<string>();
+/** Minecraft: whether the mods that don't work on the version being played are unfolded. */
+let showUnfit = false;
 
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
@@ -1694,8 +1701,6 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("div", { class: "row-buttons" }, game.flmmFound
       ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
       : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
-  const banner = syncBanner(game);
-  if (banner) parts.push(banner);
   parts.push(presetBar(game, d));
   const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
   if (inUse) parts.push(loadoutPanel(game, inUse));
@@ -1705,7 +1710,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       el("p", { class: "empty-body" }, game.sources.length
         ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : "Find some in Browse mods, drag a zip here, or use Add zip.")
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
-      canImport(game) ? el("div", { class: "row-buttons center" }, button(game.key === "freelancer" ? "Import your Freelancer Mod Manager mods" : "Import from Vortex or the CurseForge app", ICONS.download, () => importDialog(game), "button small")) : "",
+      canImport(game) ? el("div", { class: "row-buttons center" }, importButton(game)) : "",
     ));
   } else {
     // With a loadout in use, the list shows its mods (and any turned on since); the rest fold away.
@@ -1713,7 +1718,11 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     const inLoadout = (m: Mod) => !preset || preset.mods.includes(m.name) || m.enabled;
     const hidden = preset && !showAllMods.has(game.key) ? d.mods.filter((m) => !inLoadout(m)) : [];
     const ofType = (m: Mod) => game.key !== MINECRAFT || mcShown === "all" || kindOf(m) === mcShown;
-    const shownMods = d.mods.filter((m) => !hidden.includes(m) && ofType(m));
+    const listed = d.mods.filter((m) => !hidden.includes(m) && ofType(m));
+    // Minecraft: mods with no file for the version being played fold away at the end. While folded
+    // they can't be selected, so Select all and Delete only reach mods that can be seen.
+    const unfit = d.mcTarget ? listed.filter((m) => m.unavailable) : [];
+    const shownMods = [...listed.filter((m) => !unfit.includes(m)), ...(showUnfit ? unfit : [])];
     if (game.key === MINECRAFT) {
       const count = (k: string) => d.mods.filter((m) => !hidden.includes(m) && (k === "all" || kindOf(m) === k)).length;
       parts.push(el("div", { class: "segmented kind-tabs", role: "radiogroup", "aria-label": "Show" },
@@ -1731,7 +1740,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     const head = el("li", { class: "mod-row mod-head" },
       el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
       el("div", { class: "toolbar-spacer" }),
-      !selected.size && canImport(game) ? button("Import", ICONS.download, () => importDialog(game), "button small subtle") : null,
+      canImport(game) ? importButton(game) : null,
       !selected.size && game.found ? (() => {
         const anyOn = d.mods.some((m) => m.enabled);
         return button(anyOn ? "Turn all off" : "Turn all on", null, async () => {
@@ -1752,8 +1761,11 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           renderMain();
         }, "button small subtle"))
       : null;
-    parts.push(el("ul", { class: "card mod-list" }, head,
-      ...shownMods.map((mod) => {
+    const unfitHead = unfit.length ? el("li", { class: "mod-row unfit-head" },
+      el("button", { class: "unfit-toggle", type: "button", "aria-expanded": String(showUnfit), onClick: () => { showUnfit = !showUnfit; renderMain(); } },
+        icon(ICONS.chevron), el("span", {}, `Not for ${d.mcTarget!.version} with ${mcLoaderName(d.mcTarget!.loader)} · ${unfit.length}`)),
+      el("span", { class: "muted small" }, "Kept out of the game until you switch to a version they work on.")) : null;
+    const rows = shownMods.map((mod) => {
         const box = el("input", { type: "checkbox", "aria-label": `Select ${mod.name}` });
         box.checked = selected.has(mod.name);
         box.addEventListener("change", () => { if (box.checked) selected.add(mod.name); else selected.delete(mod.name); renderMain(); });
@@ -1771,7 +1783,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
         const missing = info?.dependencies.filter((x) => x.required && !x.installed && !x.loader).length ?? 0;
         const pic = info?.image ? el("img", { class: "mod-img", src: info.image, alt: "", loading: "lazy" }) : null;
         pic?.addEventListener("error", () => pic.remove());
-        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}${info?.summary ? " rich" : ""}` },
+        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}${info?.summary ? " rich" : ""}${unfit.includes(mod) ? " unfit" : ""}` },
           box,
           pic,
           el("div", { class: "mod-main" },
@@ -1787,9 +1799,9 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           iconButton(`Remove ${mod.name}`, ICONS.trash, () => removeMod(game, mod), "icon-button row-action"),
           toggle(game, mod),
         );
-      }),
-      foot,
-    ));
+      });
+    const fitting = listed.length - unfit.length;
+    parts.push(el("ul", { class: "card mod-list" }, head, ...rows.slice(0, fitting), unfitHead, ...rows.slice(fitting), foot));
   }
   if (!game.found && d.mods.length) parts.push(el("p", { class: "note" }, "Mods can be turned on once the game is installed."));
   return parts;
@@ -1797,24 +1809,34 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
 
 function plural(n: number, word: string) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 
-function syncBanner(game: Game): HTMLElement | null {
-  if (!syncInfo) return null;
-  if (!syncInfo.available) {
-    return el("div", { class: "sync-banner warn" }, icon(ICONS.sync),
-      el("span", {}, syncInfo.error ?? "Can't reach the backup folder."));
-  }
+/** What the sync pill says, dismissed until something changes. */
+let syncDismissed = "";
+
+/** The pill at the bottom of the window when the backup folder and this PC differ. */
+function renderSyncPill(game: Game | undefined) {
+  const pill = $("sync-pill");
+  const hide = () => { pill.hidden = true; pill.replaceChildren(); };
+  if (!syncInfo || !game) return hide();
   const g = syncInfo.games.find((x) => x.key === game.key);
   const pieces: string[] = [];
-  if (g?.toPull.length) pieces.push(`${plural(g.toPull.length, "mod")} in your backup folder ${g.toPull.length === 1 ? "isn't" : "aren't"} on this PC`);
-  if (g?.toPush.length) pieces.push(`${plural(g.toPush.length, "mod")} here ${g.toPush.length === 1 ? "isn't" : "aren't"} backed up yet`);
-  if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "loadout")} changed on another PC`);
-  if (syncInfo.artToPull) pieces.push(`${plural(syncInfo.artToPull, "artwork choice")} changed on another PC`);
-  if (syncInfo.artToPush) pieces.push(`${plural(syncInfo.artToPush, "artwork choice")} here ${syncInfo.artToPush === 1 ? "isn't" : "aren't"} backed up yet`);
-  if (!pieces.length) return null;
+  if (!syncInfo.available) pieces.push(syncInfo.error ?? "Can't reach the backup folder.");
+  else {
+    if (g?.toPull.length) pieces.push(`${plural(g.toPull.length, "mod")} in your backup folder ${g.toPull.length === 1 ? "isn't" : "aren't"} on this PC`);
+    if (g?.toPush.length) pieces.push(`${plural(g.toPush.length, "mod")} here ${g.toPush.length === 1 ? "isn't" : "aren't"} backed up yet`);
+    if (syncInfo.presetsToPull) pieces.push(`${plural(syncInfo.presetsToPull, "loadout")} changed on another PC`);
+    if (syncInfo.artToPull) pieces.push(`${plural(syncInfo.artToPull, "artwork choice")} changed on another PC`);
+    if (syncInfo.artToPush) pieces.push(`${plural(syncInfo.artToPush, "artwork choice")} here ${syncInfo.artToPush === 1 ? "isn't" : "aren't"} backed up yet`);
+  }
   const names = [...(g?.toPull ?? []).map((n) => `↓ ${n}`), ...(g?.toPush ?? []).map((n) => `↑ ${n}`)].join("\n");
-  return el("div", { class: "sync-banner", title: names }, icon(ICONS.sync),
+  const state = JSON.stringify([game.key, pieces, names]);
+  if (!pieces.length || (state === syncDismissed && !syncing)) return hide();
+  pill.className = `sync-pill${syncInfo.available ? "" : " warn"}`;
+  pill.title = names;
+  pill.replaceChildren(icon(ICONS.sync),
     el("span", {}, pieces.join(" · ")),
-    button(syncing ? "Syncing…" : "Sync now", null, () => runSync(), "button small primary", syncing));
+    ...(syncInfo.available ? [button(syncing ? "Syncing…" : "Sync now", null, () => runSync(), "button small primary", syncing)] : []),
+    iconButton("Hide until something changes", ICONS.close, () => { syncDismissed = state; hide(); }, "icon-button"));
+  pill.hidden = false;
 }
 
 /** Network share: sign in to an SMB share with a username and password, without mapping a drive.
