@@ -13,7 +13,7 @@ For Chrome, Edge and Firefox. On Nexus Mods, CurseForge, Thunderstore and Modrin
 
 - **Your sites:** add any other mod site in the toolbar button's settings and pick a game. Mods you download from it go to that game in Modnip. For a site with mods for several games, add it again with each game: the browser asks to let the extension work on that site, so it can ask on the page which game a download is for (otherwise Modnip asks). Modnip can't check these mods for updates.
 
-- **Updates:** the toolbar menu shows the extension's version, and **Update** when Modnip knows of a newer one. Until the extension is in the browsers' stores, download the zip from the latest release, replace the folder, and click the reload arrow on its card. Then refresh pages that were already open.
+- **Updates:** the toolbar menu shows the extension's version, and **Update** when Modnip knows of a newer one. Installed from a browser's store, it updates by itself and says so there. From a zip, download the zip from the latest release, replace the folder, and click the reload arrow on its card. Then refresh pages that were already open.
 
 The browser downloads the file as usual, and you click the site's own buttons: the extension never downloads anything itself or skips a site's wait. The first time, your browser asks whether the site may open Modnip.
 
@@ -24,9 +24,9 @@ The browser downloads the file as usual, and you click the site's own buttons: t
 Each Modnip release has a zip for each browser: `Modnip-extension-chrome-<version>.zip`, `…-edge-…` and `…-firefox-…`.
 
 - **Chrome or Edge:** unzip yours, open `chrome://extensions` (or `edge://extensions`), turn on **Developer mode**, choose **Load unpacked**, and pick the unzipped folder. After an update, click the reload arrow on Modnip's card.
-- **Firefox (128 or newer):** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**, and pick the Firefox zip. Firefox removes temporary add-ons when it closes. If the extension's menu says Firefox needs your OK, click **Allow on mod sites**.
+- **Firefox (140 or newer):** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on…**, and pick the Firefox zip. Firefox removes temporary add-ons when it closes. If the extension's menu says Firefox needs your OK, click **Allow on mod sites**.
 
-From the code, `extension/` itself loads in all three browsers. `node scripts/build-extension.mjs` writes the three store-ready versions to `dist-extension/` (a folder and a zip each): Chrome and Edge get a service worker, and Firefox gets background scripts, its add-on id (`extension@modnip.app`) and a statement that it collects no data.
+From the code, `extension/` itself loads in all three browsers. `node scripts/build-extension.mjs` writes the three store-ready versions to `dist-extension/` (a folder and a zip each): Chrome and Edge get a service worker, and Firefox gets background scripts, its add-on id (`extension@modnip.app`) and a statement that it uses browsing activity (the addresses of mod pages, which go to Modnip on your PC and nowhere else). Keep `description` in `manifest.json` to 132 characters: Chrome refuses longer ones, and the script checks.
 
 Modnip must be installed and opened at least once, so your browser knows it opens `modnip://` links.
 
