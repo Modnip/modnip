@@ -4373,7 +4373,16 @@ setInterval(() => { if (document.visibilityState === "visible") refresh(true); }
 type AppUpdate = { version: string };
 type Channel = "stable" | "nightly";
 let channel: Channel = (localStorage.getItem("channel") as Channel | null) ?? "stable";
-getVersion().then((v) => { if (!localStorage.getItem("channel")) channel = v.includes("nightly") ? "nightly" : "stable"; }).catch(() => {});
+getVersion().then((v) => {
+  if (!localStorage.getItem("channel")) channel = v.includes("nightly") ? "nightly" : "stable";
+  // A nightly that's new here while on Stable was installed by hand (switching in the app sets
+  // the channel itself), so follow Nightly rather than an older choice.
+  if (v !== localStorage.getItem("lastVersion") && v.includes("nightly") && channel === "stable") {
+    channel = "nightly";
+    localStorage.setItem("channel", channel);
+  }
+  localStorage.setItem("lastVersion", v);
+}).catch(() => {});
 const CHANNEL_NAMES: Record<Channel, string> = { stable: "Stable", nightly: "Nightly" };
 let pendingUpdate: AppUpdate | null = null;
 let closeToTray = false;
@@ -4458,6 +4467,7 @@ function channelPicker(): HTMLElement {
     const ok = await confirmDialog(`Install ${kind} ${u.version}?`,
       `You're running ${appVersion}, a ${buildKind} build. Modnip will download ${kind} ${u.version}, install it and restart, and you'll be on the ${CHANNEL_NAMES[c]} channel. Your mods, loadouts and settings stay.`
       + (older ? " Stable is the older version here, so features that are only in the nightly go away until the next stable release." : "")
+      + (/^0\.11\./.test(u.version) ? ` ${u.version} has no Stable and Nightly switch, so to come back you'd download a nightly from Modnip's Releases page on GitHub.` : "")
       + (kind === "nightly" && buildKind !== "nightly" ? " Nightly builds have the newest changes first and may have more bugs." : ""),
       "Install and restart");
     if (!ok) return "Nothing changed.";
@@ -4468,6 +4478,8 @@ function channelPicker(): HTMLElement {
     // Saved before installing, since the installer closes Modnip.
     const before = channel;
     setChannel(c);
+    // So reinstalling this same nightly by hand later still counts as new here.
+    localStorage.removeItem("lastVersion");
     if (await installUpdate()) return `Restarting into ${got.version}…`;
     setChannel(before);
     return `${got.version} didn't install, so nothing changed.`;

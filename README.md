@@ -162,7 +162,7 @@ Download `Modnip_<version>_x64-setup.exe` from [Releases](https://github.com/Mod
 
 Modnip updates itself. When a new version is out, an **Update ready · Restart** button appears in the sidebar; the update also installs the next time you close the app. It installs for your user only, with a Start menu shortcut. No admin rights needed.
 
-**Nightly builds** are marked *Pre-release* on the Releases page. They have the newest features before they're finished. A nightly install updates to newer nightlies and to the next stable version; stable installs never get nightlies.
+**Nightly builds** are marked *Pre-release* on the Releases page. They have the newest features before they're finished. A nightly install updates to newer nightlies and to the next stable version; stable installs never get nightlies. Installing a nightly by hand puts you on the Nightly channel. Stable 0.11.0 has no Stable and Nightly switch, so coming back from it means downloading a nightly here.
 
 ### Linux (alpha)
 
