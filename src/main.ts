@@ -159,6 +159,11 @@ function sideTag(side?: string | null) {
 let games: Game[] = [];
 let appVersion = "";
 getVersion().then((v) => { appVersion = v; }).catch(() => {});
+/** A published stable or nightly build, or one built by hand. */
+type BuildKind = "stable" | "nightly" | "test";
+let buildKind: BuildKind = "stable";
+invoke<BuildKind>("build_kind").then((k) => { if (k) buildKind = k; }).catch(() => {});
+const BUILD_NAMES: Record<BuildKind, string> = { stable: "Stable build", nightly: "Nightly build", test: "Test build" };
 let detail: Detail | null = null;
 let currentKey: string | null = localStorage.getItem("lastGame");
 let tab: "installed" | "top" | "collections" | "browse" | "creators" = "installed";
@@ -1475,7 +1480,7 @@ async function importDialog(game: Game) {
 function windowDetails(): string[] {
   const game = games.find((g) => g.key === currentKey);
   return [
-    `Channel: ${appVersion.includes("nightly") ? "nightly" : "stable"}`,
+    `Build: ${buildKind}, update channel: ${buildKind === "test" ? "none" : channel}`,
     `Theme: ${palette}, ${appearance}`,
     game ? `Open game: ${game.name}` : "",
   ].filter(Boolean);
@@ -3560,7 +3565,7 @@ async function openSettings(start = "themes") {
         aboutParsnip(),
         el("div", {},
           el("strong", {}, "Modnip"),
-          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${appVersion.includes("nightly") ? "Nightly build" : "Stable build"}`),
+          el("p", { class: "muted small about-version" }, `Version ${appVersion} · Beta · ${BUILD_NAMES[buildKind]}`),
           el("p", { class: "muted small about-made" }, "Vibe coded in Minnesota with ♥"),
           el("p", { class: "muted small" }, "Free and open source under the GPL-3.0 license. Every feature is free."),
         ),
@@ -4363,11 +4368,13 @@ setInterval(() => { if (document.visibilityState === "visible") refresh(true); }
 // Updates: checked quietly at start and every few hours. A new version downloads in the
 // background; then a small "Update ready" button appears, and it's installed when the
 // app closes if it hasn't been already. The channel (stable or nightly) can be switched
-// in Settings → About; going from a nightly back to stable is a downgrade, asked first.
-type AppUpdate = { version: string; downgrade: boolean };
+// in Settings → About, which says what it would install and asks first. Test builds
+// (built by hand) never update by themselves.
+type AppUpdate = { version: string };
 type Channel = "stable" | "nightly";
 let channel: Channel = (localStorage.getItem("channel") as Channel | null) ?? "stable";
 getVersion().then((v) => { if (!localStorage.getItem("channel")) channel = v.includes("nightly") ? "nightly" : "stable"; }).catch(() => {});
+const CHANNEL_NAMES: Record<Channel, string> = { stable: "Stable", nightly: "Nightly" };
 let pendingUpdate: AppUpdate | null = null;
 let closeToTray = false;
 
@@ -4378,70 +4385,96 @@ function showUpdateReady(u: AppUpdate) {
   b.title = `Modnip ${u.version} is ready. Restart to finish updating.`;
 }
 
+const readyNote = (u: AppUpdate) => `Modnip ${u.version} is ready. Click Update ready · Restart in the sidebar.`;
+
 /** Looks for a new version and downloads it. Returns what happened, for Settings → About. */
 async function checkForUpdate(): Promise<string> {
-  if (pendingUpdate && !pendingUpdate.downgrade) return `Modnip ${pendingUpdate.version} is ready. Click Update ready · Restart in the sidebar.`;
+  if (pendingUpdate) return readyNote(pendingUpdate);
+  if (buildKind === "test") return "This is a test build, so it doesn't update by itself. Pick Stable or Nightly to install a published version.";
   try {
-    const u = await invoke<AppUpdate | null>("check_app_update", { channel });
-    if (!u) return "You're up to date.";
-    // Going back to stable is only installed when asked for (when switching channel).
-    if (u.downgrade) return `Stable ${u.version} is available. Choose Stable again above to switch to it.`;
+    const u = await invoke<AppUpdate | null>("check_app_update", { channel, switching: false, download: true });
+    if (!u) return `You're up to date: ${appVersion} is the newest on the ${CHANNEL_NAMES[channel]} channel.`;
     showUpdateReady(u);
-    return `Modnip ${u.version} downloaded. Click Update ready · Restart in the sidebar.`;
+    return readyNote(u);
   } catch (e) {
     // Offline, or no release yet: the timer tries again later.
     return `Couldn't check for updates: ${e}`;
   }
 }
 
-async function installUpdate() {
-  if (!pendingUpdate) return;
+/** Installs the downloaded update and restarts. False when it didn't install. */
+async function installUpdate(): Promise<boolean> {
+  if (!pendingUpdate) return false;
   const b = $("update") as HTMLButtonElement;
   b.disabled = true;
   b.querySelector(".label")!.textContent = "Updating…";
   try {
     await invoke("install_app_update");
     await relaunch();
+    return true;
   } catch (e) {
+    // The failed download is used up, so the next check gets it again.
+    pendingUpdate = null;
+    b.hidden = true;
     b.disabled = false;
     b.querySelector(".label")!.textContent = "Update ready · Restart";
     toast(`The update didn't install: ${await logError("update", e)}`, "error");
+    return false;
   }
 }
 
-/** Settings → About: Stable or Nightly. */
+/** Settings → About: what's running, and Stable or Nightly. Switching says which version it
+ *  installs and asks first; the channel only changes once that's agreed. */
 function channelPicker(): HTMLElement {
+  const now = el("p", { class: "muted small channel-now" });
   const result = el("p", { class: "muted small update-result", role: "status" }, "");
   const seg = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Update channel" });
-  const draw = () => seg.replaceChildren(...(["stable", "nightly"] as Channel[]).map((c) =>
-    el("button", { type: "button", role: "radio", "aria-checked": String(channel === c), class: channel === c ? "active" : "", onClick: () => pick(c) }, c === "stable" ? "Stable" : "Nightly")));
-  const pick = async (c: Channel) => {
-    channel = c; localStorage.setItem("channel", c); draw();
-    pendingUpdate = null; $("update").hidden = true;
-    result.textContent = "Checking…";
-    let u: AppUpdate | null;
-    try { u = await invoke<AppUpdate | null>("check_app_update", { channel }); }
-    catch (e) { result.textContent = `Couldn't check for updates: ${await logError("update", e)}`; return; }
-    if (!u) { result.textContent = `You're on the ${c} channel and up to date.`; return; }
-    if (!u.downgrade) { showUpdateReady(u); result.textContent = `Modnip ${u.version} downloaded. Click Update ready · Restart in the sidebar.`; return; }
-    if (await confirmDialog(`Switch to stable ${u.version}?`,
-      `You're on a nightly build (${appVersion}), which is newer than the stable version, so switching installs the older stable ${u.version}. Your mods, loadouts and settings stay. Features added in the nightly go away until the next stable release.`,
-      "Install stable")) {
-      pendingUpdate = u;
-      await installUpdate();
-    } else {
-      result.textContent = `On the stable channel, you'll get the next stable version that's newer than ${appVersion}.`;
-    }
+  let working = false;
+  const follows = (c: Channel) => buildKind !== "test" && channel === c;
+  const draw = () => {
+    seg.replaceChildren(...(["stable", "nightly"] as Channel[]).map((c) =>
+      el("button", { type: "button", role: "radio", "aria-checked": String(follows(c)), class: follows(c) ? "active" : "", disabled: working, onClick: () => pick(c) }, CHANNEL_NAMES[c])));
+    check.disabled = working;
+    now.textContent = `You're running ${appVersion}, a ${buildKind} build. ` + (
+      buildKind === "test" ? "It was built by hand, so it isn't on a channel and doesn't update by itself."
+        : channel === "nightly" ? "On Nightly, you get each new nightly, and the stable version when it's newer."
+        : buildKind === "nightly" ? "On Stable, it stays until a newer stable version is out. Pick Stable again to go back to the current one, or Nightly to keep getting nightlies."
+        : "On Stable, you only get finished versions.");
   };
+  const setChannel = (c: Channel) => { channel = c; localStorage.setItem("channel", c); };
+  const work = async (what: () => Promise<string>) => {
+    working = true; result.textContent = "Checking…"; draw();
+    try { result.textContent = await what(); }
+    catch (e) { result.textContent = `Couldn't check for updates: ${await logError("update", e)}`; }
+    working = false; draw();
+  };
+  const pick = (c: Channel) => work(async () => {
+    const u = await invoke<AppUpdate | null>("check_app_update", { channel: c, switching: true, download: false });
+    // Already on that channel's version: only what comes next changes.
+    if (!u) { setChannel(c); return `You're on the ${CHANNEL_NAMES[c]} channel, and ${appVersion} is its newest version.`; }
+    result.textContent = "";
+    const kind = u.version.includes("nightly") ? "nightly" : "stable";
+    const older = buildKind === "nightly" && kind === "stable" && c === "stable" && u.version !== appVersion.replace(/-.*$/, "");
+    const ok = await confirmDialog(`Install ${kind} ${u.version}?`,
+      `You're running ${appVersion}, a ${buildKind} build. Modnip will download ${kind} ${u.version}, install it and restart, and you'll be on the ${CHANNEL_NAMES[c]} channel. Your mods, loadouts and settings stay.`
+      + (older ? " Stable is the older version here, so features that are only in the nightly go away until the next stable release." : "")
+      + (kind === "nightly" && buildKind !== "nightly" ? " Nightly builds have the newest changes first and may have more bugs." : ""),
+      "Install and restart");
+    if (!ok) return "Nothing changed.";
+    result.textContent = `Downloading ${u.version}…`;
+    const got = await invoke<AppUpdate | null>("check_app_update", { channel: c, switching: true, download: true });
+    if (!got) return "That version isn't available any more. Try again.";
+    pendingUpdate = got;
+    // Saved before installing, since the installer closes Modnip.
+    const before = channel;
+    setChannel(c);
+    if (await installUpdate()) return `Restarting into ${got.version}…`;
+    setChannel(before);
+    return `${got.version} didn't install, so nothing changed.`;
+  });
+  const check = button("Check for updates", ICONS.sync, () => work(checkForUpdate), "button small") as HTMLButtonElement;
   draw();
-  return el("div", {}, el("div", { class: "row-buttons" }, seg, (() => {
-    const b = button("Check for updates", ICONS.sync, async () => {
-      b.disabled = true; result.textContent = "Checking…";
-      result.textContent = await checkForUpdate();
-      b.disabled = false;
-    }, "button small");
-    return b;
-  })()), result);
+  return el("div", {}, now, el("div", { class: "row-buttons" }, seg, check), result);
 }
 
 $("update").addEventListener("click", () => installUpdate());
@@ -4449,7 +4482,7 @@ getCurrentWindow().onCloseRequested(async (event) => {
   // With Close to the tray on, Modnip hides the window and keeps running (the update
   // installs on Quit). Cancel here too, or this handler would close the window anyway.
   if (closeToTray) { event.preventDefault(); return; }
-  if (!pendingUpdate || pendingUpdate.downgrade) return;
+  if (!pendingUpdate) return;
   event.preventDefault();
   await installUpdate();
 }).catch(() => {});

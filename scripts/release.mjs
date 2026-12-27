@@ -29,7 +29,8 @@ const channelUrl = `https://github.com/${repo}/releases/download/nightly/latest.
 
 const keyPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH ?? join(homedir(), ".tauri", "modnip-updater.key");
 if (!existsSync(keyPath)) throw new Error(`No signing key at ${keyPath}`);
-const env = { ...process.env, TAURI_SIGNING_PRIVATE_KEY: readFileSync(keyPath, "utf8"), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "" };
+// MODNIP_RELEASE tells the app it's a published build. Without it, it calls itself a test build.
+const env = { ...process.env, MODNIP_RELEASE: "1", TAURI_SIGNING_PRIVATE_KEY: readFileSync(keyPath, "utf8"), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "" };
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: "inherit", ...opts });
 const gh = (args, opts = {}) => execFileSync("gh", args, { encoding: "utf8", ...opts });
 

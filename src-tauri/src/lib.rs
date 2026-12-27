@@ -1117,8 +1117,8 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let pending = state.pending_update.lock().unwrap().take();
     if let Some((update, bytes)) = pending {
-        // A downgrade (nightly back to stable) is only installed when asked for, not here.
-        if version_parts(&update.version) > version_parts(env!("CARGO_PKG_VERSION")) {
+        // A switch to an older version is only installed when asked for, not here.
+        if is_newer(&update.version, &app.package_info().version) {
             applog::info("update", &format!("Installing Modnip {} on quit", update.version));
             let _ = update.install(&bytes);
         }
@@ -1188,49 +1188,61 @@ const STABLE_FEED: &str = "https://github.com/Modnip/modnip/releases/latest/down
 const NIGHTLY_FEED: &str = "https://github.com/Modnip/modnip/releases/download/nightly/latest.json";
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct AppUpdate {
     version: String,
-    /// Going from a nightly back to an older stable version: the window asks first.
-    downgrade: bool,
 }
 
-/// Looks for a newer Modnip on the chosen channel and downloads it, ready to install.
-/// On the stable channel a nightly build is offered the newest stable version even
-/// though it's older, so switching back to stable works.
+/// Which kind of build this is: "stable", "nightly", or "test" for one built by hand. A test
+/// build has the plain version number of a release that may not be out yet, so its number can't
+/// say whether an update is newer. scripts/release.mjs sets MODNIP_RELEASE for real releases.
+fn build_kind_of(version: &semver::Version, released: bool) -> &'static str {
+    if version.pre.starts_with("nightly") { "nightly" } else if released { "stable" } else { "test" }
+}
+
 #[tauri::command]
-async fn check_app_update(channel: String, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<Option<AppUpdate>> {
+fn build_kind(app_handle: tauri::AppHandle) -> &'static str {
+    // The package info has the full version, like 0.12.0-nightly.20261226. Cargo's own
+    // (CARGO_PKG_VERSION) is only ever 0.12.0.
+    build_kind_of(&app_handle.package_info().version, option_env!("MODNIP_RELEASE").is_some())
+}
+
+/// Whether the channel's version should be offered. By itself Modnip only moves to newer
+/// versions, and leaves test builds alone. When the user picks a channel, any other version
+/// counts: an older stable one, or the release a test build shares its number with.
+fn offer_update(current: &semver::Version, remote: &semver::Version, kind: &str, switching: bool) -> bool {
+    match (switching, kind) {
+        (true, "test") => true,
+        (true, _) => remote != current,
+        (false, "test") => false,
+        (false, _) => remote > current,
+    }
+}
+
+fn is_newer(version: &str, current: &semver::Version) -> bool {
+    semver::Version::parse(version).is_ok_and(|v| v > *current)
+}
+
+/// Looks for a version to install on the chosen channel. `switching`: the user picked this
+/// channel, so an older version is offered too. `download`: get it ready to install; without
+/// it, this only says which version it would be, so the window can ask first.
+#[tauri::command]
+async fn check_app_update(channel: String, switching: bool, download: bool, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<Option<AppUpdate>> {
     use tauri_plugin_updater::UpdaterExt;
-    let stable = channel == "stable";
-    let feed = if stable { STABLE_FEED } else { NIGHTLY_FEED };
+    let feed = if channel == "stable" { STABLE_FEED } else { NIGHTLY_FEED };
+    let kind = build_kind(app_handle.clone());
     let updater = app_handle.updater_builder()
         .endpoints(vec![tauri::Url::parse(feed).map_err(err)?]).map_err(err)?
-        .version_comparator(move |current, remote| {
-            remote.version > current || (stable && !current.pre.is_empty() && remote.version != current)
-        })
+        .version_comparator(move |current, remote| offer_update(&current, &remote.version, kind, switching))
         .build().map_err(err)?;
-    let Some(update) = updater.check().await.map_err(err)? else {
-        *app.pending_update.lock().unwrap() = None;
-        return Ok(None);
-    };
+    let Some(update) = updater.check().await.map_err(err)? else { return Ok(None) };
     let version = update.version.clone();
-    let downgrade = version_parts(&version) < version_parts(env!("CARGO_PKG_VERSION"));
-    if let Some((have, _)) = app.pending_update.lock().unwrap().as_ref() {
-        if have.version == version {
-            return Ok(Some(AppUpdate { version, downgrade }));
-        }
+    let ready = app.pending_update.lock().unwrap().as_ref().is_some_and(|(have, _)| have.version == version);
+    if download && !ready {
+        let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+        applog::info("update", &format!("Downloaded Modnip {version} ({channel} channel)"));
+        *app.pending_update.lock().unwrap() = Some((update, bytes));
     }
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
-    applog::info("update", &format!("Downloaded Modnip {version} ({channel} channel)"));
-    *app.pending_update.lock().unwrap() = Some((update, bytes));
-    Ok(Some(AppUpdate { version, downgrade }))
-}
-
-/// "0.12.0-nightly.20261224" → (0, 12, 0, false): numbers, then whether it's a pre-release.
-fn version_parts(v: &str) -> (u64, u64, u64, bool) {
-    let (core, pre) = v.split_once('-').map(|(c, _)| (c, true)).unwrap_or((v, false));
-    let mut n = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-    (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0), !pre)
+    Ok(Some(AppUpdate { version }))
 }
 
 /// Installs the downloaded update. On Windows the installer closes Modnip; the window
@@ -1258,9 +1270,9 @@ fn log_event(level: String, area: String, message: String) -> String {
 /// A plain-text summary for bug reports: versions, games and loaders, which keys are set (never
 /// the keys), and the newest errors. `extra` is added by the window (theme, update channel).
 #[tauri::command]
-fn diagnostics(extra: Vec<String>, app: TauriState<'_, AppState>) -> String {
+fn diagnostics(extra: Vec<String>, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> String {
     let data = app.data.lock().unwrap().clone();
-    let mut out = vec![format!("Modnip {} on {} {}", env!("CARGO_PKG_VERSION"), os_name(), std::env::consts::ARCH)];
+    let mut out = vec![format!("Modnip {} on {} {}", app_handle.package_info().version, os_name(), std::env::consts::ARCH)];
     out.extend(extra);
     out.push(String::new());
     out.push("Games found:".into());
@@ -1307,7 +1319,7 @@ fn os_name() -> String {
 /// Saves the diagnostics to a text file in Downloads and shows it in the file manager.
 #[tauri::command]
 fn save_diagnostics(extra: Vec<String>, app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<String> {
-    let text = diagnostics(extra, app);
+    let text = diagnostics(extra, app_handle.clone(), app);
     let folder = dirs::download_dir().or_else(dirs::desktop_dir).ok_or("Couldn't find your Downloads folder.")?;
     let stamp = applog::timestamp().replace([':', ' '], "-");
     let path = folder.join(format!("Modnip-diagnostics-{stamp}.txt"));
@@ -3587,6 +3599,7 @@ pub fn run() {
             set_auto_update,
             auto_update_mods,
             check_app_update,
+            build_kind,
             install_app_update,
             diagnostics,
             save_diagnostics,
@@ -3692,6 +3705,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offers_the_right_app_updates() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        let kind = |s: &str, released| build_kind_of(&v(s), released);
+        let (old, new) = ("0.12.0-nightly.20261224.2", "0.12.0-nightly.20261226");
+        assert_eq!((kind(new, true), kind(new, false), kind("0.11.0", true), kind("0.12.0", false)), ("nightly", "nightly", "stable", "test"));
+        let auto = |cur: &str, to: &str| offer_update(&v(cur), &v(to), kind(cur, true), false);
+        // Nightlies move on to newer nightlies, and to the stable version once it's out.
+        assert!(auto(old, new) && auto(new, "0.12.0") && auto("0.11.0", "0.12.0"));
+        assert!(!auto(new, old) && !auto(new, new) && !auto(new, "0.11.0"), "never older by itself");
+        // Picking a channel offers its version, older or not.
+        let pick = |cur: &str, to: &str| offer_update(&v(cur), &v(to), kind(cur, true), true);
+        assert!(pick(new, "0.11.0") && pick("0.11.0", new) && !pick(new, new));
+        // A test build only changes when asked, even for the same number.
+        assert!(!offer_update(&v("0.12.0"), &v("0.13.0"), "test", false));
+        assert!(["0.11.0", new, "0.12.0"].iter().all(|to| offer_update(&v("0.12.0"), &v(to), "test", true)));
+        assert!(is_newer(new, &v(old)) && !is_newer("0.11.0", &v(new)));
+    }
 
     #[test]
     fn knows_when_a_mod_isnt_out_for_a_version() {
