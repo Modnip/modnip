@@ -288,20 +288,51 @@ pub async fn curseforge_flavor(game_id: u32, version_type: u32, key: &str) -> Re
     Ok(id)
 }
 
+/// Where people without a CurseForge key of their own ask: modnip.app adds Modnip's key there, so
+/// the key is never in the app. An empty key means this, here and in KeyInfo.
+const CF_SHARED: &str = "https://modnip.app/api/curseforge";
+
 pub(crate) async fn curseforge_get(path: &str, key: &str) -> Result<Value, String> {
-    let resp = client()
-        .get(format!("https://api.curseforge.com{path}"))
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(err)?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(curseforge_refusal(status.as_u16(), &body));
+    curseforge_ask(path, key, None).await
+}
+
+pub(crate) async fn curseforge_post(path: &str, key: &str, body: Value) -> Result<Value, String> {
+    curseforge_ask(path, key, Some(body)).await
+}
+
+async fn curseforge_ask(path: &str, key: &str, body: Option<Value>) -> Result<Value, String> {
+    let request = |site: &str| {
+        let url = format!("{site}{path}");
+        match &body { Some(b) => client().post(url).json(b), None => client().get(url) }.header("Accept", "application/json")
+    };
+    if !key.is_empty() {
+        let resp = request(CF_API).header("x-api-key", key).send().await.map_err(err)?;
+        if !cf_refused(resp.status()) {
+            let status = resp.status();
+            if !status.is_success() { return Err(curseforge_refusal(status.as_u16(), &resp.text().await.unwrap_or_default())); }
+            return resp.json().await.map_err(err);
+        }
+        crate::applog::info("curseforge", "CurseForge refused the saved key, so Modnip asked through modnip.app.");
     }
+    let resp = request(CF_SHARED).send().await.map_err(err)?;
+    let status = resp.status();
+    if !status.is_success() { return Err(shared_refusal(status.as_u16(), &resp.text().await.unwrap_or_default())); }
     resp.json().await.map_err(err)
+}
+
+const CF_API: &str = "https://api.curseforge.com";
+
+fn cf_refused(status: reqwest::StatusCode) -> bool { matches!(status.as_u16(), 401 | 403) }
+
+/// Why modnip.app couldn't get something from CurseForge.
+fn shared_refusal(code: u16, body: &str) -> String {
+    match code {
+        // Only modnip.app's own "not found" is JSON; anything else means it can't ask CurseForge yet.
+        404 if body.trim_start().starts_with('{') => "CurseForge doesn't have that mod or file (HTTP 404).".into(),
+        403 => "The author only allows downloads from CurseForge itself.".into(),
+        429 => "Too many CurseForge requests. Try again in a minute.".into(),
+        _ => format!("CurseForge isn't available right now (HTTP {code}). Try again later, or add your own key in Settings → Mod sites."),
+    }
 }
 
 /// Turns a failed CurseForge reply into a message that says why.
@@ -317,10 +348,18 @@ pub(crate) fn curseforge_refusal(code: u16, body: &str) -> String {
     if detail.is_empty() || detail.starts_with('<') { format!("{why} (HTTP {code}).") } else { format!("{why} (HTTP {code}): {detail}") }
 }
 
+/// Tries a key on CurseForge itself, never through modnip.app.
+async fn curseforge_check(path: &str, key: &str) -> Result<(), String> {
+    let resp = client().get(format!("{CF_API}{path}")).header("x-api-key", key).header("Accept", "application/json").send().await.map_err(err)?;
+    let status = resp.status();
+    if status.is_success() { return Ok(()); }
+    Err(curseforge_refusal(status.as_u16(), &resp.text().await.unwrap_or_default()))
+}
+
 /// Checks a key with CurseForge's simplest call: the list of games the key can use.
 pub async fn curseforge_validate(key: &str) -> Result<(), String> {
     if key.is_empty() { return Err("Paste a CurseForge API key first.".into()); }
-    curseforge_get("/v1/games?index=0&pageSize=1", key).await.map(|_| ()).map_err(|e| {
+    curseforge_check("/v1/games?index=0&pageSize=1", key).await.map_err(|e| {
         if !e.starts_with("CurseForge refused") {
             e
         } else if !looks_like_curseforge_key(key) {
@@ -332,13 +371,13 @@ pub async fn curseforge_validate(key: &str) -> Result<(), String> {
     })?;
     // Some keys can read CurseForge but aren't allowed to search mods, which Modnip needs, so
     // try one small search (World of Warcraft addons) before calling the key good.
-    curseforge_get("/v1/mods/search?gameId=1&pageSize=1", key).await.map(|_| ()).map_err(|e| {
+    curseforge_check("/v1/mods/search?gameId=1&pageSize=1", key).await.map_err(|e| {
         if e.starts_with("CurseForge refused") { CURSEFORGE_NO_SEARCH.to_string() } else { e }
     })
 }
 
 /// A key that works for CurseForge's basic calls but is refused for mod search.
-pub(crate) const CURSEFORGE_NO_SEARCH: &str = "CurseForge accepted this key but refused a mod search with it (HTTP 403), so Modnip can't use it. Keys made in the CurseForge for Studios console are sometimes limited this way. CurseForge gives keys for mod managers through the application form on its API documentation page (docs.curseforge.com/rest-api).";
+pub(crate) const CURSEFORGE_NO_SEARCH: &str = "CurseForge doesn't let this key search mods (HTTP 403). You don't need one: leave this empty and Modnip uses its own.";
 
 /// CurseForge API keys are bcrypt-style strings: "$2a$10$" and about 60 characters.
 fn looks_like_curseforge_key(key: &str) -> bool {
@@ -448,7 +487,7 @@ fn add_support(set: &mut std::collections::BTreeSet<(String, String)>, version: 
 }
 
 /// Every Minecraft release and loader a mod has files for, from Modrinth or CurseForge.
-pub async fn mc_support(source: &str, id: &str, cf_key: Option<&str>) -> Result<std::collections::BTreeSet<(String, String)>, String> {
+pub async fn mc_support(source: &str, id: &str, cf_key: &str) -> Result<std::collections::BTreeSet<(String, String)>, String> {
     let mut set = std::collections::BTreeSet::new();
     match source {
         "modrinth" => {
@@ -462,8 +501,7 @@ pub async fn mc_support(source: &str, id: &str, cf_key: Option<&str>) -> Result<
             }
         }
         "curseforge" => {
-            let key = cf_key.ok_or("Add a CurseForge API key in Settings → Mod sites.")?;
-            let v = curseforge_get(&format!("/v1/mods/{}", url_encode(id.split(':').next().unwrap_or(id))), key).await?;
+            let v = curseforge_get(&format!("/v1/mods/{}", url_encode(id.split(':').next().unwrap_or(id))), cf_key).await?;
             add_cf_support(&mut set, &v["data"]);
         }
         _ => return Err("Only Modrinth and CurseForge mods can be checked.".into()),
@@ -1136,7 +1174,8 @@ pub(crate) fn url_encode(text: &str) -> String {
 pub struct KeyInfo {
     pub nexus: Option<String>,
     pub nexus_premium: bool,
-    pub curseforge: Option<String>,
+    /// Your own CurseForge key, or empty to ask through modnip.app.
+    pub curseforge: String,
     /// Minecraft's chosen version and loader, which Modrinth searches and downloads follow.
     pub minecraft: Option<crate::minecraft::Target>,
     /// Minecraft: what to search for: "mod" (also when empty), "resourcepack" or "shader".
@@ -1151,16 +1190,12 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
     match source {
         Source::Nexus(domain) => nexus_search(domain, query, keys.nexus.is_some() && keys.nexus_premium).await,
         Source::CurseForge { game_id, version_type } => {
-            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to search WoW addons.")?;
+            let key = &keys.curseforge;
             if game_id == CF_MINECRAFT {
                 return curseforge_mc_search(query, need_target(keys)?, mc_kind(keys), key).await;
             }
-            let found = match curseforge_flavor(game_id, version_type, key).await {
-                Ok(version_type) => curseforge_search(game_id, version_type, query, key).await,
-                Err(e) => Err(e),
-            };
-            // A key that worked when it was saved can stop working (deleted or replaced on CurseForge).
-            found.map_err(|e| if e.starts_with("CurseForge refused") { format!("{e} It may have been deleted or replaced, or it may not be allowed to search mods: paste it again in Settings → Mod sites, where Modnip checks it.") } else { e })
+            let version_type = curseforge_flavor(game_id, version_type, key).await?;
+            curseforge_search(game_id, version_type, query, key).await
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
         Source::Modrinth => modrinth_search(query, need_target(keys)?, mc_kind(keys)).await,
@@ -1180,7 +1215,7 @@ pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<H
             }
         }
         Source::CurseForge { game_id, version_type } => {
-            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings to look up CurseForge mods.")?;
+            let key = &keys.curseforge;
             if game_id == CF_MINECRAFT {
                 let target = need_target(keys)?;
                 for r in refs {
@@ -1247,7 +1282,7 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
             nexus_download_url(domain, id, key).await
         }
         Source::CurseForge { .. } => {
-            let key = keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings.")?;
+            let key = &keys.curseforge;
             if !id.contains(':') {
                 // A Minecraft mod: its file for the chosen version.
                 let target = need_target(keys)?;
@@ -1270,15 +1305,56 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
 
 /// Download a file to `dest`. Only https links are followed.
 pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
-    download_with(url, dest, &|_, _| {}).await
+    download_with(url, dest, "", &|_, _| {}).await
 }
 
-/// Same, telling `progress` how many bytes have arrived and how many there are (0 when the site doesn't say).
-pub async fn download_with(url: &str, dest: &std::path::Path, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<(), String> {
+/// The file's number in a CurseForge download address: files/2302/312/name.jar is 2302312.
+fn forgecdn_file(url: &str) -> Option<u64> {
+    let u = reqwest::Url::parse(url).ok()?;
+    if u.scheme() != "https" || !on_forgecdn(&u) { return None; }
+    let mut parts = u.path_segments()?;
+    if parts.next()? != "files" { return None; }
+    let (a, b): (u64, u64) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    if b > 999 { return None; }
+    a.checked_mul(1000)?.checked_add(b)
+}
+
+fn on_forgecdn(u: &reqwest::Url) -> bool { u.host_str().is_some_and(|h| h.ends_with(".forgecdn.net")) }
+
+/// CurseForge only gives files to requests with a key (since July 2026): yours, or Modnip's
+/// through modnip.app.
+async fn curseforge_file(url: &str, id: u64, key: &str) -> Result<reqwest::Response, String> {
+    if !key.is_empty() {
+        // The key goes along when CurseForge redirects, so only to its own servers.
+        let own = reqwest::Client::builder().user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::custom(|a| {
+                if a.previous().len() > 5 { a.error("too many redirects") }
+                else if a.url().scheme() == "https" && on_forgecdn(a.url()) { a.follow() }
+                else { a.error("CurseForge sent the download somewhere else") }
+            }))
+            .build().map_err(err)?;
+        let resp = own.get(url).header("x-api-key", key).timeout(DOWNLOAD_TIME).send().await.map_err(err)?;
+        if !cf_refused(resp.status()) { return resp.error_for_status().map_err(err); }
+        crate::applog::info("curseforge", "CurseForge refused the saved key for a download, so Modnip asked through modnip.app.");
+    }
+    let resp = client().get(format!("{CF_SHARED}/file/{id}")).timeout(DOWNLOAD_TIME).send().await.map_err(err)?;
+    let status = resp.status();
+    if status.is_success() { return Ok(resp); }
+    Err(shared_refusal(status.as_u16(), &resp.text().await.unwrap_or_default()))
+}
+
+const DOWNLOAD_TIME: Duration = Duration::from_secs(600);
+
+/// Same, with your CurseForge key (or empty), telling `progress` how many bytes have arrived and
+/// how many there are (0 when the site doesn't say).
+pub async fn download_with(url: &str, dest: &std::path::Path, cf_key: &str, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Refusing a download link that isn't https.".into());
     }
-    let mut resp = client().get(url).timeout(Duration::from_secs(600)).send().await.map_err(err)?.error_for_status().map_err(err)?;
+    let mut resp = match forgecdn_file(url) {
+        Some(id) => curseforge_file(url, id, cf_key).await?,
+        None => client().get(url).timeout(DOWNLOAD_TIME).send().await.map_err(err)?.error_for_status().map_err(err)?,
+    };
     let size = resp.content_length().unwrap_or(0);
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(err)? {
@@ -1346,7 +1422,7 @@ mod tests {
             println!("{q} => {}", top.join(" ; "));
         }
         let slugs: Vec<String> = std::env::var("CF_SLUGS").unwrap_or_default().split('|').filter(|s| !s.is_empty()).map(str::to_string).collect();
-        let keys = KeyInfo { curseforge: Some(key.clone()), minecraft: Some(target.clone()), ..Default::default() };
+        let keys = KeyInfo { curseforge: key.clone(), minecraft: Some(target.clone()), ..Default::default() };
         let found = lookup(Source::CurseForge { game_id: CF_MINECRAFT, version_type: 0 }, &slugs, &keys).await.unwrap();
         for slug in &slugs {
             let Some(r) = found.get(slug) else { println!("{slug}: NOT FOUND"); continue };
@@ -1397,7 +1473,7 @@ mod live {
     use super::*;
 
     fn no_keys() -> KeyInfo {
-        KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None, mc_kind: String::new() }
+        KeyInfo { nexus: None, nexus_premium: false, curseforge: String::new(), minecraft: None, mc_kind: String::new() }
     }
 
     #[tokio::test]
@@ -1441,11 +1517,23 @@ mod live {
         assert!(zip.by_name("manifest.json").is_ok(), "{} has a manifest", r[1].name);
     }
 
-    #[tokio::test]
-    #[ignore]
-    async fn curseforge_without_key_says_so() {
-        let e = search(Source::CurseForge { game_id: 1, version_type: 517 }, "details", &no_keys()).await.unwrap_err();
-        assert!(e.contains("Settings"));
+    #[test]
+    fn explains_when_modnip_app_cannot_ask_curseforge() {
+        assert!(shared_refusal(404, "{\"error\":\"x\"}").contains("doesn't have that"));
+        // The website before it could ask CurseForge.
+        for (code, body) in [(404, "<!doctype html>"), (503, "{}"), (502, "")] {
+            assert!(shared_refusal(code, body).contains("isn't available right now"), "{code}");
+        }
+        assert!(shared_refusal(429, "").contains("in a minute"));
+    }
+
+    #[test]
+    fn finds_the_file_id_in_a_curseforge_download() {
+        assert_eq!(forgecdn_file("https://edge.forgecdn.net/files/2302/312/NotEnoughItems.jar"), Some(2302312));
+        assert_eq!(forgecdn_file("https://mediafilez.forgecdn.net/files/5012/7/a%20b.zip"), Some(5012007));
+        for no in ["https://edge.forgecdn.net/avatars/1/2/a.png", "https://forgecdn.net.example.com/files/1/2/a", "https://cdn.modrinth.com/files/1/2/a", "https://edge.forgecdn.net/files/1/2000/a", "http://edge.forgecdn.net/files/1/2/a"] {
+            assert_eq!(forgecdn_file(no), None, "{no}");
+        }
     }
 
     #[tokio::test]

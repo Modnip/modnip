@@ -142,7 +142,6 @@ fn can_download(key: &str, m: &SessionMod, keys: &platforms::KeyInfo) -> Result<
         "nexus" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's Files page.".into()),
         "nexus" if keys.nexus.is_none() || !keys.nexus_premium => Err("Nexus only lets Modnip download by itself with Premium. Download this file from its page.".into()),
         "curseforge" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's Files page.".into()),
-        "curseforge" if keys.curseforge.is_none() => Err("Add a CurseForge API key in Settings → Mod sites, and Modnip can download it.".into()),
         "modrinth" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's page.".into()),
         "thunderstore" if platforms::split_thunderstore(&format!("{}-{}", m.i, m.v)).is_none() => Err("The host's version isn't known. Get it from the mod's page.".into()),
         _ => Ok(()),
@@ -237,8 +236,8 @@ async fn name_files(app: &AppState, key: &str, target: &str, mods: &mut [Session
                 *m = SessionMod { s: "modrinth".into(), sg: "minecraft".into(), i: project.clone(), f: version.clone(), v: number.clone(), file_name: name, ..m.clone() };
             } else if m.s == "curseforge" {
                 m.file_name = name;
-                if let (Some(k), Some(t), true) = (&keys.curseforge, minecraft::Target::parse(target), m.f.is_empty()) {
-                    if let Ok(Some(f)) = platforms::curseforge_file_named(&m.i, &t, &m.file_name, k).await { m.f = f; }
+                if let (Some(t), true) = (minecraft::Target::parse(target), m.f.is_empty()) {
+                    if let Ok(Some(f)) = platforms::curseforge_file_named(&m.i, &t, &m.file_name, &keys.curseforge).await { m.f = f; }
                 }
             }
         }
@@ -601,7 +600,7 @@ async fn get_mod(app: &AppState, key: &str, target: &str, m: &SessionMod, step: 
     if is_mc(key) {
         let keys = key_info(app);
         let file = if m.s == "modrinth" { platforms::modrinth_exact(&m.i, &m.f, &m.file_name).await? }
-            else { platforms::curseforge_exact(&m.i, &m.f, keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings.")?).await? };
+            else { platforms::curseforge_exact(&m.i, &m.f, &keys.curseforge).await? };
         if file.url.is_empty() { return Err("Its author only allows downloads from CurseForge itself. Download it from its page.".into()); }
         if file.kind == "datapack" || !minecraft::file_fits_kind(&file.kind, &file.filename) || file.filename.contains(['/', '\\']) || file.filename.starts_with('.') {
             return Err("Its file isn't a type Minecraft expects, so it was skipped.".into());
@@ -609,7 +608,7 @@ async fn get_mod(app: &AppState, key: &str, target: &str, m: &SessionMod, step: 
         let target = minecraft::Target::parse(target).ok_or("The session doesn't say which Minecraft version it's for.")?.id();
         let central = app.data.lock().unwrap().central_dir(key);
         let temp = central.join(format!(".incoming-{}", file.filename));
-        platforms::download_with(&file.url, &temp, progress).await?;
+        platforms::download_with(&file.url, &temp, &keys.curseforge, progress).await?;
         let keep = central.join(&folder).join(&target);
         let _ = std::fs::remove_dir_all(&keep);
         let moved = std::fs::create_dir_all(&keep).and_then(|_| std::fs::rename(&temp, keep.join(&file.filename)));
