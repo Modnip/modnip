@@ -224,6 +224,45 @@ pub const GAMES: &[Game] = &[
         finder: None,
     },
     Game {
+        key: crate::hogwarts::KEY,
+        name: "Hogwarts Legacy",
+        steam_appid: Some(990080),
+        // The game loads .pak files from this folder and the folders in it.
+        mods_subdir: r"Phoenix\Content\Paks\~mods",
+        documents_subdir: None,
+        mod_site: "https://www.nexusmods.com/hogwartslegacy",
+        needs_manual_install: false,
+        loader: None,
+        link_children: false,
+        sources: &[Source::Nexus("hogwartslegacy")],
+        battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
+        key: crate::bg3::KEY,
+        name: "Baldur's Gate 3",
+        steam_appid: Some(1086940),
+        // .pak files in the game's folder under Local AppData, plus its mod list; see bg3.rs.
+        mods_subdir: "",
+        documents_subdir: None,
+        mod_site: "https://www.nexusmods.com/baldursgate3",
+        needs_manual_install: false,
+        loader: Some(Loader {
+            name: "Script Extender",
+            file: r"bin\DWrite.dll",
+            version_file: r"bin\DWrite.dll",
+            url: "https://github.com/Norbyte/bg3se/releases",
+            pack: None,
+            github: Some("Norbyte/bg3se"),
+        }),
+        link_children: false,
+        sources: &[Source::Nexus("baldursgate3")],
+        battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
         key: "fs22",
         name: "Farming Simulator 22",
         steam_appid: Some(1248130),
@@ -295,8 +334,8 @@ pub const GAMES: &[Game] = &[
         key: "freelancer",
         name: "Freelancer",
         steam_appid: None,
-        // Freelancer's mods are activated by Freelancer Mod Manager (FLMM), which merges them
-        // into the game's files. Modnip links mods into FLMM's own mods folder; see target_for.
+        // Freelancer's mods replace or edit the game's own files; see freelancer.rs. With Freelancer
+        // Mod Manager (FLMM) chosen instead, they're linked into its mods folder; see target_for.
         mods_subdir: "",
         documents_subdir: None,
         mod_site: "https://the-starport.com/",
@@ -400,10 +439,13 @@ pub fn flmm_exe(mods_dir: &Path) -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// The folder a game loads mods from, or None when it can't be found (Freelancer without FLMM).
+/// The folder a game loads mods from, or None when it can't be found. For Freelancer that's FLMM's.
 pub fn target_for(game: &Game, install_dir: &Path) -> Option<PathBuf> {
     if game.key == "freelancer" {
         return find_flmm_mods(install_dir);
+    }
+    if crate::bg3::is_bg3(game.key) {
+        return crate::bg3::data_dir(install_dir).map(|d| d.join("Mods"));
     }
     Some(mods_target(game, install_dir))
 }
@@ -411,13 +453,13 @@ pub fn target_for(game: &Game, install_dir: &Path) -> Option<PathBuf> {
 /// Mod sites to offer for a game besides its main one and the ones Modnip searches.
 fn extra_sites(key: &str) -> &'static [&'static str] {
     match key {
-        "freelancer" => &["https://www.moddb.com/games/freelancer/mods"],
+        key if crate::freelancer::is(key) => &["https://www.moddb.com/games/freelancer/mods"],
         _ => &[],
     }
 }
 
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::beatsaver::KEY];
+pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::hogwarts::KEY, crate::bg3::KEY, crate::beatsaver::KEY];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {
@@ -488,7 +530,7 @@ pub fn by_key(key: &str) -> Option<&'static Game> {
 static CUSTOM: std::sync::RwLock<Vec<&'static Game>> = std::sync::RwLock::new(Vec::new());
 
 /// Built-in games followed by the ones added by hand.
-/// Games that only run on Windows (Battle.net, a 2003 disc game, Freelancer with FLMM).
+/// Games that only run on Windows (Battle.net, disc games from 2003).
 pub const WINDOWS_ONLY: [&str; 4] = ["wow-retail", "wow-forever", "halo-ce", "freelancer"];
 
 pub fn all() -> Vec<&'static Game> {
@@ -504,6 +546,7 @@ pub fn set_custom(list: &[crate::state::CustomGame]) {
     let games = list
         .iter()
         .map(|c| -> &'static Game {
+            let base = crate::freelancer::is_copy(&c.key).then(|| by_key(crate::freelancer::KEY)).flatten();
             Box::leak(Box::new(Game {
                 key: keep(&c.key),
                 name: keep(&c.name),
@@ -511,11 +554,11 @@ pub fn set_custom(list: &[crate::state::CustomGame]) {
                 // A full path: joining it to the install folder gives the path itself.
                 mods_subdir: keep(&c.mods_dir),
                 documents_subdir: None,
-                mod_site: "",
+                mod_site: base.map_or("", |g| g.mod_site),
                 needs_manual_install: true,
                 loader: None,
                 link_children: c.link_children,
-                sources: &[],
+                sources: base.map_or(&[], |g| g.sources),
                 battlenet: None,
                 exe: (!c.exe.is_empty()).then(|| keep(&c.exe)),
                 finder: None,
@@ -611,7 +654,9 @@ mod tests {
             mods_dir: r"D:\TestMods".into(),
             exe: String::new(),
             link_children: false,
-        }]);
+        }, crate::state::CustomGame { key: "custom-freelancer--test".into(), name: "Freelancer Test".into(), ..Default::default() }]);
+        let copy = by_key("custom-freelancer--test").unwrap();
+        assert_eq!(mod_sites(copy), mod_sites(by_key("freelancer").unwrap()), "a copy gets Freelancer's mod sites");
         let game = by_key("custom-test-game").unwrap();
         assert_eq!(game.name, "Test Game");
         #[cfg(windows)]
@@ -631,7 +676,7 @@ mod tests {
         let freelancer: Vec<_> = mod_sites(by_key("freelancer").unwrap()).into_iter().map(|(n, _)| n).collect();
         assert_eq!(freelancer, ["The Starport", "Nexus Mods", "ModDB"]);
         assert_eq!(mod_sites(by_key("beat-saber").unwrap()), [("BeatSaver".to_string(), "https://beatsaver.com".to_string())]);
-        // Without Freelancer Mod Manager there's nowhere to link mods to.
+        // Without Freelancer Mod Manager there's no FLMM folder to link mods into.
         let tmp = tempfile::tempdir().unwrap();
         let fl = tmp.path().join("Freelancer");
         std::fs::create_dir_all(&fl).unwrap();

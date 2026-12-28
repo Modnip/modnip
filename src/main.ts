@@ -29,6 +29,8 @@ type Game = {
   modSites: [string, string][];
   canPlay: boolean;
   custom: boolean;
+  /** Freelancer: its mods go through Freelancer Mod Manager instead of straight into the game. */
+  flmm: boolean;
   flmmFound: boolean;
   launchHint: { option: string; set: boolean; proton: boolean } | null;
   /** Your own artwork: slot to the picture's file. */
@@ -43,7 +45,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string; session?: boolean }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -93,6 +95,7 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
 const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth", beatsaver: "BeatSaver" };
+const BG3 = "bg3";
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
 const MC_LAUNCHERS: [McInstance["launcher"], string][] = [["minecraft", "Minecraft Launcher"], ["prism", "Prism Launcher"], ["curseforge", "CurseForge app"]];
@@ -117,10 +120,20 @@ invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }
 type Account = { id: string; name: string; username: string; avatar: string };
 /** Signed in with Discord: who as. */
 let discord: Account | null = null;
+/** Your public profile page on modnip.app, once it's known: off unless you turned it on. */
+type PublicProfile = { on: boolean; name: string; url: string; bio: string };
+let publicProfile: PublicProfile | null = null;
+async function loadPublicProfile() {
+  publicProfile = discord ? await invoke<PublicProfile>("get_public_profile").catch(() => null) : null;
+  document.dispatchEvent(new Event("public-profile-changed"));
+}
+// Curated by on the open loadout links to it.
+document.addEventListener("public-profile-changed", () => { if (tab === "installed" && detail?.activePreset) renderMain(); });
+document.addEventListener("account-changed", () => { publicProfile = null; loadPublicProfile(); });
 invoke<Account | null>("get_discord_account").then((a) => {
   discord = a; renderProfileChip();
   // Their Discord name or picture may have changed, or the session ended.
-  if (a) invoke<Account | null>("refresh_discord_account").then((b) => { discord = b; renderProfileChip(); }).catch(() => {});
+  if (a) invoke<Account | null>("refresh_discord_account").then((b) => { discord = b; renderProfileChip(); loadPublicProfile(); }).catch(() => {});
 }).catch(() => {});
 /** The name and picture shown for you: Discord's while signed in, otherwise your own. */
 const myName = () => discord?.name || profile.name;
@@ -230,6 +243,7 @@ const ICONS = {
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
   eye: "M2.5 10S5.5 4.5 10 4.5 17.5 10 17.5 10 14.5 15.5 10 15.5 2.5 10 2.5 10ZM10 12.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8Z",
+  friends: "M7 9.5a2.75 2.75 0 1 0 0-5.5a2.75 2.75 0 0 0 0 5.5|M2 16c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5|M13 9.5a2.4 2.4 0 1 0 0-4.8|M14.5 11.8c2.1.4 3.5 1.9 3.5 4.2",
   share: "M10 3v9M6.5 6.5L10 3l3.5 3.5M5 10v6h10v-6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
@@ -360,6 +374,14 @@ function textDialog(title: string, hint: string, initial: string, confirm: strin
   });
 }
 
+/** Your public profile's address, when it's on. */
+const myPage = () => (publicProfile?.on ? publicProfile.url : "");
+
+/** Who put a loadout together, linked to their public profile when they have one. */
+function curatorName(name: string, page: string): HTMLElement {
+  return page ? el("button", { class: "link-button curator-link", type: "button", title: `Open ${name}'s profile on modnip.app`, onClick: () => call("open_page", { url: page }) }, name) : el("strong", {}, name);
+}
+
 /** The loadout in use, above its mods: description, who put it together, Share. */
 function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
   const curator = p.creator || p.by || (p.shared ? "Modnip" : myName() || "You");
@@ -376,7 +398,7 @@ function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
     el("div", { class: "loadout-panel-text" },
       el("div", { class: "loadout-panel-title" }, p.name),
       el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : modWord(game)), p.target ? ` · ${p.target}` : "",
-        " · Curated by ", pic, el("strong", {}, curator)),
+        " · Curated by ", pic, curatorName(curator, own ? myPage() : p.byUrl ?? "")),
       p.description
         ? el("p", { class: "loadout-panel-about" }, p.description)
         : el("button", { class: "link-button small", type: "button", onClick: editDescription }, "Add a description"),
@@ -476,6 +498,7 @@ function renderSidebar() {
             title: game.beta ? `${game.name} (Beta)` : game.name,
             onClick: () => selectGame(game.key),
           }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null,
+            session?.key === game.key ? el("span", { class: "session-tag", title: session.hosting ? "Your mod session" : `In ${session.host.name}'s mod session` }, icon(ICONS.friends)) : null,
             updateCounts[game.key] ? el("span", { class: "update-count", title: `${plural(updateCounts[game.key], "mod update")} available` }, String(updateCounts[game.key])) : null),
           el("button", {
             class: `star-button${fav ? " on" : ""}`,
@@ -595,7 +618,7 @@ function launchHintNote(game: Game): HTMLElement | null {
     await navigator.clipboard.writeText(h.option); toast("Launch option copied");
   } }, "Copy");
   return el("div", { class: "launch-hint" },
-    el("p", {}, `BepInEx won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
+    el("p", {}, `${game.loader?.name ?? "BepInEx"} won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
     el("div", { class: "launch-hint-row" }, el("code", {}, h.option), copy),
     el("p", { class: "muted" }, h.proton ? "This is for the Windows version running through Proton." : "This is for the native Linux version."));
 }
@@ -629,6 +652,7 @@ function loaderHost(loader: Loader) {
 
 /** Install a loader (BepInEx) for the user, or show how to do it by hand. */
 function loaderDialog(game: Game, loader: Loader) {
+  if (game.key === BG3) return scriptExtenderDialog(game);
   if (loaderHost(loader) === "GitHub") return githubLoaderDialog(game, loader);
   const steps = el("ol", { class: "steps" },
     el("li", {}, "Download ", el("strong", {}, loader.name), " from its Thunderstore page with ", el("strong", {}, "Manual Download"), "."),
@@ -653,6 +677,31 @@ function loaderDialog(game: Game, loader: Loader) {
       button(`${loader.name} on Thunderstore`, ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
       button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small"),
     ),
+  ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** Baldur's Gate 3's Script Extender: one file in the game's bin folder, which fetches the rest and keeps it up to date. */
+function scriptExtenderDialog(game: Game) {
+  let close = () => {};
+  const auto = button("Install for me", null, async () => {
+    auto.setAttribute("disabled", "");
+    auto.lastChild!.textContent = "Installing…";
+    const r = await call<string>("install_loader", { key: game.key });
+    close();
+    if (r) { toast("Script Extender installed. Start the game once so it can finish setting up."); await refresh(true); }
+  }, "button primary");
+  close = modal("Install the Script Extender", [
+    el("p", {}, "Some Baldur's Gate 3 mods need Norbyte's Script Extender. Their pages say so, and Modnip tells you when you turn one on. Other mods work without it."),
+    el("p", {}, "It's one file in the game's own folder. When the game starts, it downloads the Script Extender and keeps it up to date."),
+    el("p", { class: "note warn-note" }, "The file stays in the game's folder when Modnip is uninstalled. To remove the Script Extender later, delete ", el("code", {}, "DWrite.dll"), " from the game's ", el("code", {}, "bin"), " folder."),
+    el("h3", { class: "section-title" }, "Or install it yourself"),
+    el("ol", { class: "steps" },
+      el("li", {}, "Download the .zip from the newest release on GitHub."),
+      el("li", {}, "Put ", el("code", {}, "DWrite.dll"), " from it in the game's ", el("code", {}, "bin"), " folder, next to ", el("code", {}, "bg3.exe"), "."),
+      el("li", {}, "Start the game once.")),
+    el("div", { class: "row-buttons" },
+      button("Script Extender on GitHub", ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
+      button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small")),
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
 
@@ -1099,6 +1148,74 @@ function minecraftVrCard(game: Game): HTMLElement {
   return card;
 }
 
+// Hogwarts Legacy in VR, with UEVR.
+const HOGWARTS = "hogwarts-legacy";
+/** The checklist, kept so the page doesn't jump when it's redrawn. Empty where the VR mod can't run. */
+let hogwartsVr: VrStep[] | null = null;
+let hogwartsVrOpen: boolean | null = null;
+let hogwartsVrBusy = false;
+let hogwartsVrUpdate: string | null = null;
+let hogwartsVrCheckedAt = 0;
+
+const hogwartsVrOn = () => !!hogwartsVr?.find((s) => s.id === "vrmod")?.ok;
+
+async function hogwartsVrInstall(update: boolean) {
+  const ok = await confirmDialog(update ? "Update the VR mod?" : "Install the VR mod?",
+    `Modnip downloads jbusfield's Hogwarts Legacy VR mod from GitHub (about 130 MB), which comes with UEVR and a small launcher that starts the game in VR. It's kept in Modnip's own folder, not the game's.${update ? " Close the game first." : " The first time you play in VR, its launcher puts the mod's settings in AppData\\Roaming\\UnrealVRMod\\HogwartsLegacy, in place of any UEVR profile you already use for this game. Your antivirus may warn about UEVR, because it works by adding itself to the running game."}`,
+    update ? "Update" : "Install");
+  if (!ok) return;
+  hogwartsVrBusy = true;
+  hogwartsVrOpen = true;
+  if (currentKey === HOGWARTS) renderMain();
+  toast("Downloading the VR mod…");
+  const r = await call<string>("install_hogwarts_vr");
+  hogwartsVrBusy = false;
+  if (r) {
+    hogwartsVrUpdate = null;
+    if (!update) localStorage.removeItem(`playMode:${HOGWARTS}`); // Play starts in VR after setting it up
+    toast(r);
+  }
+  if (currentKey === HOGWARTS) renderMain();
+}
+
+function hogwartsVrCard(): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const draw = () => {
+    if (!hogwartsVr) return;
+    card.hidden = !hogwartsVr.length;
+    const ready = hogwartsVr.every((s) => s.ok || s.optional);
+    const on = hogwartsVrOn();
+    card.open = hogwartsVrOpen ?? (on && !ready);
+    const action = (s: VrStep): HTMLElement | string => {
+      if (s.id === "runtime") return s.ok ? "" : button("SteamVR on Steam", ICONS.globe, () => call("open_page", { url: "https://store.steampowered.com/app/250820/" }), "button small");
+      if (s.ok && !hogwartsVrUpdate) return "";
+      return button(hogwartsVrBusy ? "Installing…" : s.ok ? `Update to ${hogwartsVrUpdate}` : "Install the VR mod", ICONS.download, () => hogwartsVrInstall(s.ok), "button small primary", hogwartsVrBusy);
+    };
+    card.replaceChildren(
+      ...vrChecklist(hogwartsVr, ready ? "Ready for VR" : "Play Hogwarts Legacy in VR", action, on || hogwartsVrBusy),
+      el("p", { class: "muted setup-foot" }, "Before the first time in VR, and after a game update, play once on the monitor until the main menu, so the game has its shaders ready. In the game's settings, turn Frame Generation off and Camera-relative targeting on. Connect your headset, then press Play in VR: VR comes on by itself shortly after the game opens."),
+      el("div", { class: "row-buttons setup-go" }, button("How to play in VR", ICONS.globe, () => call("open_page", { url: "https://github.com/jbusfield/HL_UEVR#readme" }), "button small")),
+    );
+  };
+  card.hidden = !hogwartsVr;
+  card.append(el("summary", { class: "setup-summary" }, el("strong", {}, "Play Hogwarts Legacy in VR"), el("span", { class: "muted" }, "Checking…")));
+  // Remember it being opened or closed by hand, not by draw().
+  card.addEventListener("click", (e) => { if ((e.target as Element).closest("summary")) hogwartsVrOpen = !card.open; });
+  draw();
+  invoke<VrStep[]>("hogwarts_vr_setup").then((steps) => {
+    const before = hogwartsVrOn();
+    hogwartsVr = steps;
+    // Play gets its VR choice once the mod is installed.
+    if (before !== hogwartsVrOn() && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain();
+    else draw();
+    if (hogwartsVrOn() && Date.now() - hogwartsVrCheckedAt > 6 * 3600_000) {
+      hogwartsVrCheckedAt = Date.now();
+      invoke<string | null>("check_hogwarts_vr_update").then((newer) => { hogwartsVrUpdate = newer; if (newer && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain(); }).catch(() => {});
+    }
+  }).catch((e) => logError("hogwarts vr", e));
+  return card;
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
@@ -1297,7 +1414,7 @@ function canImport(game: Game) {
 }
 
 function importButton(game: Game): HTMLElement {
-  return button(game.key === "freelancer" ? "Import from Freelancer Mod Manager" : game.key === BEAT_SABER ? "Import songs from the game" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
+  return button(isFreelancer(game) ? "Import from Freelancer Mod Manager" : game.key === BEAT_SABER ? "Import songs from the game" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
 }
 
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
@@ -1406,7 +1523,9 @@ async function importDialog(game: Game) {
     }));
     return { rows, chosen: () => boxes.filter(([b]) => b.checked && !b.disabled).map(([, i]) => i) };
   };
-  const run = async (from: "vortex" | "game", dir: string, items: ImportItem[]) => {
+  // Freelancer without FLMM: its mods are copied, so FLMM keeps working with its own.
+  const fromFlmm = isFreelancer(game) && !game.flmm;
+  const run = async (from: "vortex" | "game" | "flmm", dir: string, items: ImportItem[]) => {
     if (!items.length) { toast("Tick the mods to import."); return; }
     const r = await call<Changed & { count: number; backup: string | null }>("import_mods", { key: game.key, from, dir, items });
     if (!r) return;
@@ -1415,7 +1534,7 @@ async function importDialog(game: Game) {
     toast(`Imported ${r.count} mod${r.count === 1 ? "" : "s"}`);
     refreshModCheck(game.key, true);
     if (from === "vortex") await offerVortexCollections(game);
-    afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
+    if (from !== "flmm") afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
   };
 
   const vortexBox = el("div", { class: "import-section" });
@@ -1455,21 +1574,27 @@ async function importDialog(game: Game) {
         button("Open", null, () => openRecipe(game, c), "button small subtle")))));
   }).catch(() => {});
 
-  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, "Already in the game's folder"));
+  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, fromFlmm ? "From Freelancer Mod Manager" : "Already in the game's folder"));
   if (!game.found || !scan.gameDir) {
-    gameBox.append(el("p", { class: "muted" }, game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
+    gameBox.append(el("p", { class: "muted" }, game.found && fromFlmm ? "Freelancer Mod Manager wasn't found on this PC." : game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
   } else if (!scan.gameFolder.length) {
-    gameBox.append(el("p", { class: "muted" }, `No other ${modWord(game)}s in ${scan.gameDir}.`));
+    gameBox.append(el("p", { class: "muted" }, game.key === BG3
+      ? `Mods the game's own mod manager or another one put in ${scan.gameDir} stay there and keep working. To have Modnip look after one, take its .pak file out of that folder and add it here with Add file.`
+      : `No other ${modWord(game)}s in ${scan.gameDir}.`));
   } else {
     const l = list(scan.gameFolder);
     gameBox.append(
-      el("p", { class: "muted small" }, game.key === "freelancer"
+      el("p", { class: "muted small" }, fromFlmm
+        ? "Modnip copies these mods. Freelancer Mod Manager keeps its own, but deactivate any that are on in it before turning mods on here."
+        : isFreelancer(game)
         ? "Mods in Freelancer Mod Manager's mods folder. Modnip moves them into its own folder and links them back under the same names, so FLMM still sees them and remembers which are active. The originals are kept in a backup folder, not deleted."
         : game.key === BEAT_SABER
         ? "Songs you or another app put straight into CustomLevels. Modnip moves them into its own folder and links them back, so the game still sees them. The originals are kept in a backup folder, not deleted."
         : "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
       l.rows,
-      game.targetWritable
+      fromFlmm
+        ? el("div", { class: "row-buttons" }, button("Import from Freelancer Mod Manager", ICONS.download, () => run("flmm", scan.gameDir!, l.chosen()), "button small primary"))
+        : game.targetWritable
         ? el("div", { class: "row-buttons" }, button("Import from the game's folder", ICONS.download, () => run("game", scan.gameDir!, l.chosen()), "button small primary"))
         : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
@@ -1552,7 +1677,7 @@ function renderMain() {
   main.style.setProperty("--hero", heroArt ? `url("${heroArt}")` : "none");
   if (heroArt) hero.classList.add("has-art");
   const subtitle = game.found
-    ? game.targetDir ? `${game.key === BEAT_SABER ? "Songs" : "Mods"} link into ${game.targetDir}` : game.key === "freelancer"
+    ? isFreelancer(game) && !game.flmm ? `Mods go into ${game.installDir}` : game.targetDir ? `${game.key === BEAT_SABER ? "Songs" : "Mods"} link into ${game.targetDir}` : game.key === "freelancer"
       ? "Freelancer Mod Manager wasn't found. Install it, or choose its mods folder in this game's settings."
       : "The folder this game loads mods from wasn't found. Choose it in this game's settings."
     : game.needsManualInstall
@@ -1567,7 +1692,7 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn())) {
+    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn()) || (game.key === HOGWARTS && hogwartsVrOn())) {
       toolbar.append(vrPlayButton(game));
     } else {
       toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
@@ -1579,7 +1704,7 @@ function renderMain() {
     // Minecraft keeps files as they are (.jar mods, .zip packs), so there's no folder to add.
     ...(game.key === MINECRAFT
       ? [button("Add file", ICONS.zip, () => addMod(game, false))]
-      : [button("Add zip", ICONS.zip, () => addMod(game, false)), button("Add folder", ICONS.plus, () => addMod(game, true))]),
+      : [button(game.key === BG3 ? "Add file" : "Add zip", ICONS.zip, () => addMod(game, false)), button("Add folder", ICONS.plus, () => addMod(game, true))]),
     el("div", { class: "toolbar-spacer" }),
   );
   if (game.modSites.length) toolbar.append(modSiteButton(game));
@@ -1615,6 +1740,9 @@ function vrPlayButton(game: Game): HTMLElement {
   const modes = minecraft ? {
     vr: { label: "Play in VR", item: "In VR", note: "Has Vivecraft start in VR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Has Vivecraft start with VR off, so Minecraft runs as the normal game.", kind: "play-flat" },
+  } : game.key === HOGWARTS ? {
+    vr: { label: "Play in VR", item: "In VR", note: "Starts the game with its VR mod and UEVR. Connect and wake your headset first.", kind: "play-vr" },
+    monitor: { label: "Play on monitor", item: "On the monitor", note: "Starts the normal game through Steam, without VR.", kind: "play-flat" },
   } : {
     vr: { label: "Play in VR", item: "In VR", note: "Starts HaloCEVR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Switches HaloCEVR off for this start, so Halo runs as the normal game.", kind: "play-flat" },
@@ -1626,8 +1754,8 @@ function vrPlayButton(game: Game): HTMLElement {
     if (mode === "vr") {
       const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
       const problem = !h ? null
-        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : "Halo will stop with \"Hmd Not Found\""}.`
-        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : "Halo"} can't find the headset.`
+        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : game.key === HOGWARTS ? "the game can't start in VR" : "Halo will stop with \"Hmd Not Found\""}.`
+        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : game.key === HOGWARTS ? "Hogwarts Legacy" : "Halo"} can't find the headset.`
         : null;
       if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
     }
@@ -1686,6 +1814,139 @@ function tabButton(id: typeof tab, label: string) {
   }, label);
 }
 
+// Freelancer
+
+type FlChoice = { id: number; name: string; label: boolean; checkbox: boolean; items: { id: number; name: string }[]; picked: number };
+type FlMod = { name: string; author: string; description: string; choices: FlChoice[]; problem: string | null };
+type FlInfo = { flmmActive: boolean; mods: FlMod[] };
+
+/** Freelancer itself, or a separate copy of it. */
+function isFreelancer(game: Game) {
+  return game.key === "freelancer" || game.key.startsWith("custom-freelancer--");
+}
+
+async function switchFlmm(on: boolean): Promise<boolean> {
+  if (on && !await confirmDialog("Use Freelancer Mod Manager?", "Modnip takes its mods out of the game's files and puts them in Freelancer Mod Manager's mods folder instead. You then activate them there.", "Switch")) return false;
+  const r = await call<Changed>("set_freelancer_flmm", { on });
+  if (!r) return false;
+  await refresh(true);
+  applyChange(r);
+  toast(on ? "Freelancer's mods now go through Freelancer Mod Manager" : "Modnip now puts Freelancer's mods in the game");
+  return true;
+}
+
+/** What the card showed last for each game, so it doesn't flicker while it's read again. */
+const flInfo: Record<string, FlInfo> = {};
+
+/** The mods that are on in Freelancer: their order and options, and separate copies of the game. */
+function freelancerCard(game: Game): HTMLElement {
+  const card = el("div", { class: "card fl-card" });
+  const change = async (cmd: string, args: Record<string, unknown>) => {
+    card.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>("button, select, input").forEach((b) => { b.disabled = true; });
+    const r = await call<Changed>(cmd, { key: game.key, ...args });
+    if (r) applyChange(r); else renderMain();
+  };
+  const choice = (m: FlMod, c: FlChoice): HTMLElement => {
+    if (c.label) return el("p", { class: "muted small" }, c.name);
+    const set = (item: number) => change("set_freelancer_option", { name: m.name, option: c.id, item });
+    if (c.checkbox && c.items.length === 2) {
+      const box = el("input", { type: "checkbox" });
+      box.checked = c.picked === c.items[1].id;
+      box.addEventListener("change", () => set(c.items[box.checked ? 1 : 0].id));
+      return el("label", { class: "check-row" }, box, el("span", {}, c.name));
+    }
+    const pick = el("select", { class: "select" }, ...c.items.map((i) => el("option", { value: String(i.id), selected: i.id === c.picked }, i.name)));
+    pick.addEventListener("change", () => set(Number(pick.value)));
+    return el("label", { class: "fl-option" }, el("span", {}, c.name), pick);
+  };
+  const draw = (info: FlInfo) => {
+    const names = info.mods.map((m) => m.name);
+    const move = (i: number, by: number) => {
+      const order = [...names];
+      [order[i], order[i + by]] = [order[i + by], order[i]];
+      change("set_freelancer_order", { names: order });
+    };
+    card.replaceChildren(
+      info.flmmActive ? el("div", { class: "note warn-note" },
+        el("p", {}, "Freelancer Mod Manager has mods on in this game. Deactivate them there first, so Modnip starts from the game's original files."),
+        el("div", { class: "row-buttons" },
+          game.flmmFound ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: "freelancer", kind: "flmm" }), "button small") : null,
+          button("Check again", null, () => renderMain(), "button small subtle"))) : "",
+      info.mods.length ? el("h3", { class: "section-title" }, info.mods.length > 1 ? "Mod order and options" : "Mod options") : "",
+      info.mods.length > 1 ? el("p", { class: "muted small" }, "Mods go into the game from top to bottom. When two change the same thing, the lower one wins.") : "",
+      info.mods.length ? el("ol", { class: "fl-mods" }, ...info.mods.map((m, i) => el("li", {},
+        el("div", { class: "fl-mod" },
+          el("span", { class: "fl-name" }, m.name, m.author ? el("span", { class: "muted small" }, ` by ${m.author.trim()}`) : null),
+          info.mods.length > 1 ? el("span", { class: "fl-move" },
+            el("button", { class: "icon-button subtle fl-up", type: "button", title: `Move ${m.name} up`, "aria-label": `Move ${m.name} up`, disabled: i === 0, onClick: () => move(i, -1) }, icon(ICONS.chevron)),
+            el("button", { class: "icon-button subtle", type: "button", title: `Move ${m.name} down`, "aria-label": `Move ${m.name} down`, disabled: i === info.mods.length - 1, onClick: () => move(i, 1) }, icon(ICONS.chevron))) : null),
+        m.problem ? el("p", { class: "muted small" }, m.problem) : null,
+        ...m.choices.map((c) => choice(m, c)),
+        !m.choices.length && info.mods.length === 1 ? el("p", { class: "muted small" }, "This mod has no options.") : null))) : "",
+      el("div", { class: "fl-foot" },
+        el("p", { class: "muted small" }, game.custom
+          ? "A separate copy of Freelancer with its own mods. Saved games are shared between copies, and a save made with one set of mods may not load with another."
+          : "Modnip puts mods in the game's own files and keeps the originals, so turning a mod off puts them back. Big conversions like Discovery, Crossfire and HD Edition work best in a copy of their own."),
+        game.custom ? "" : button("Add a separate copy…", ICONS.plus, () => freelancerCopyDialog(), "button small")),
+    );
+  };
+  if (flInfo[game.key]) draw(flInfo[game.key]);
+  invoke<FlInfo>("freelancer_info", { key: game.key }).then((info) => { flInfo[game.key] = info; draw(info); }).catch((e) => logError("freelancer", e));
+  return card;
+}
+
+/** Another Freelancer with its own mods: a fresh copy, or one an installer already made. */
+function freelancerCopyDialog() {
+  const name = el("input", { class: "text-input", type: "text", placeholder: "Freelancer HD", maxlength: "60" }) as HTMLInputElement;
+  const shown = el("code", { class: "path" }, "Not chosen");
+  const what = el("p", { class: "muted small" }, "");
+  const note = el("p", { class: "muted small" }, "");
+  let folder = "", make = true, working = false;
+  let close = () => {};
+  const go = button("Make copy", ICONS.plus, async () => {
+    if (working) return;
+    if (!name.value.trim() || !folder) { toast("Give the copy a name and choose its folder."); return; }
+    working = true;
+    go.disabled = true;
+    if (make) note.textContent = "Copying Freelancer. This can take a few minutes.";
+    const key = await call<string>("add_freelancer_copy", { name: name.value, folder, make });
+    working = false;
+    go.disabled = false;
+    note.textContent = "";
+    if (!key) return;
+    close();
+    await refresh(true);
+    await loadIcons();
+    await selectGame(key);
+    toast(`${name.value.trim()} added`);
+  }, "button primary");
+  const kinds = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Which copy" });
+  const draw = () => {
+    kinds.replaceChildren(...([[true, "Make a new copy"], [false, "Use one I have"]] as const).map(([v, label]) => el("button", {
+      class: v === make ? "active" : "", type: "button", role: "radio", "aria-checked": String(v === make), disabled: working,
+      onClick: () => { if (working) return; make = v; folder = ""; shown.textContent = "Not chosen"; draw(); },
+    }, label)));
+    what.textContent = make
+      ? "Modnip copies the original game, without any mods, into a new folder with the copy's name. Choose where that folder goes, outside Program Files."
+      : "Choose the folder of a Freelancer that's already set up, such as one a conversion's own installer made. It has an EXE folder and a DATA folder in it.";
+    go.lastChild!.textContent = make ? "Make copy" : "Add";
+  };
+  draw();
+  close = modal("Add a separate copy of Freelancer", [
+    el("p", {}, "It gets its own place in the sidebar and its own mods, so the main game stays as it is. Saved games are shared between copies."),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), name),
+    kinds, what, shown,
+    el("div", { class: "row-buttons" }, button("Choose…", ICONS.folder, async () => {
+      const r = await open({ directory: true, title: make ? "Choose where to put the copy" : "Choose the Freelancer folder" });
+      if (typeof r !== "string") return;
+      folder = r;
+      shown.textContent = r;
+      if (!make && !name.value.trim()) name.value = r.split(/[\\/]/).filter(Boolean).pop() ?? "";
+    }, "button small")),
+    note,
+  ], [button("Cancel", null, () => close(), "button subtle"), go], { wide: true });
+}
+
 /** Games showing every mod rather than just the loadout in use's. */
 const showAllMods = new Set<string>();
 /** Minecraft: whether the mods that don't work on the version being played are unfolded. */
@@ -1698,24 +1959,29 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === HOGWARTS && game.found) parts.push(hogwartsVrCard());
   if (game.key === MINECRAFT && game.found) {
     const switcher = minecraftSwitcher(game);
     if (switcher) parts.push(switcher);
     parts.push(minecraftCard(), minecraftVrCard(game));
   }
-  if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
-    el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
+  if (game.key === BG3 && game.found) parts.push(el("p", { class: "note beta-note" }, "Turning a mod on puts its .pak file in the game's Mods folder and adds it to the game's mod list, after any mods it needs. Mods from the in-game mod manager stay as they are. Close the game before changing mods."));
+  if (isFreelancer(game) && !game.flmm && game.found) parts.push(freelancerCard(game));
+  if (game.flmm) parts.push(el("div", { class: "note flmm-note" },
+    el("p", {}, "You're using ", el("strong", {}, "Freelancer Mod Manager"), " for this game. Modnip puts the mods you turn on into its mods folder; then activate them there. Modnip can also put mods in the game by itself: deactivate them in Freelancer Mod Manager first, then switch."),
     el("div", { class: "row-buttons" }, game.flmmFound
       ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
-      : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
+      : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"),
+      button("Let Modnip do it", null, () => switchFlmm(false), "button small primary"))));
+  if (session?.key === game.key) parts.push(sessionPanel(game, session));
   parts.push(presetBar(game, d));
   const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
-  if (inUse) parts.push(loadoutPanel(game, inUse));
+  if (inUse && !inUse.session) parts.push(loadoutPanel(game, inUse));
   if (d.mods.length === 0) {
     parts.push(el("div", { class: "card empty-list" },
       el("p", { class: "empty-title" }, `No ${modWord(game)}s yet`),
       el("p", { class: "empty-body" }, game.sources.length
-        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : `Find some in Browse ${modWord(game)}s, drag a zip here, or use Add zip.`)
+        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : game.key === BG3 ? "Find some in Browse mods, drag a .zip, .7z or .pak here, or use Add file." : `Find some in Browse ${modWord(game)}s, drag a zip here, or use Add zip.`)
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
       canImport(game) ? el("div", { class: "row-buttons center" }, importButton(game)) : "",
     ));
@@ -1961,7 +2227,7 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
     el("option", { value: "" }, d.presets.length ? "All mods" : "No loadouts yet"),
-    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.shared ? " · shared" : ""}`)),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.session ? " · session" : p.shared ? " · shared" : ""}`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
@@ -1981,8 +2247,11 @@ function presetBar(game: Game, d: Detail): HTMLElement {
       if (game.key === MINECRAFT && JSON.stringify(before) !== JSON.stringify(r.detail.mcTarget)) minecraftSwitched(game);
     }
   });
-  const active = d.activePreset;
+  // A session's loadout follows the session, so it isn't changed or deleted by hand.
+  const forSession = d.presets.some((p) => p.name === d.activePreset && p.session);
+  const active = forSession ? null : d.activePreset;
   const actions: HTMLElement[] = [];
+  if (game.sources.length && !game.custom && session?.key !== game.key) actions.push(button("Play with friends", ICONS.friends, () => friendsDialog(game), "button small subtle"));
   if (active && d.presetChanged) {
     actions.push(button(`Update “${active}”`, null, async () => {
       const r = await call<Changed>("save_preset", { key: game.key, name: active });
@@ -2020,7 +2289,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
   }
   return el("div", { class: "preset-bar" },
     select,
-    d.presetChanged ? el("span", { class: "changed-badge" }, "changed") : null,
+    d.presetChanged && !forSession ? el("span", { class: "changed-badge" }, "changed") : null,
     el("div", { class: "toolbar-spacer" }),
     ...actions,
   );
@@ -2050,6 +2319,7 @@ function applyChange(r: Changed) {
   const t = currentKey === MINECRAFT ? r.detail.mcTarget : null;
   if (t && mcInfo && (t.version !== mcInfo.target.version || t.loader !== mcInfo.target.loader)) loadMinecraft(true);
   if (currentKey) refreshModCheck(currentKey, true);
+  checkSessionSoon();
 }
 
 // What the mod sites say about installed mods: details, dependencies and updates.
@@ -2287,7 +2557,7 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string; description?: string; avatar?: string };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string; description?: string; avatar?: string; byProfile?: string };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
@@ -2297,6 +2567,7 @@ type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
 type CreatorInfo = {
   title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean; heading?: string;
   /** Shown in the side panel. */ summary?: string; avatar?: string;
+  /** The sharer's public profile on modnip.app: the name in its address. */ byProfile?: string;
   /** One of your own loadouts, just to look at. */ own?: boolean;
 };
 
@@ -2480,9 +2751,9 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
 function openDraft(game: Game, d: CreatorDraft, heading?: string) {
   const v = d.video;
   creatorDialog(game, {
-    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? "",
+    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? (d.byProfile ? `https://modnip.app/u/${d.byProfile}` : ""),
     videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
-    minecraft: d.minecraft, heading, summary: d.description, avatar: d.avatar,
+    minecraft: d.minecraft, heading, summary: d.description, avatar: d.avatar, byProfile: d.byProfile,
   }, Promise.resolve(d.mods));
 }
 
@@ -2499,6 +2770,7 @@ function sharedLoadoutDialog(game: Game) {
   const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("loadouts", e); };
   const show = (d: CreatorDraft) => { close(); openDraft(game, d); };
   const read = button("Open", null, async () => {
+    if (/\/s\/[0-9a-z]{10}\b|^modnip:\/\/session\//i.test(input.value.trim())) { close(); openSession(input.value); return; }
     busy(true, "Reading the loadout…");
     try { show(await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value })); }
     catch (e) { await fail(e); }
@@ -2536,6 +2808,14 @@ async function shareLoadoutDialog(game: Game, name: string) {
   if (!info) return;
   const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
   field.addEventListener("focus", () => field.select());
+  const post = button("Post to Discord", null, async () => {
+    if (!(await invoke<string | null>("get_discord_webhook").catch(() => null))) { close(); openSettings("channel"); return; }
+    post.disabled = true;
+    const ok = await call("post_loadout_to_discord", { key: game.key, name, link: info.link }) !== undefined;
+    post.disabled = ok;
+    if (ok) { post.textContent = "Posted"; toast("Posted to your Discord channel"); }
+  }, "button small") as HTMLButtonElement;
+  post.title = "Posts the loadout as a card in the channel set in Settings → Discord channel";
   const close = modal(`Share “${name}”`, [
     el("p", {}, `Send this link to a friend. It opens a page showing the loadout's ${plural(info.included, "mod")}, with a button to open it in Modnip, where they can install the mods from their sites. No mod files are sent.`),
     el("p", { class: "muted small" }, info.short
@@ -2549,6 +2829,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
         const opened = await invoke<boolean>("open_discord").catch(() => false);
         toast(opened ? "Copied. Paste it into a chat in Discord." : "Copied. Paste it into a Discord chat.");
       }, "button small"),
+      post,
       button("Save as file…", ICONS.download, async () => {
         const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
         if (!path) return;
@@ -2565,6 +2846,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
 /** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
 async function openSharedLink(link: string) {
   if (/^modnip:\/\/signin\b/i.test(link.trim())) { finishSignin(link.trim()); return; }
+  if (/^modnip:\/\/session\b/i.test(link.trim())) { openSession(link.trim()); return; }
   if (/^modnip:\/\/(mod|download|collection|video)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
   const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
   if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
@@ -2684,6 +2966,279 @@ async function openSiteLink(link: string) {
     .catch(async (e) => ({ result: null, problem: await logError("browser link", e) }));
   if (found.result?.canInstall) resultDetails(game, found.result);
   else toast(found.result?.installNote ? `${found.result.name}: ${found.result.installNote} Download it on the site, and Modnip adds it when the download finishes.` : (found.problem ?? "Modnip couldn't find that mod."), "warn");
+}
+
+// Mod sessions: friends playing with the same mods and versions.
+
+type SessionStep = {
+  index: number; name: string; action: "ready" | "on" | "install" | "change" | "host"; source: string; id: string; version: string;
+  from: string | null; installed: string | null; auto: boolean; note: string | null; page: string; fileName: string;
+};
+type SessionPlan = { steps: SessionStep[]; extras: string[]; switchTo: string | null; switchProblem: string | null; have: number; ready: boolean };
+type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean };
+type Session = {
+  id: string; url: string; key: string; hosting: boolean; joined: boolean; host: { name: string; avatar: string }; expires: number;
+  count: number; members: SessionMember[]; mods: number; plan: SessionPlan | null; synced: boolean; loadout: string;
+  added: string[]; ended: boolean; problem: string | null; byHand: string[];
+};
+/** The session you're in, on any game. */
+let session: Session | null = null;
+/** What a sync is doing, while it runs. */
+let sessionBusy = "";
+let sessionTimer = 0;
+
+function setSession(next: Session | null) {
+  const before = session;
+  if (JSON.stringify(before) === JSON.stringify(next)) return;
+  session = next;
+  if (before && next && before.id === next.id && !next.hosting) {
+    if (next.ended && !before.ended) toast(`${next.host.name} ended the session, or its 24 hours are up.`, "warn");
+    else if (before.plan?.ready && next.plan && !next.plan.ready && !sessionBusy) toast("Your mods don't match the session any more. Sync to match again.", "warn");
+  }
+  if (before?.id !== next?.id) renderSidebar();
+  drawSession();
+}
+
+/** Redraw just the session's panel, so nothing else on the page (or a window over it) is disturbed. */
+function drawSession() {
+  const game = games.find((g) => g.key === currentKey);
+  const old = document.getElementById("session-panel");
+  if (old && game && session?.key === game.key) { old.replaceWith(sessionPanel(game, session)); return; }
+  const wanted = !!game && session?.key === game.key && tab === "installed";
+  if (!!old !== wanted) renderMain();
+}
+
+/** Look at the session again: who's ready, and whether the mods still match. */
+async function checkSession() {
+  clearTimeout(sessionTimer);
+  if (!sessionBusy) {
+    const next = await invoke<Session | null>("check_session").catch(async (e) => { await logError("session", e); return session; });
+    // A sync or leaving may have started meanwhile, and knows better.
+    if (!sessionBusy) setSession(next);
+  }
+  clearTimeout(sessionTimer);
+  if (session && !session.ended) sessionTimer = window.setTimeout(checkSession, document.hidden ? 60_000 : 15_000);
+}
+
+/** Soon after something changed here, rather than at the next look. */
+function checkSessionSoon() {
+  if (!session || session.ended) return;
+  clearTimeout(sessionTimer);
+  sessionTimer = window.setTimeout(checkSession, 1500);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkSessionSoon(); });
+listen<{ done: number; total: number; name: string }>("session-progress", (e) => {
+  sessionBusy = `Getting ${e.payload.name} (${e.payload.done + 1} of ${e.payload.total})…`;
+  drawSession();
+}).catch(() => {});
+
+/** "3 to install, 1 to change to Ann's version, 2 to turn off" */
+function planSummary(p: SessionPlan, host: string): string {
+  const count = (a: SessionStep["action"]) => p.steps.filter((s) => s.action === a).length;
+  const parts = [
+    p.switchTo && `switch to ${p.switchTo}`,
+    count("install") && `${count("install")} to install`,
+    count("change") && `${count("change")} to change to ${host}'s version`,
+    count("on") && `${count("on")} to turn on`,
+    p.extras.length && `${p.extras.length} to turn off`,
+    count("host") && `${count("host")} to get from ${host}`,
+  ].filter(Boolean) as string[];
+  const text = parts.join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** What a sync can do by itself. */
+const canSync = (p: SessionPlan) => !p.switchProblem && (p.steps.some((s) => s.auto || s.action === "on") || p.extras.length > 0 || !!p.switchTo);
+
+/** The changes one by one: install, change version, turn on, turn off, and what has to be got by hand. */
+function planRows(game: Game, s: Session, p: SessionPlan): HTMLElement {
+  const host = s.host.name;
+  const row = (name: string, what: string, note?: string | null, action?: HTMLElement | null) => el("li", { class: "session-step" },
+    el("div", { class: "session-step-main" }, el("strong", {}, name), note ? el("div", { class: "muted small" }, note) : null),
+    el("span", { class: "muted small session-step-what" }, what), action ?? null);
+  const label = (x: SessionStep) => x.action === "install" ? `Install${x.version ? ` ${x.version}` : ""}`
+    : x.action === "change" ? (x.from && x.version ? `${x.from} → ${x.version}` : `Change to ${host}'s version`)
+    : x.action === "on" ? "Turn on" : `Get from ${host}`;
+  const steps = p.steps.filter((x) => x.action !== "ready").map((x) => row(x.name, label(x), x.note,
+    s.joined && x.page && !x.auto && (x.action === "install" || x.action === "change") ? button("Open page", ICONS.arrow, () => getByHand(game, x), "button small") : null));
+  return el("ul", { class: "session-steps" },
+    p.switchTo ? row("Minecraft", `Switch to ${p.switchTo}`, p.switchProblem) : null,
+    ...steps,
+    ...p.extras.map((n) => row(n, "Turn off", `Not in ${host}'s session. It comes back on when you leave.`)));
+}
+
+/** A mod only its site can give: open the page on the host's version, and add that file when it arrives. */
+async function getByHand(game: Game, x: SessionStep) {
+  if (await call("watch_download", { key: game.key, source: x.source, id: x.id, name: x.name, file: x.fileName || null, loadout: null }) !== undefined)
+    toast(`Watching Downloads for ${x.name}${x.version ? ` ${x.version}` : ""}`);
+  call("open_page", { url: x.page });
+}
+
+function sessionPanel(game: Game, s: Session): HTMLElement {
+  const host = s.host.name || "your friend";
+  const face = (m: { name: string; avatar: string }) => m.avatar ? el("img", { class: "lv-avatar small", src: m.avatar, alt: "" }) : null;
+  const people = s.members.map((m) => el("li", { class: `session-person${m.ready ? " ready" : ""}` }, face(m), el("span", {}, m.you ? "You" : m.name),
+    el("span", { class: "session-person-state" }, m.host ? "Host" : m.ready ? "Ready" : m.have === null ? "Not synced" : `${m.have} of ${s.mods}`)));
+  const others = s.members.filter((m) => !m.host);
+  const meta = [plural(s.mods, "mod"), s.expires ? `until ${new Date(s.expires).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""].filter(Boolean).join(" · ");
+  const body: (HTMLElement | null)[] = [];
+  const actions: HTMLElement[] = [];
+  const p = s.plan;
+  if (s.ended) {
+    body.push(el("p", {}, s.hosting ? "This session has ended." : s.synced ? "This session has ended. Leave it to put your own mods back." : "This session has ended."));
+  } else if (sessionBusy) {
+    body.push(el("p", { class: "session-status", role: "status" }, sessionBusy));
+  } else if (s.hosting) {
+    body.push(el("p", {}, !others.length ? "Send the link to your friends. They get the same mods and versions as you."
+      : others.every((m) => m.ready) ? "Everyone's ready." : `${others.filter((m) => m.ready).length} of ${plural(others.length, "friend")} ready.`,
+      " If you change your mods, they're asked to sync again."));
+    if (s.byHand.length) body.push(el("p", { class: "note small" }, `Send these to your friends yourself, since they aren't from a mod site: ${s.byHand.join(", ")}.`));
+    if (s.url) actions.push(button("Copy link", ICONS.share, () => copySessionLink(game, s), "button small primary"));
+  } else if (p?.ready) {
+    body.push(el("p", { class: "session-status ok" }, `You're ready: same mods and versions as ${host}.`));
+  } else if (p) {
+    body.push(el("p", { class: "session-status" }, `${planSummary(p, host)}.`));
+    if (p.switchProblem) body.push(el("p", { class: "note small" }, p.switchProblem));
+    body.push(el("details", { class: "session-details", open: s.synced }, el("summary", {}, "See the changes"), planRows(game, s, p)));
+    if (canSync(p)) actions.push(button("Sync", ICONS.sync, () => syncSession(game), "button small primary", !game.found));
+  }
+  if (s.problem) body.push(el("p", { class: "note small" }, s.problem));
+  actions.push(button(s.ended && (s.hosting || !s.synced) ? "Close" : s.hosting ? "End session" : "Leave", null, () => leaveSession(s), "button small subtle", !!sessionBusy));
+  return el("section", { id: "session-panel", class: "card session-panel", "aria-label": "Mod session" },
+    el("div", { class: "session-head" }, icon(ICONS.friends),
+      el("div", { class: "session-title" }, el("strong", {}, s.hosting ? "Your mod session" : `Session with ${host}`), el("span", { class: "muted small" }, meta)),
+      el("div", { class: "session-actions" }, ...actions)),
+    people.length ? el("ul", { class: "session-people" }, ...people) : null,
+    ...body);
+}
+
+async function copySessionLink(game: Game, s: Session) {
+  await navigator.clipboard.writeText(`Play ${game.name} with my mods (${plural(s.mods, "mod")}). Join in Modnip:\n${s.url}`);
+  toast("Copied. Paste it into a Discord chat.");
+}
+
+/** Get the host's mods and turn the session's loadout on. */
+async function syncSession(game: Game) {
+  if (sessionBusy) return;
+  sessionBusy = "Comparing your mods…";
+  drawSession();
+  const r = await call<{ changed: Changed; view: Session | null }>("sync_session");
+  sessionBusy = "";
+  if (r) {
+    session = r.view;
+    if (currentKey === game.key) applyChange(r.changed); else r.changed.warnings.forEach((w) => toast(w, "warn"));
+    if (game.key === MINECRAFT && currentKey === MINECRAFT) loadMinecraft(true);
+    const p = session?.plan;
+    if (p?.ready) toast("You're ready to play");
+    else if (p) toast(`Synced. Still to do: ${planSummary(p, session!.host.name)}.`, "warn");
+  }
+  drawSession();
+  checkSessionSoon();
+}
+
+/** A download for the session arrived: turn it on, if the session's loadout is in use. */
+async function sessionDownload(key: string) {
+  if (session?.key !== key || session.hosting || !session.synced || sessionBusy) return;
+  await checkSession();
+  const game = games.find((g) => g.key === key);
+  if (game && session?.plan?.steps.some((s) => s.action === "on")) await syncSession(game);
+}
+
+async function leaveSession(s: Session) {
+  let keep = true;
+  if (s.hosting) {
+    if (!s.ended && !(await confirmDialog("End this session?", "Your friends are told it has ended, and the link stops working. Your mods stay as they are.", "End session"))) return;
+  } else if (s.added.length) {
+    const c = await choiceDialog("Leave this session?", `Your own mods go back to how they were. The session added ${plural(s.added.length, "mod")} you didn't have: ${s.added.join(", ")}. Keep ${s.added.length === 1 ? "it, turned off" : "them, turned off"}?`,
+      [["cancel", "Cancel"], ["remove", s.added.length === 1 ? "Delete it" : "Delete them"], ["keep", s.added.length === 1 ? "Keep it" : "Keep them"]]);
+    if (c !== "keep" && c !== "remove") return;
+    keep = c === "keep";
+  } else if (!s.ended && !(await confirmDialog("Leave this session?", s.synced ? "Your own mods go back to how they were." : "Your mods stay as they are.", "Leave"))) return;
+  sessionBusy = s.hosting ? "Ending the session…" : "Putting your mods back…";
+  drawSession();
+  const r = await call<Changed>("leave_session", { keep });
+  sessionBusy = "";
+  if (!r) { drawSession(); return; }
+  clearTimeout(sessionTimer);
+  session = null;
+  if (currentKey === s.key) { applyChange(r); if (s.key === MINECRAFT) loadMinecraft(true); } else r.warnings.forEach((w) => toast(w, "warn"));
+  renderSidebar();
+  toast(s.hosting ? "Session ended" : "You left the session");
+}
+
+/** Start a session with your mods, or join a friend's from its link. */
+function friendsDialog(game: Game) {
+  if (session) { toast("Leave the session you're in first.", "warn"); return; }
+  const box = el("div", {});
+  const draw = () => {
+    if (!discord) {
+      box.replaceChildren(
+        el("p", {}, "Sessions use Sign in with Discord, so everyone can see who's in and who's ready. Modnip only gets your Discord username and picture."),
+        el("div", { class: "row-buttons" }, button("Sign in with Discord", null, async () => {
+          if (await call("start_discord_signin") !== undefined) toast("Finish signing in in your browser. It comes back to Modnip by itself.");
+        }, "button primary")));
+      return;
+    }
+    const on = detail?.mods.filter((m) => m.enabled).length ?? 0;
+    const status = el("p", { class: "muted small", role: "status" }, "");
+    const start = button("Start a session", ICONS.friends, async () => {
+      start.disabled = true;
+      status.textContent = "Checking your mods' exact versions. The first time can take a minute…";
+      try {
+        session = await invoke<Session>("start_session", { key: game.key });
+        close(); renderSidebar(); renderMain(); copySessionLink(game, session); checkSessionSoon();
+      } catch (e) { status.textContent = await logError("session", e); start.disabled = false; }
+    }, "button primary", !on || !game.found);
+    const link = el("input", { class: "text-input", type: "text", spellcheck: "false", placeholder: "https://modnip.app/s/…", "aria-label": "Session link" }) as HTMLInputElement;
+    const join = () => { if (link.value.trim()) { close(); openSession(link.value); } };
+    link.addEventListener("keydown", (e) => { if (e.key === "Enter") join(); });
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "Start one"),
+      el("p", {}, on ? `Friends who join get the ${plural(on, "mod")} you have on now, in the same versions.` : `Turn on the ${game.name} mods you want to play with first.`),
+      el("div", { class: "row-buttons" }, start), status,
+      el("h3", { class: "section-title" }, "Join a friend's"),
+      el("p", {}, "Paste the link they sent you. You see what would change before anything does."),
+      el("div", { class: "session-join" }, link, button("Look", null, join)),
+      el("p", { class: "muted small" }, "modnip.app keeps the session's mod list and who's in it for up to 24 hours. No mod files are sent."));
+  };
+  draw();
+  const redraw = () => { if (box.isConnected) draw(); };
+  document.addEventListener("account-changed", redraw);
+  const close = modal(`Play ${game.name} with friends`, [box], [], { onClose: () => document.removeEventListener("account-changed", redraw) });
+}
+
+/** A session link: show whose it is and what would change, then join. */
+async function openSession(link: string) {
+  if (!discord) {
+    const c = await choiceDialog("Sign in to join", "Sessions use Sign in with Discord, so your friends can see you're in and ready. Sign in, then open the link again.", [["no", "Not now"], ["yes", "Sign in with Discord"]]);
+    if (c === "yes" && await call("start_discord_signin") !== undefined) toast("Finish signing in in your browser, then open the session link again.");
+    return;
+  }
+  toast("Looking at the session…");
+  const s = await call<Session>("look_at_session", { input: link });
+  if (!s) return;
+  const game = games.find((g) => g.key === s.key);
+  if (!game) return;
+  await selectGame(s.key);
+  tab = "installed"; renderMain();
+  if (s.joined || s.hosting) { setSession(s); return; }
+  const p = s.plan!;
+  const status = el("p", { class: "muted small", role: "status" }, "");
+  const join = button(canSync(p) ? "Join and sync" : "Join", null, async () => {
+    join.disabled = true;
+    try {
+      session = await invoke<Session>("join_session", { id: s.id });
+      close(); renderSidebar(); renderMain();
+      if (session.plan && canSync(session.plan)) syncSession(game); else checkSessionSoon();
+    } catch (e) { status.textContent = await logError("session", e); join.disabled = false; }
+  }, "button primary", !game.found);
+  const close = modal(`Play ${game.name} with ${s.host.name}`, [
+    el("p", {}, `${plural(s.mods, "mod")}, ${s.count === 1 ? `just ${s.host.name} so far` : `${s.count} people in it`}. `, p.ready ? "You already have the same mods and versions." : `To match: ${planSummary(p, s.host.name).replace(/^./, (c) => c.toLowerCase())}.`),
+    p.ready ? null : planRows(game, s, p),
+    el("p", { class: "muted small" }, `This makes a separate loadout for the session. Your own versions and loadouts aren't changed, and come back when you leave. The others see your Discord name, picture and whether you're ready.`),
+    game.found ? null : el("p", { class: "note" }, `${game.name} isn't installed on this PC.`),
+    status,
+  ], [button("Cancel", null, () => close()), join], { wide: true });
 }
 
 /** Before opening a mod's page to download it by hand, offer to watch Downloads for it. */
@@ -2820,7 +3375,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     delete status.dataset.busy;
     if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
     const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null, shared: !!info.shared,
-      description: info.summary ?? null, by: info.shared ? info.creator || null : null });
+      description: info.summary ?? null, by: info.shared ? info.creator || null : null, byProfile: info.shared ? info.byProfile || null : null });
     if (r) {
       detail = r.detail;
       close();
@@ -2856,7 +3411,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     ),
   );
   // Who put it together: the creator, you, or Modnip until shared loadouts have accounts.
-  const curator = info.own ? { name: myName() || "You", avatar: myPicture() ?? "", url: "" }
+  const curator = info.own ? { name: myName() || "You", avatar: myPicture() ?? "", url: myPage() }
     : info.creator ? { name: info.creator, avatar: info.avatar ?? "", url: info.creatorUrl }
     : { name: "Modnip", avatar: "/brand/icon.png", url: "" };
   const curatorImg = curator.avatar ? el("img", { class: "lv-avatar", src: curator.avatar, alt: "" }) : el("div", { class: "lv-avatar lv-initial" }, curator.name.slice(0, 1).toUpperCase());
@@ -3271,7 +3826,9 @@ async function openProfileCard() {
         named[0] ? el("p", { class: "muted small profile-stats" }, "Most modded: ", el("strong", {}, named[0].game.name)) : null),
       el("div", { class: "profile-panel profile-menu" },
         el("button", { type: "button", onClick: editProfile }, icon(ICONS.pencil), "Edit profile"),
-        el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts")),
+        el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts"),
+        discord ? el("button", { type: "button", onClick: () => { close(); sharedLinksDialog(); } }, icon(ICONS.share), "Your shared links") : null,
+        myPage() ? el("button", { type: "button", onClick: () => { close(); call("open_page", { url: myPage() }); } }, icon(ICONS.globe), "Your public profile") : null),
     ),
   );
   // Just above you, at the bottom of the sidebar.
@@ -3291,6 +3848,132 @@ function myLoadouts(list: { key: string; game: Game; loadouts: string[] }[]) {
       el("div", { class: "my-loadouts-list" }, ...g.loadouts.map((n) => el("button", { class: "button small subtle", type: "button", title: `Open ${g.game.name}`, onClick: () => { close(); selectGame(g.key); } }, n)))))
     : [el("p", { class: "muted" }, "No loadouts yet. Save one from a game's Installed tab.")],
   [button("Close", null, () => close(), "button primary")]);
+}
+
+type SharedLink = { id: string; url: string; name: string; game: string; mods: number; description: string; hidden: boolean; shared: number; edited: number };
+
+/** The loadouts you've shared while signed in with Discord: copy, open, edit or delete each one. */
+async function sharedLinksDialog() {
+  const body = el("div", { class: "shared-links" }, el("p", { class: "muted" }, "Asking modnip.app…"));
+  modal("Your shared links", [
+    el("p", { class: "muted small" }, "Loadouts you've shared while signed in with Discord. Changing one keeps its link. It can take a minute for everyone to see a change."),
+    body,
+  ], [], { wide: true });
+  let links: SharedLink[];
+  try { links = await invoke<SharedLink[]>("shared_links"); }
+  catch (e) { body.replaceChildren(el("p", { class: "note warn small" }, await logError("shared links", e))); return; }
+  const change = (l: SharedLink, now?: SharedLink) => { links = now ? links.map((x) => (x.id === l.id ? now : x)) : links.filter((x) => x.id !== l.id); draw(); };
+  const row = (l: SharedLink) => {
+    const game = games.find((g) => g.key === l.game);
+    const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
+    const facts = [game?.name ?? l.game, plural(l.mods, "mod"), l.shared ? `Shared ${day(l.shared)}` : "", l.edited ? `Changed ${day(l.edited)}` : "", l.hidden && myPage() ? "Not on your profile" : ""];
+    return el("div", { class: "shared-link", "data-id": l.id },
+      game ? thumb(game, "profile-game-icon") : el("span", {}),
+      el("div", { class: "shared-link-text" },
+        el("strong", {}, l.name),
+        el("div", { class: "muted small" }, facts.filter(Boolean).join(" · ")),
+        l.description ? el("div", { class: "small" }, l.description) : null),
+      el("div", { class: "shared-link-actions" },
+        button("Copy link", null, async () => { await navigator.clipboard.writeText(l.url); toast("Link copied"); }, "button small"),
+        iconButton("Open its page", ICONS.globe, () => call("open_page", { url: l.url }), "icon-button subtle"),
+        iconButton("Edit", ICONS.pencil, () => editSharedLink(l, (now) => change(l, now)), "icon-button subtle"),
+        iconButton("Delete", ICONS.trash, async () => {
+          const c = await choiceDialog(`Delete “${l.name}”?`, "Its link stops working for everyone. Your own loadout in Modnip stays, and so do copies friends have already saved.", [["no", "Cancel"], ["yes", "Delete link"]]);
+          if (c !== "yes" || await call("delete_shared_link", { id: l.id }) === undefined) return;
+          change(l); toast("Shared link deleted");
+        }, "icon-button subtle")));
+  };
+  const draw = () => body.replaceChildren(...(links.length ? links.map(row) : [el("p", { class: "muted" }, "Nothing here yet. Loadouts you share while signed in show up here.")]));
+  draw();
+}
+
+/** Change a shared loadout: its name, description, mods, and whether it's on your public profile. */
+async function editSharedLink(l: SharedLink, done: (now: SharedLink) => void) {
+  const mine = (await call<ProfileCard>("profile_card"))?.games.find((g) => g.key === l.game)?.loadouts ?? [];
+  const name = el("input", { class: "text-input", type: "text", maxlength: "80", value: l.name, "aria-label": "Name" }) as HTMLInputElement;
+  const about = el("textarea", { class: "input report-text", rows: "3", maxlength: "300", "aria-label": "Description" }) as HTMLTextAreaElement;
+  about.value = l.description;
+  const mods = el("select", { class: "select", "aria-label": "Mods" },
+    el("option", { value: "" }, `Keep the ${plural(l.mods, "mod")} it has`),
+    ...mine.map((n, i) => el("option", { value: String(i) }, `Use the mods in “${n}”`))) as HTMLSelectElement;
+  const onProfile = el("input", { type: "checkbox" }) as HTMLInputElement;
+  onProfile.checked = !l.hidden;
+  const saveButton = button("Save", null, async () => {
+    if (!name.value.trim()) { name.focus(); return; }
+    saveButton.disabled = true;
+    const now = await call<SharedLink>("change_shared_link", { id: l.id, name: name.value, description: about.value, hidden: !onProfile.checked, modsFrom: mods.value ? [l.game, mine[Number(mods.value)]] : null });
+    saveButton.disabled = false;
+    if (now) { close(); done(now); toast("Shared loadout changed"); }
+  }, "button primary") as HTMLButtonElement;
+  const close = modal("Edit shared loadout", [
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), name),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Description"), about),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Mods"), mods),
+    el("p", { class: "muted small" }, "Mods added from a zip or folder are left out, as when sharing."),
+    el("label", { class: "check-row" }, onProfile, el("span", {}, "Show it on your public profile, when that's on")),
+  ], [button("Cancel", null, () => close()), saveButton]);
+}
+
+/** Settings → Profile, while signed in: your shared links, and your public profile page. */
+function publicProfileSection(): HTMLElement {
+  const box = el("div", {});
+  const draw = () => {
+    if (!discord) { box.replaceChildren(); return; }
+    const on = !!publicProfile?.on;
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "On modnip.app"),
+      el("div", { class: "row-buttons" }, button("Your shared links…", ICONS.share, () => sharedLinksDialog(), "button small")),
+      switchRow("Public profile page", on, async (want) => {
+        if (want) {
+          const c = await choiceDialog("Turn on your public profile?", `Anyone can open modnip.app/u/${discord!.username.toLowerCase()}. It shows your Discord name, username and picture, your About you line, and every loadout you've shared while signed in. To keep one off it, use Edit in Your shared links first. You can turn the page off at any time.`, [["no", "Cancel"], ["yes", "Turn on"]]);
+          if (c !== "yes") return false;
+        }
+        const p = await call<PublicProfile>("set_public_profile", { on: want });
+        if (!p) return false;
+        publicProfile = p; document.dispatchEvent(new Event("public-profile-changed"));
+        toast(p.on ? "Your public profile is on" : "Your public profile is off");
+        return true;
+      }, "A page with your name, picture and shared loadouts. Curated by links to it on loadouts you share. Off unless you turn it on."),
+      ...(on ? [el("div", { class: "row-buttons" },
+        button("Open your page", ICONS.globe, () => call("open_page", { url: publicProfile!.url }), "button small"),
+        button("Copy its link", null, async () => { await navigator.clipboard.writeText(publicProfile!.url); toast("Link copied"); }, "button small subtle"))] : []));
+  };
+  draw();
+  const redraw = () => {
+    if (box.isConnected) { draw(); return; }
+    for (const e of ["account-changed", "public-profile-changed"]) document.removeEventListener(e, redraw);
+  };
+  for (const e of ["account-changed", "public-profile-changed"]) document.addEventListener(e, redraw);
+  return box;
+}
+
+/** Settings → Discord channel: the webhook that Share → Post to Discord posts through. */
+function discordChannelPane(): HTMLElement {
+  const box = el("div", {});
+  const draw = async () => {
+    const hint = await invoke<string | null>("get_discord_webhook").catch(() => null);
+    const input = el("input", { class: "text-input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "https://discord.com/api/webhooks/…", "aria-label": "Webhook address" }) as HTMLInputElement;
+    const error = el("p", { class: "key-error", role: "alert" });
+    const add = button("Save", null, async () => {
+      error.textContent = ""; add.disabled = true;
+      try {
+        const name = await invoke<string>("set_discord_webhook", { url: input.value });
+        toast(name ? `Webhook “${name}” saved` : "Webhook saved"); draw();
+      } catch (e) { error.textContent = await logError("discord", e); add.disabled = false; }
+    }, "button primary") as HTMLButtonElement;
+    input.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") add.click(); });
+    box.replaceChildren(hint
+      ? el("div", { class: "key-row" }, el("span", { class: "key-status ok" }, `Webhook saved: ${hint}`),
+        button("Remove", null, async () => { if (await call("delete_discord_webhook") !== undefined) { toast("Webhook removed"); draw(); } }, "button small subtle"))
+      : el("div", {}, el("div", { class: "key-row" }, input, add), error));
+  };
+  draw();
+  return el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Post loadouts to a channel"),
+    el("p", { class: "muted small" }, "Share → Post to Discord posts a loadout as a card in one channel, with its mods and an Open in Modnip link. Modnip only posts when you press it."),
+    box,
+    el("p", { class: "muted small" }, "In Discord, open the channel's settings → Integrations → Webhooks, make a webhook, choose Copy Webhook URL and paste it here. You need the Manage Webhooks permission in that server."),
+    el("p", { class: "muted small" }, "Anyone with the address can post in that channel, so Modnip keeps it with your API keys on this PC and doesn't show it again."));
 }
 
 /** The browser handed back to Modnip after Discord: finish signing in. */
@@ -3327,7 +4010,7 @@ function accountSection(): HTMLElement {
           discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Signed out");
         }, "button small"),
         button("Delete account…", null, async () => {
-          if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
+          if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account, public profile and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link; to stop that, delete them in Your shared links first. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
           if (await call("delete_discord_account") === undefined) return;
           discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Account deleted");
         }, "button small danger")));
@@ -3437,12 +4120,16 @@ function profilePane(): HTMLElement {
   const bioInput = el("input", { class: "text-input", type: "text", maxlength: "120", value: profile.bio, placeholder: "One line about you", "aria-label": "About you" }) as HTMLInputElement;
   bioInput.addEventListener("change", async () => {
     const v = bioInput.value.trim();
-    if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) { profile.bio = v; toast(v ? "Saved" : "Removed"); }
+    if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) {
+      profile.bio = v; toast(v ? "Saved" : "Removed");
+      if (publicProfile?.on) publicProfile = (await call<PublicProfile>("set_public_profile", { on: true })) ?? publicProfile;
+    }
   });
   bioInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") bioInput.blur(); });
   return el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Discord"),
     accountSection(),
+    publicProfileSection(),
     identity,
     el("h3", { class: "section-title" }, "Profile card"),
     el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About you"), bioInput),
@@ -3568,6 +4255,7 @@ async function openSettings(start = "themes") {
     list,
     )],
     profile: ["Profile", profilePane()],
+    channel: ["Discord channel", discordChannelPane()],
     extension: ["Browser extension", extensionPane()],
     folders: ["Folders", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Global mods folder"),
@@ -3787,7 +4475,7 @@ function gameSettings(game: Game) {
     artworkSection(game.key, () => headIcon.replaceChildren(thumb(game, "game-thumb"))),
     el("h3", { class: "section-title" }, "Where mods are kept"),
     el("code", { class: "path" }, d.modsDir),
-    el("p", { class: "muted" }, "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
+    el("p", { class: "muted" }, isFreelancer(game) && !game.flmm ? "Mods stay here whether they're on or off. The ones you turn on are copied into the game." : "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
     el("div", { class: "row-buttons" },
       button("Move to another folder…", ICONS.folder, async () => {
         const picked = await open({ directory: true, title: `Choose where to keep ${game.name} mods` });
@@ -3801,12 +4489,22 @@ function gameSettings(game: Game) {
       }, "button small subtle") : "",
     ),
   ];
-  if (game.found) {
+  if (isFreelancer(game) && !game.flmm) {
+    // No mods folder to choose: mods go into the game's own files.
+    if (game.found) body.push(
+      el("h3", { class: "section-title" }, "How mods go in"),
+      el("p", { class: "muted" }, "Freelancer has no mods folder, so Modnip changes the game's own files. It keeps the original of each one in the game's “Modnip originals” folder and puts it back when you turn the mod off."),
+      el("code", { class: "path" }, game.installDir ?? ""),
+      game.custom ? "" : el("div", { class: "row-buttons" }, button("Use Freelancer Mod Manager instead", null, async () => { if (await switchFlmm(true)) close(); }, "button small subtle")),
+    );
+  } else if (game.found) {
     body.push(
       el("h3", { class: "section-title" }, "Game's mods folder"),
-      el("p", { class: "muted" }, game.key === "freelancer"
+      el("p", { class: "muted" }, game.flmm
         ? "Freelancer Mod Manager's mods folder. Mods you turn on are linked here, then activated in FLMM."
-        : "The folder the game loads mods from. Mods you turn on are linked here."),
+        : game.key === BG3
+          ? "The folder the game loads .pak files from. Its mod list, modsettings.lsx, is in PlayerProfiles\\Public beside it."
+          : "The folder the game loads mods from. Mods you turn on are linked here."),
       el("code", { class: "path" }, game.targetDir ?? "Not found"),
       el("div", { class: "row-buttons" },
         button("Change…", ICONS.folder, async () => {
@@ -3845,7 +4543,7 @@ function gameSettings(game: Game) {
   if (game.custom) {
     body.push(
       el("h3", { class: "section-title" }, "Remove game"),
-      el("p", { class: "muted" }, "Takes the game out of Modnip and turns its mods off. The mods themselves stay in Modnip's folder."),
+      el("p", { class: "muted" }, isFreelancer(game) ? `Takes this copy out of Modnip and turns its mods off. The copy itself stays in ${game.installDir}, and its mods stay in Modnip's folder.` : "Takes the game out of Modnip and turns its mods off. The mods themselves stay in Modnip's folder."),
       el("div", { class: "row-buttons" }, button("Remove this game", ICONS.trash, async () => {
         if (!await confirmDialog(`Remove ${game.name}?`, "Its mods are turned off and the game leaves the sidebar. The mod files stay in Modnip's mods folder.", "Remove")) return;
         const kept = await call<string>("remove_custom_game", { key: game.key });
@@ -4233,7 +4931,11 @@ async function addMod(game: Game, folder: boolean) {
     ? { directory: true, multiple: true, title: "Choose mod folders" }
     : game.key === MINECRAFT
       ? { multiple: true, title: "Choose mods, resource packs, shaders or data packs", defaultPath: downloads, filters: [{ name: "Minecraft mods (.jar) and packs (.zip)", extensions: ["jar", "zip"] }] }
-      : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
+      : game.key === BG3
+        ? { multiple: true, title: "Choose mods", defaultPath: downloads, filters: [{ name: "Mods (.zip, .7z, .pak)", extensions: ["zip", "7z", "pak"] }] }
+        : isFreelancer(game)
+        ? { multiple: true, title: "Choose mods", defaultPath: downloads, filters: [{ name: "Mods (.flmod, .zip, .7z)", extensions: ["flmod", "zip", "7z"] }] }
+        : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
   if (!picked) return;
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
 }
@@ -4273,7 +4975,7 @@ getCurrentWebview().onDragDropEvent(async (event) => {
   }
 });
 
-type NxmInstalled = { key: string; game: string; name: string; detail: Detail; warnings: string[] };
+type NxmInstalled = { key: string; game: string; name: string; detail: Detail; warnings: string[]; session: boolean };
 
 /// Install what a Nexus "Mod Manager Download" link points at. Links are handled one at a time.
 let linkQueue: Promise<void> = Promise.resolve();
@@ -4302,6 +5004,7 @@ function handleNexusLink(url: string) {
     await refresh();
     await selectGame(r.key);
     r.warnings.forEach((w) => toast(w, "warn"));
+    if (r.session) { toast(`${r.name} is here for the session`); sessionDownload(r.key); return; }
     toast(`${r.name} is installed for ${r.game} and turned on.`);
   });
 }
@@ -4315,7 +5018,7 @@ async function downloadsChanged(key: string) {
   if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
 }
 listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null; updated?: boolean }>("download-added", (e) => {
-  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
+  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key); sessionDownload(e.payload.key);
 }).catch(() => {});
 listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
 listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});
@@ -4545,6 +5248,7 @@ setInterval(runAutoUpdates, 3600_000);
   if (currentKey && hidden.has(currentKey)) currentKey = null;
   await refresh();
   loadIcons();
+  checkSession();
   if (settings && !settings.setupDone) welcome(settings);
   else checkSync();
   const link = await call<string | null>("take_pending_link");

@@ -127,13 +127,22 @@ pub async fn search(query: &str) -> Result<Vec<SearchResult>, String> {
     if let Some(id) = code {
         return Ok(maps(&[id]).await?.values().map(result).collect());
     }
-    let path = if query.is_empty() {
-        "/search/text/0?sortOrder=Rating&noodle=false&me=false&vivify=false".to_string()
-    } else {
-        format!("/search/text/0?sortOrder=Relevance&q={}", url_encode(query))
-    };
-    let v = get(&path).await?;
-    Ok(v["docs"].as_array().ok_or("BeatSaver didn't answer as expected.")?.iter().map(result).collect())
+    if query.is_empty() {
+        // BeatSaver can only list maps that do need these mods, not leave them out, so that's done here.
+        let mut top = Vec::new();
+        for page in 0..3 {
+            top.extend(page_of(&format!("/search/text/{page}?sortOrder=Rating")).await?.iter().filter(|m| needs(m).is_empty()).map(result));
+            if top.len() >= 25 { break; }
+        }
+        top.truncate(25);
+        return Ok(top);
+    }
+    Ok(page_of(&format!("/search/text/0?sortOrder=Relevance&q={}", url_encode(query))).await?.iter().map(result).collect())
+}
+
+async fn page_of(path: &str) -> Result<Vec<Value>, String> {
+    let v = get(path).await?;
+    v["docs"].as_array().cloned().ok_or_else(|| "BeatSaver didn't answer as expected.".into())
 }
 
 /// Maps by id. Ones BeatSaver no longer has are left out.

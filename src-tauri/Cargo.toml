@@ -25,6 +25,9 @@ serde_json = "1"
 semver = "1"
 tauri-plugin-dialog = "2"
 zip = "9.10.0"
+# Both are already part of zip; used directly to read Baldur's Gate 3's .pak files.
+flate2 = "1"
+zstd = "0.14.5"
 dirs = "7.0.0"
 png = "0.18"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
@@ -33,6 +36,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "bzip2", "ppmd"] }
+sha2 = "0.11"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

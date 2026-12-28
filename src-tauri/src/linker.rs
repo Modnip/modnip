@@ -200,7 +200,8 @@ pub fn sync_files(
                 continue;
             }
             // Still the same file (a link, a hard link, or an unchanged copy): keep it.
-            let same = is_link(&path) || fingerprint(&path) == fingerprint(source);
+            // A link has to point at this file: another mod can have one with the same name.
+            let same = if is_link(&path) { fs::read_link(&path).is_ok_and(|to| to == *source) } else { fingerprint(&path) == fingerprint(source) };
             if same {
                 present.insert(name.clone(), fingerprint(&path).unwrap_or_default());
                 continue;

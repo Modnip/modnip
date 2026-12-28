@@ -161,7 +161,7 @@ pub fn run(found: impl Fn(Found)) {
             let picked = best_match(&file, &list).map(|w| w.watch.clone());
             // Minecraft mods are single .jar files.
             let jar = file.to_lowercase().ends_with(".jar");
-            let archive = crate::service::is_archive(&path);
+            let archive = crate::service::is_archive(&path) || picked.as_ref().is_some_and(|w| crate::service::can_add(&w.key, &path));
             match picked {
                 Some(w) if jar && crate::minecraft::is_minecraft(&w.key) => {
                     list.retain(|x| !(x.watch.key == w.key && x.watch.source == w.source && x.watch.id == w.id));

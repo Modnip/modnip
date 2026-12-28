@@ -284,6 +284,12 @@ fn place_key((install, mods): &(String, String)) -> String {
     path_key(if mods.is_empty() { install } else { mods })
 }
 
+/// What the folder being played from is called in `mc_places`.
+pub fn current_place(state: &State) -> String {
+    let (dir, mods) = state.game_ref(KEY).map(|g| (g.install_dir.clone(), g.mods_target.clone())).unwrap_or_default();
+    place_key(&normal(&dir, &mods, minecraft::find_minecraft().as_deref()))
+}
+
 /// Play from another folder. The mods that are on, and the files Modnip put in the folder being
 /// left, are remembered with it and stay there; a folder used for the first time starts with
 /// no mods on. `target` is the version it plays, when that's known.

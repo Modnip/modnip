@@ -818,6 +818,23 @@ body:has(.overlay) .kofi-link { display: none; }
 .setup-foot { font-size: 12px; padding: 0 16px 12px; margin: 0; }
 .flmm-note { margin-bottom: 14px; }
 .flmm-note p { margin: 0 0 8px; }
+.fl-card { margin-bottom: 14px; padding: 14px 16px; }
+.fl-card .section-title { margin-top: 0; }
+.fl-card .note { margin: 0 0 12px; }
+.fl-mods { list-style: none; margin: 10px 0 0; padding: 0; }
+.fl-mods > li { padding: 10px 0; border-top: 1px solid var(--border); }
+.fl-mod { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.fl-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.fl-name .muted { font-weight: 400; }
+.fl-move { display: flex; }
+.fl-up svg { transform: rotate(180deg); }
+.fl-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.fl-option .select { max-width: 50%; }
+.fl-mods .check-row { margin-top: 8px; }
+.fl-foot { display: flex; align-items: center; gap: 16px; }
+.fl-mods + .fl-foot { border-top: 1px solid var(--border); padding-top: 12px; }
+.fl-foot p { flex: 1; margin: 0; }
+.fl-foot .button { flex: none; }
 
 .setup-card { margin-bottom: 14px; }
 .mc-switcher { display: flex; align-items: center; gap: 12px; padding: 10px 16px; margin-bottom: 14px; }
@@ -1366,3 +1383,34 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 .avatar-pop { position: absolute; top: calc(100% + 8px); left: 0; z-index: 20; width: 340px; max-height: 360px; overflow: auto; padding: 12px; border-radius: 12px; background: var(--surface, var(--bg)); border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); display: flex; flex-direction: column; gap: 10px; }
 .avatar-pop[hidden] { display: none; }
 .avatar-pop p { margin: 0; }
+/* Mod sessions: the panel above the mod list, and the list of changes. */
+.session-panel { padding: 14px 16px; margin: 0 0 12px; display: flex; flex-direction: column; gap: 10px; }
+.session-panel p { margin: 0; font-size: 13.5px; }
+.session-head { display: flex; align-items: center; gap: 12px; }
+.session-head > svg { width: 22px; height: 22px; color: var(--accent); flex: none; }
+.session-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.session-title strong { font-size: 16px; }
+.session-actions { display: flex; gap: 6px; flex: none; }
+.session-status.ok { color: var(--ok); font-weight: 600; }
+.session-people { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.session-person { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border-radius: 999px; background: var(--hover); font-size: 13px; }
+.session-person-state { color: var(--muted); font-size: 12px; }
+.session-person.ready .session-person-state { color: var(--ok); }
+.session-details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.session-steps { list-style: none; margin: 8px 0 0; padding: 0; max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
+.session-step { display: flex; align-items: center; gap: 12px; padding: 8px 12px; font-size: 13px; }
+.session-step + .session-step { border-top: 1px solid var(--border); }
+.session-step-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.session-step-what { flex: none; text-align: right; }
+.session-join { display: flex; gap: 8px; }
+.session-join .text-input { flex: 1; }
+.session-tag { flex: none; display: inline-flex; color: var(--accent); }
+.session-tag svg { width: 15px; height: 15px; }
+
+/* Your shared links, and links to public profiles */
+.link-button.curator-link { font-weight: 700; margin: 0; }
+.shared-links { display: grid; gap: 8px; }
+.shared-link { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.shared-link-text { overflow-wrap: anywhere; }
+.shared-link-actions { display: flex; align-items: center; gap: 4px; }
+@media (max-width: 720px) { .shared-link { grid-template-columns: 32px minmax(0, 1fr); } .shared-link-actions { grid-column: 2; } }

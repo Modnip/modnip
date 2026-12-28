@@ -129,6 +129,79 @@ pub async fn delete(token: &str) -> Result<(), String> {
     if res.status().is_success() { Ok(()) } else { Err("modnip.app couldn't delete the account. Try again later.".into()) }
 }
 
+/// A loadout you've shared, as modnip.app lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
+pub struct SharedLink {
+    pub id: String,
+    pub url: String,
+    pub name: String,
+    pub game: String,
+    pub mods: usize,
+    pub description: String,
+    /// Kept off your public profile.
+    pub hidden: bool,
+    /// When it was shared and last changed (milliseconds since 1970); 0 when not known.
+    pub shared: u64,
+    pub edited: u64,
+}
+
+/// Your public profile page on modnip.app.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublicProfile {
+    pub on: bool,
+    pub name: String,
+    pub url: String,
+    pub bio: String,
+}
+
+/// Ask modnip.app something as the signed-in account.
+async fn ask<T: serde::de::DeserializeOwned>(token: &str, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> Result<T, String> {
+    let mut req = crate::platforms::client().request(method, format!("{SITE}{path}")).bearer_auth(token).timeout(Duration::from_secs(20));
+    if let Some(b) = body { req = req.json(&b); }
+    let res = req.send().await.map_err(|_| "Couldn't reach modnip.app. Check your internet connection and try again.".to_string())?;
+    let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("Your sign-in ended. Sign in with Discord again in Settings → Profile.".into());
+    }
+    let value: serde_json::Value = res.json().await.map_err(|_| "modnip.app can't do that yet. Try again later.".to_string())?;
+    if !status.is_success() {
+        return Err(value["error"].as_str().unwrap_or("modnip.app couldn't do that. Try again later.").to_string());
+    }
+    serde_json::from_value(value).map_err(|_| "modnip.app sent something unexpected.".into())
+}
+
+pub async fn shared_links(token: &str) -> Result<Vec<SharedLink>, String> {
+    #[derive(Deserialize)]
+    struct List { loadouts: Vec<SharedLink> }
+    Ok(ask::<List>(token, reqwest::Method::GET, "/api/loadouts", None).await?.loadouts)
+}
+
+/// A loadout's id is 8 letters and digits, so it can't point anywhere else.
+fn link_path(id: &str) -> Result<String, String> {
+    if id.len() == 8 && id.bytes().all(|b| b.is_ascii_alphanumeric()) { Ok(format!("/api/loadouts/{id}")) } else { Err("That isn't a shared loadout.".into()) }
+}
+
+pub async fn change_link(token: &str, id: &str, change: serde_json::Value) -> Result<SharedLink, String> {
+    #[derive(Deserialize)]
+    struct One { loadout: SharedLink }
+    Ok(ask::<One>(token, reqwest::Method::PATCH, &link_path(id)?, Some(change)).await?.loadout)
+}
+
+pub async fn delete_link(token: &str, id: &str) -> Result<(), String> {
+    ask::<serde_json::Value>(token, reqwest::Method::DELETE, &link_path(id)?, None).await.map(|_| ())
+}
+
+pub async fn public_profile(token: &str) -> Result<PublicProfile, String> {
+    ask(token, reqwest::Method::GET, "/api/profile", None).await
+}
+
+pub async fn set_public_profile(token: &str, on: bool, bio: &str) -> Result<PublicProfile, String> {
+    ask(token, reqwest::Method::PUT, "/api/profile", Some(serde_json::json!({ "on": on, "bio": bio }))).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,6 +34,12 @@ pub struct Preset {
     /// For a shared loadout: the display name of who shared it, if they set one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// Made for a mod session: it goes when you leave, and isn't backed up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
+    /// Their public profile on modnip.app, if it was on: the name in modnip.app/u/<name>.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by_profile: String,
 }
 
 /// Where an installed mod came from, so the app can tell which version you have.
@@ -45,6 +51,9 @@ pub struct Origin {
     /// The site's id for it: a mod id, "modId:fileId", or Thunderstore's "Owner-Name".
     pub id: String,
     pub version: String,
+    /// The site's id for the exact file, when known and not part of `id`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// Minecraft: the version of the mod kept for each Minecraft version and loader ("1.21.4-fabric").
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, String>,
@@ -88,10 +97,20 @@ pub struct GameState {
     /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
     /// with each one's size and modified time, so only files still as Modnip left them are removed.
     pub placed: BTreeMap<String, String>,
+    /// Baldur's Gate 3: ids of the mods Modnip added to the game's own mod list (see bg3.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<String>,
     /// Minecraft: what's on in each other folder it's played from (see mcinstances.rs), by folder;
     /// "" is the launcher's own .minecraft. The one in use is in the fields above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mc_places: BTreeMap<String, McPlace>,
+    /// Freelancer: its mods go through Freelancer Mod Manager instead of straight into the game.
+    /// None until its mods are first used here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flmm: Option<bool>,
+    /// Freelancer: what's chosen in each mod's options, by mod: option to item.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mod_options: BTreeMap<String, BTreeMap<i64, i64>>,
     /// Artwork chosen for this game ("icon", "hero", "logo"), instead of the usual pictures.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub art: crate::artwork::Picks,
@@ -139,6 +158,9 @@ pub struct State {
     pub discord: Option<crate::account::Account>,
     /// Settings → Profile (experimental): show your profile in the sidebar. Off by default.
     pub profile_card: bool,
+    /// The mod session you're in, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::session::Current>,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -159,7 +181,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false, session: None }
     }
 }
 

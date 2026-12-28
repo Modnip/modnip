@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -65,6 +65,8 @@ pub struct GameStatus {
     pub can_play: bool,
     /// Added by hand, so it can be removed.
     pub custom: bool,
+    /// Freelancer: mods go through Freelancer Mod Manager rather than straight into the game.
+    pub flmm: bool,
     /// Freelancer: Freelancer Mod Manager's program was found, so it can be opened.
     pub flmm_found: bool,
     pub launch_hint: Option<LaunchHint>,
@@ -98,6 +100,10 @@ pub struct PresetInfo {
     pub description: String,
     /// Who shared it, for a shared loadout.
     pub by: Option<String>,
+    /// Made for a mod session.
+    pub session: bool,
+    /// The address of their public profile, if it was on.
+    pub by_url: String,
 }
 
 /// Everything the game page shows below the header.
@@ -137,13 +143,29 @@ fn install_dir_for(game: &Game, state: &State, installed: &HashMap<u32, Installe
     None
 }
 
+/// Freelancer (or a copy of it) whose mods Modnip puts in the game itself. Someone who already used
+/// it with Freelancer Mod Manager stays on that until they switch.
+pub fn freelancer_direct(state: &State, key: &str) -> bool {
+    use crate::freelancer;
+    if key != freelancer::KEY { return freelancer::is_copy(key) }
+    let with_flmm = state.game_ref(key).is_some_and(|g| g.flmm.unwrap_or(!g.mods_target.is_empty() || !g.links.is_empty()));
+    !with_flmm
+}
+
+/// Freelancer Mod Manager's program: next to the mods folder chosen for it, or the one Modnip finds.
+pub fn flmm_exe_for(state: &State, install_dir: Option<&Path>) -> Option<PathBuf> {
+    let chosen = state.game_ref(crate::freelancer::KEY).map(|g| PathBuf::from(&g.mods_target)).and_then(|d| games::flmm_exe(&d));
+    chosen.or_else(|| games::flmm_exe(&games::find_flmm_mods(install_dir?)?))
+}
+
 pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed>) -> GameStatus {
     let install_dir = install_dir_for(game, state, installed);
     // A game only counts as found when its install folder is known, even if its
     // mods live under Documents (like FS22).
-    let chosen = state.game_ref(game.key).map(|g| g.mods_target.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let direct = freelancer_direct(state, game.key);
+    let chosen = state.game_ref(game.key).map(|g| g.mods_target.as_str()).filter(|s| !s.is_empty() && !direct).map(PathBuf::from);
     let target_chosen = chosen.is_some();
-    let target_dir = install_dir.as_deref().and_then(|dir| chosen.or_else(|| games::target_for(game, dir)));
+    let target_dir = install_dir.as_deref().and_then(|dir| if direct { Some(dir.to_path_buf()) } else { chosen.or_else(|| games::target_for(game, dir)) });
     let target_writable = target_dir.as_deref().is_none_or(crate::access::writable);
     let loader = match (&game.loader, &install_dir) {
         (Some(loader), Some(dir)) => {
@@ -151,6 +173,10 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
             let off = game.key == "halo-ce" && !games::rel(dir, loader.version_file).exists() && off_file.exists();
             let version = games::loader_present(dir, loader.file).then(|| {
                 let version_file = if off { off_file.clone() } else { games::rel(dir, loader.version_file) };
+                // The Script Extender's file is only what downloads it.
+                if crate::bg3::is_bg3(game.key) {
+                    return crate::bg3::extender_version(dir).unwrap_or_else(|| "installed".into());
+                }
                 fileinfo::file_version(&version_file)
                     .or_else(|| {
                         // Loaders whose files carry no version: the one Modnip installed, if it's still there.
@@ -171,7 +197,7 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         name: game.name.into(),
         steam_appid: game.steam_appid,
         found: install_dir.is_some(),
-        install_dir: install_dir.map(|p| p.to_string_lossy().to_string()),
+        install_dir: install_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
         target_dir: target_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
         target_chosen,
         target_writable,
@@ -179,12 +205,13 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
         needs_manual_install: game.needs_manual_install,
         loader,
         sources: game.sources.iter().map(|s| s.id().to_string()).collect(),
-        beta: games::BETA.contains(&game.key),
+        beta: games::BETA.contains(&game.key) || crate::freelancer::is_copy(game.key),
         store: games::store(game).into(),
         mod_sites: games::mod_sites(game),
         can_play: game.steam_appid.is_some() || game.battlenet.is_some() || game.exe.is_some() || minecraft::is_minecraft(game.key),
         custom: games::is_custom(game.key),
-        flmm_found: game.key == "freelancer" && target_dir.as_deref().and_then(games::flmm_exe).is_some(),
+        flmm: game.key == crate::freelancer::KEY && !direct,
+        flmm_found: game.key == crate::freelancer::KEY && flmm_exe_for(state, install_dir.as_deref()).is_some(),
         launch_hint,
         art: crate::artwork::in_use(state, &crate::sync::art_dir(), game.key),
     }
@@ -209,7 +236,12 @@ pub fn hint_for(dir: &Path, launch: Option<&str>) -> LaunchHint {
 #[cfg(not(windows))]
 fn launch_hint(game: &Game, dir: Option<&Path>, loader: Option<&LoaderStatus>) -> Option<LaunchHint> {
     let (dir, appid) = (dir?, game.steam_appid?);
-    if !loader?.name.contains("BepInEx") || loader?.version.is_none() { return None }
+    loader?.version.as_ref()?;
+    if crate::bg3::is_bg3(game.key) {
+        let set = crate::steam::launch_options(appid).is_some_and(|o| o.to_lowercase().contains("dwrite"));
+        return Some(LaunchHint { option: "WINEDLLOVERRIDES=\"DWrite.dll=n,b\" %command%".into(), set, proton: true });
+    }
+    if !loader?.name.contains("BepInEx") { return None }
     Some(hint_for(dir, crate::steam::launch_options(appid).as_deref()))
 }
 
@@ -277,6 +309,8 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
             shared: p.shared,
             description: p.description.clone(),
             by: (!p.by.is_empty()).then(|| p.by.clone()),
+            session: p.session,
+            by_url: crate::share::profile_page(&p.by_profile),
         }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),
@@ -349,17 +383,31 @@ pub fn add_mod_folder(state: &State, key: &str, source: &Path) -> io::Result<Str
 }
 
 /// The archive formats mods can be added from.
-pub const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z"];
+pub const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "flmod"];
 
 pub fn is_archive(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ARCHIVE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Whether a file can be added as a mod: an archive, or a .pak for Baldur's Gate 3.
+pub fn can_add(key: &str, path: &Path) -> bool {
+    is_archive(path) || (crate::bg3::is_bg3(key) && crate::bg3::is_pak(path))
 }
 
 /// Unpack a .zip or .7z into `dest`. Both refuse entries that would land outside it
 /// (like "../x" or an absolute path). A .7z is also capped in size and entry count,
 /// so a "zip bomb" is refused before anything is written.
 pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
-    let is_7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    let mut is_7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    // Freelancer's .flmod is an archive under another name.
+    if archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("flmod")) {
+        let mut start = Vec::new();
+        fs::File::open(archive)?.take(6).read_to_end(&mut start)?;
+        if start.starts_with(b"Rar!") {
+            return Err(io::Error::other("This .flmod is a RAR file inside, which Modnip can't unpack. Unpack it with a program like 7-Zip, then add the folder."));
+        }
+        is_7z = start.starts_with(b"7z");
+    }
     if is_7z {
         let limits = sevenz_rust2::ExtractLimits::new()
             .max_total_size(200 * 1024 * 1024 * 1024)
@@ -369,6 +417,22 @@ pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
     } else {
         let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
         zip.extract(dest).map_err(io::Error::other)
+    }
+}
+
+/// Freelancer mods often come as a .flmod inside a .zip, beside a readme: unpack that too.
+fn unpack_flmod(dir: &Path) -> io::Result<()> {
+    let inside: Vec<PathBuf> = fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flmod"))).collect();
+    match inside.as_slice() {
+        [] => Ok(()),
+        [one] => {
+            unpack(one, dir)?;
+            fs::remove_file(one)
+        }
+        _ => {
+            let names: Vec<_> = inside.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect();
+            Err(io::Error::other(format!("This download holds several mods ({}). Unpack it and add the .flmod you want.", names.join(", "))))
+        }
     }
 }
 
@@ -382,17 +446,33 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
         .ok_or_else(|| io::Error::other("That zip has no name"))?
         .to_string_lossy()
         .to_string();
+    let freelancer = crate::freelancer::is(key);
+    let stem = if freelancer { crate::freelancer::mod_name(&stem) } else { stem };
     let central = state.central_dir(key);
     let staging = central.join(format!(".incoming-{stem}"));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
     let result = (|| {
-        unpack(zip_path, &staging)?;
+        if is_archive(zip_path) {
+            unpack(zip_path, &staging)?;
+            if freelancer { unpack_flmod(&staging)?; }
+        } else if can_add(key, zip_path) {
+            fs::copy(zip_path, staging.join(zip_path.file_name().unwrap_or_default()))?;
+        } else {
+            return Err(io::Error::other("Only .zip and .7z files can be added."));
+        }
         let entries: Vec<_> = fs::read_dir(&staging)?.flatten().collect();
         let single_dir = entries.len() == 1 && entries[0].file_type().map(|t| t.is_dir()).unwrap_or(false);
+        // A Freelancer mod with only a DATA folder in it needs that folder.
+        let single_dir = single_dir && !(freelancer && crate::freelancer::is_game_folder(&entries[0].file_name().to_string_lossy()));
         if single_dir && !game.link_children {
             let inner = entries[0].path();
-            let name = preferred_name.map(str::to_string).unwrap_or_else(|| entries[0].file_name().to_string_lossy().to_string());
+            let folder = entries[0].file_name().to_string_lossy().to_string();
+            // Hogwarts Legacy mods are often zipped as "~mods" or "Phoenix", which isn't the mod's name.
+            let folder = if key == crate::hogwarts::KEY && crate::hogwarts::is_layout_folder(&folder) { stem.clone() } else { folder };
+            // Baldur's Gate 3 mods are sometimes zipped in the "Mods" folder they go in.
+            let folder = if crate::bg3::is_bg3(key) && folder.eq_ignore_ascii_case("mods") { stem.clone() } else { folder };
+            let name = preferred_name.map(str::to_string).unwrap_or(folder);
             install_folder(state, key, &inner, &name)
         } else {
             let name = preferred_name.map(str::to_string).unwrap_or(stem.clone());
@@ -408,6 +488,7 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
 pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
     set_enabled(state, key, name, false);
     let dir = state.central_dir(key).join(name);
+    let direct = freelancer_direct(state, key);
     let game = state.game(key);
     if !game.linked_dir.is_empty() {
         let names = if minecraft::is_minecraft(key) {
@@ -422,6 +503,10 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
                 .filter_map(|p| p.file_name().map(|f| format!("{prefix}{}", f.to_string_lossy())))
                 .filter(|f| game.placed.contains_key(f))
                 .collect()
+        } else if direct {
+            Vec::new() // its changes to the game are undone in freelancer::apply
+        } else if crate::bg3::is_bg3(key) {
+            Vec::new() // its files and its entry in the mod list go together, in bg3::apply
         } else {
             link_names_for(key, name, &dir)
         };
@@ -434,6 +519,7 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
         preset.mods.retain(|m| m != name);
     }
     state.game(key).origins.remove(name);
+    state.game(key).mod_options.remove(name);
     if dir.is_dir() { fs::remove_dir_all(dir) } else { Ok(()) }
 }
 
@@ -487,6 +573,12 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     if minecraft::is_minecraft(key) {
         return apply_files(state, key, Path::new(target));
     }
+    if crate::bg3::is_bg3(key) {
+        return crate::bg3::apply(state, status, Path::new(target));
+    }
+    if freelancer_direct(state, key) {
+        return Ok(apply_freelancer(state, key, Path::new(target)));
+    }
     let central = state.central_dir(key);
     let mut warnings = Vec::new();
     let mut entries: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -517,6 +609,10 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     let previous = if Path::new(&game.linked_dir) == Path::new(target) { previous } else { BTreeSet::new() };
     let (present, more) = linker::sync(Path::new(target), &entries, &previous)?;
     warnings.extend(more);
+    if key == crate::hogwarts::KEY {
+        // Said once, when a mod is turned on.
+        warnings.extend(present.iter().filter(|n| !previous.contains(*n)).filter_map(|n| crate::hogwarts::mod_problem(n, &central.join(n))));
+    }
     game.links = present.into_iter().collect();
     game.linked_dir = target.clone();
     game.enabled = enabled;
@@ -593,6 +689,81 @@ fn place_files(state: &State, key: &str, place: &mut McPlace, target: &Path) -> 
     Ok(warnings)
 }
 
+/// The mods kept for Freelancer or a copy of it that are named, with their options.
+pub fn freelancer_mods(state: &State, key: &str, names: &[String]) -> Vec<crate::freelancer::Mod> {
+    let central = state.central_dir(key);
+    let options = state.game_ref(key).map(|g| &g.mod_options);
+    names.iter().map(|n| crate::freelancer::Mod { name: n.clone(), dir: central.join(n), chosen: options.and_then(|o| o.get(n)).cloned().unwrap_or_default() }).collect()
+}
+
+/// Put Freelancer's enabled mods in the game's files, and take the others' changes out.
+fn apply_freelancer(state: &mut State, key: &str, dir: &Path) -> Vec<String> {
+    use crate::freelancer;
+    let saves = freelancer::saves_dir();
+    let mut warnings = Vec::new();
+    // The game moved: put the old folder back as it was.
+    let old = PathBuf::from(&state.game(key).linked_dir);
+    if !old.as_os_str().is_empty() && old != dir && freelancer::changed(&old) {
+        match freelancer::apply(&old, saves.as_deref(), &[], &BTreeSet::new()) {
+            Ok(out) => warnings.extend(out.blocked.map(|b| format!("{} still has mods in it: {b}", old.display()))),
+            Err(e) => warnings.push(format!("{} still has mods in it: {e}", old.display())),
+        }
+    }
+    // Saved games are shared, so what one copy's mods change there another's can't.
+    let taken: BTreeSet<String> = state.games.iter()
+        .filter(|(k, g)| *k != key && freelancer::is(k) && !g.linked_dir.is_empty())
+        .flat_map(|(_, g)| freelancer::saves_changed(Path::new(&g.linked_dir)))
+        .collect();
+    let central = state.central_dir(key);
+    let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
+    let mods = freelancer_mods(state, key, &enabled);
+    let now_on = if (freelancer::changed(dir) || !mods.is_empty()) && !crate::access::writable(dir) {
+        warnings.push("Windows doesn't let Modnip change Freelancer's folder, so its mods stay as they were. Choose Allow on the game's page first.".into());
+        freelancer::mods_in(dir)
+    } else {
+        match freelancer::apply(dir, saves.as_deref(), &mods, &taken) {
+            Ok(out) => {
+                warnings.extend(out.warnings);
+                warnings.extend(out.blocked);
+                out.mods
+            }
+            Err(e) => {
+                warnings.push(format!("Freelancer's mods couldn't be changed: {e}."));
+                freelancer::mods_in(dir)
+            }
+        }
+    };
+    let game = state.game(key);
+    game.enabled = now_on;
+    game.linked_dir = dir.to_string_lossy().into();
+    if key == freelancer::KEY { game.flmm = Some(false); }
+    warnings
+}
+
+/// Switch Freelancer between Freelancer Mod Manager and putting mods in the game directly. What the
+/// old way left in place is taken away first; the caller applies the new way.
+pub fn set_freelancer_flmm(state: &mut State, status: &GameStatus, on: bool) -> Result<(), String> {
+    use crate::freelancer;
+    let key = freelancer::KEY;
+    if on != freelancer_direct(state, key) { return Ok(()) }
+    let dir = PathBuf::from(status.install_dir.as_deref().ok_or("Freelancer isn't installed.")?);
+    if on {
+        let out = freelancer::apply(&dir, freelancer::saves_dir().as_deref(), &[], &BTreeSet::new()).map_err(|e| e.to_string())?;
+        if let Some(why) = out.blocked.filter(|_| freelancer::changed(&dir)) { return Err(why); }
+    } else {
+        if freelancer::flmm_active(&dir) {
+            return Err("Freelancer Mod Manager still has mods on. Open it, deactivate them, then switch.".into());
+        }
+        let game = state.game(key);
+        if !game.linked_dir.is_empty() { linker::remove_named(Path::new(&game.linked_dir), &game.links); }
+    }
+    let game = state.game(key);
+    game.links.clear();
+    game.linked_dir.clear();
+    game.flmm = Some(on);
+    Ok(())
+}
+
 /// Take down the files in the Minecraft folders that aren't in use now. Returns what was left.
 fn clear_other_places(game: &mut GameState) -> Vec<String> {
     let mut left = Vec::new();
@@ -611,6 +782,19 @@ pub fn remove_all_links(state: &mut State) -> Vec<String> {
     let mut problems = Vec::new();
     for (key, game) in state.games.iter_mut() {
         problems.extend(clear_other_places(game).iter().map(|n| format!("{key}: {n}")));
+        if !game.listed.is_empty() {
+            match crate::bg3::unlist(Path::new(&game.linked_dir), &game.listed) {
+                Ok(()) => game.listed.clear(),
+                Err(e) => problems.push(format!("{key}: {e}")),
+            }
+        }
+        if crate::freelancer::is(key) && crate::freelancer::changed(Path::new(&game.linked_dir)) {
+            // The game goes back to its original files.
+            match crate::freelancer::apply(Path::new(&game.linked_dir), crate::freelancer::saves_dir().as_deref(), &[], &BTreeSet::new()) {
+                Ok(out) => problems.extend(out.blocked.map(|b| format!("{key}: {b}"))),
+                Err(e) => problems.push(format!("{key}: {e}")),
+            }
+        }
         if game.linked_dir.is_empty() || game.links.is_empty() {
             continue;
         }
@@ -1114,6 +1298,85 @@ mod tests {
         set_enabled(&mut state, "wow-retail", &name, false);
         apply(&mut state, &status).unwrap();
         assert!(fs::read_dir(&addons).unwrap().next().is_none());
+    }
+
+    /// Mods go on, change with options and order, come off when uninstalled, and FLMM can take over.
+    #[test]
+    fn freelancer_mods_go_straight_into_the_game() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = temp_state(tmp.path());
+        let game = tmp.path().join("Freelancer");
+        for (f, t) in [("EXE/Freelancer.exe", "exe"), ("EXE/freelancer.ini", "[Resources]\nDLL = a.dll\n"), ("DATA/a.txt", "game")] {
+            fs::create_dir_all(game.join(f).parent().unwrap()).unwrap();
+            fs::write(game.join(f), t).unwrap();
+        }
+        let key = crate::freelancer::KEY;
+        state.game(key).install_dir = game.to_string_lossy().into();
+        let read = || fs::read_to_string(game.join("DATA/a.txt")).unwrap();
+        for name in ["One", "Two"] {
+            // A .flmod in a .zip, holding just the game's DATA folder.
+            let inner = tmp.path().join(format!("{name}.zip.flmod"));
+            let mut zip = zip::ZipWriter::new(fs::File::create(&inner).unwrap());
+            zip.start_file("DATA/a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            io::Write::write_all(&mut zip, name.as_bytes()).unwrap();
+            zip.finish().unwrap();
+            if name == "One" {
+                assert_eq!(add_mod_zip(&state, key, &inner, None).unwrap(), "One");
+                continue;
+            }
+            let outer = tmp.path().join("Two.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&outer).unwrap());
+            zip.start_file("two.flmod", zip::write::SimpleFileOptions::default()).unwrap();
+            io::Write::write_all(&mut zip, &fs::read(&inner).unwrap()).unwrap();
+            zip.finish().unwrap();
+            assert_eq!(add_mod_zip(&state, key, &outer, None).unwrap(), "Two");
+        }
+        let status = |state: &State| status_for(games::by_key(key).unwrap(), state, &HashMap::new());
+        assert!(!status(&state).flmm);
+        assert_eq!(status(&state).target_dir, status(&state).install_dir);
+        set_enabled(&mut state, key, "One", true);
+        set_enabled(&mut state, key, "Two", true);
+        let s = status(&state);
+        apply(&mut state, &s).unwrap();
+        assert_eq!(read(), "Two");
+        state.game(key).enabled.reverse();
+        apply(&mut state, &s).unwrap();
+        assert_eq!(read(), "One");
+        assert!(remove_all_links(&mut state).is_empty());
+        assert_eq!(read(), "game");
+        assert_eq!(state.game(key).enabled.len(), 2, "still on for next time");
+        apply(&mut state, &s).unwrap();
+        remove_mod(&mut state, key, "One").unwrap();
+        apply(&mut state, &s).unwrap();
+        assert_eq!(read(), "Two");
+
+        // The game moves: the old folder goes back to how it was.
+        let moved = tmp.path().join("Moved");
+        copy_dir(&game, &moved).unwrap();
+        fs::remove_dir_all(moved.join("Modnip originals")).unwrap();
+        fs::write(moved.join("DATA/a.txt"), "game").unwrap();
+        state.game(key).install_dir = moved.to_string_lossy().into();
+        let s = status(&state);
+        apply(&mut state, &s).unwrap();
+        assert_eq!((read().as_str(), fs::read_to_string(moved.join("DATA/a.txt")).unwrap().as_str()), ("game", "Two"));
+
+        // To Freelancer Mod Manager and back.
+        fs::create_dir_all(tmp.path().join("FLMM/mods")).unwrap();
+        state.game(key).mods_target = tmp.path().join("FLMM/mods").to_string_lossy().into();
+        set_freelancer_flmm(&mut state, &s, true).unwrap();
+        assert_eq!(fs::read_to_string(moved.join("DATA/a.txt")).unwrap(), "game");
+        let s = status(&state);
+        assert!(s.flmm);
+        apply(&mut state, &s).unwrap();
+        assert!(tmp.path().join("FLMM/mods/Two/DATA/a.txt").is_file());
+        fs::write(moved.join("DATA/a.txt.flmmbak"), "game").unwrap();
+        assert!(set_freelancer_flmm(&mut state, &s, false).is_err());
+        fs::remove_file(moved.join("DATA/a.txt.flmmbak")).unwrap();
+        set_freelancer_flmm(&mut state, &s, false).unwrap();
+        assert!(!tmp.path().join("FLMM/mods/Two").exists());
+        let s = status(&state);
+        apply(&mut state, &s).unwrap();
+        assert_eq!(fs::read_to_string(moved.join("DATA/a.txt")).unwrap(), "Two");
     }
 
     #[test]

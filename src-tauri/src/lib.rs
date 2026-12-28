@@ -5,10 +5,15 @@ mod account;
 mod applog;
 mod artwork;
 mod battlenet;
+mod bg3;
 mod fileinfo;
 mod access;
+mod flres;
+mod flscript;
+mod freelancer;
 mod games;
 mod halo;
+mod hogwarts;
 mod icons;
 mod import;
 mod pixel;
@@ -19,6 +24,7 @@ mod share;
 #[cfg(target_os = "linux")]
 mod xdg;
 mod desktop;
+mod discord;
 mod running;
 mod winstate;
 mod netshare;
@@ -34,6 +40,8 @@ mod modinfo;
 mod nxm;
 mod platforms;
 mod service;
+mod session;
+mod session_app;
 mod state;
 mod steam;
 mod sync;
@@ -142,7 +150,7 @@ fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<St
     game_or_err(&key)?;
     let data = app.data.lock().unwrap();
     let path = Path::new(&path);
-    let is_archive = service::is_archive(path);
+    let is_archive = service::can_add(&key, path);
     if path.is_file() && !is_archive {
         return Err("Only .zip and .7z files can be added for now. Unpack it first, then add the folder.".into());
     }
@@ -288,11 +296,18 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
     let game = game_or_err(&key)?;
     if kind == "flmm" {
         let status = current_status(&key, &app.data.lock().unwrap())?;
-        let exe = status.target_dir.as_deref().map(std::path::Path::new).and_then(games::flmm_exe)
-            .ok_or("Freelancer Mod Manager wasn't found next to its mods folder.")?;
+        let exe = service::flmm_exe_for(&app.data.lock().unwrap(), status.install_dir.as_deref().map(Path::new))
+            .ok_or("Freelancer Mod Manager wasn't found.")?;
         let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
         return Ok(());
+    }
+    if kind == "play" && bg3::is_bg3(&key) {
+        // Changes made while the game ran go in now, and mods the game dropped from its list go back.
+        let mut data = app.data.lock().unwrap();
+        if let Err(e) = finish(&app, &mut data, &key, Vec::new()) {
+            applog::error("bg3", &format!("couldn't put the mods in place before starting: {e}"));
+        }
     }
     let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
     if (kind == "play" || vr.is_some()) && minecraft::is_minecraft(&key) {
@@ -325,6 +340,9 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         }
         return Ok(());
     }
+    if vr == Some(true) && key == hogwarts::KEY {
+        return hogwarts::play_vr(&hogwarts::vr_dir());
+    }
     let url = match kind.as_str() {
         "mods" => game.mod_site.to_string(),
         site if site.starts_with("site:") => {
@@ -332,7 +350,7 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
             games::mod_sites(game).get(index).map(|(_, url)| url.clone()).unwrap_or_default()
         }
         "loader" => game.loader.as_ref().map(|l| l.url.to_string()).unwrap_or_default(),
-        "play" => match (game.steam_appid, game.battlenet) {
+        "play" | "play-flat" => match (game.steam_appid, game.battlenet) {
             (Some(id), _) => format!("steam://rungameid/{id}"),
             (None, Some(product)) => battlenet::launch_uri(product),
             _ => String::new(),
@@ -390,6 +408,37 @@ async fn install_chimera(key: String, update: Option<bool>, app: TauriState<'_, 
     .map_err(err)?
     .map_err(|e| access::explain(e, &shown))?;
     Ok(format!("Chimera {tag} installed ({count} files)"))
+}
+
+/// What Hogwarts Legacy still needs for VR: the checklist on its page. Empty where its VR mod can't run.
+#[tauri::command]
+async fn hogwarts_vr_setup() -> CmdResult<Vec<halo::Step>> {
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let steamvr = steam::find_installed().contains_key(&halo::STEAMVR_APPID);
+        hogwarts::checklist(&hogwarts::vr_dir(), hogwarts::openxr_runtime().as_deref(), steamvr)
+    })
+    .await
+    .map_err(err)
+}
+
+/// Download the newest Hogwarts Legacy VR mod, with its launcher and UEVR, into Modnip's data folder.
+#[tauri::command]
+async fn install_hogwarts_vr() -> CmdResult<String> {
+    let (tag, url) = loaders::github_latest_asset(hogwarts::REPO, hogwarts::is_launcher_zip).await?;
+    let bytes = icons::download_within(&url, 900).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+    tauri::async_runtime::spawn_blocking(move || hogwarts::install(&bytes, &hogwarts::vr_dir())).await.map_err(err)?.map_err(err)?;
+    Ok(format!("Hogwarts Legacy VR {tag} installed"))
+}
+
+/// A newer Hogwarts Legacy VR mod than the installed one, if there is one.
+#[tauri::command]
+async fn check_hogwarts_vr_update() -> CmdResult<Option<String>> {
+    let Some(have) = hogwarts::version(&hogwarts::vr_dir()) else { return Ok(None) };
+    let (latest, _) = loaders::github_latest_asset(hogwarts::REPO, hogwarts::is_launcher_zip).await?;
+    Ok((version_key(&latest) > version_key(&have)).then_some(latest))
 }
 
 /// Whether a VR headset looks ready, checked just before Play in VR.
@@ -558,6 +607,10 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
         let (tag, url) = loaders::github_latest_zip(repo).await?;
         let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
         let target = std::path::PathBuf::from(&dir);
+        if bg3::is_bg3(&key) {
+            bg3::install_extender(&bytes, &target).map_err(|e| access::explain(e, &target))?;
+            return Ok("1 file".into());
+        }
         let count = tauri::async_runtime::spawn_blocking({
             let target = target.clone();
             move || loaders::install_zip(&bytes, &target)
@@ -599,6 +652,7 @@ struct LoaderUpdate {
 async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdResult<Option<LoaderUpdate>> {
     let game = game_or_err(&key)?;
     let Some(loader) = game.loader.as_ref() else { return Ok(None) };
+    if bg3::is_bg3(&key) { return Ok(None); } // the Script Extender updates itself when the game starts
     let status = current_status(&key, &app.data.lock().unwrap())?;
     let Some(installed) = status.loader.and_then(|l| l.version) else { return Ok(None) };
     if installed == "installed" {
@@ -673,6 +727,128 @@ fn add_custom_game(name: String, install_dir: String, mods_dir: String, exe: Str
     Ok(key)
 }
 
+// Freelancer
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FreelancerInfo {
+    /// Freelancer Mod Manager has mods on in the game, so Modnip can't change it.
+    flmm_active: bool,
+    /// The mods that are on, in the order they go into the game.
+    mods: Vec<freelancer::ModInfo>,
+}
+
+fn freelancer_or_err(key: &str) -> CmdResult<()> {
+    if freelancer::is(key) { Ok(()) } else { Err("That's only for Freelancer.".into()) }
+}
+
+#[tauri::command]
+async fn freelancer_info(key: String, app: TauriState<'_, AppState>) -> CmdResult<FreelancerInfo> {
+    freelancer_or_err(&key)?;
+    let (dir, mods) = {
+        let data = app.data.lock().unwrap();
+        let on = data.game_ref(&key).map(|g| g.enabled.clone()).unwrap_or_default();
+        (current_status(&key, &data)?.install_dir, service::freelancer_mods(&data, &key, &on))
+    };
+    tauri::async_runtime::spawn_blocking(move || FreelancerInfo {
+        flmm_active: dir.is_some_and(|d| freelancer::flmm_active(Path::new(&d))),
+        mods: mods.iter().filter(|m| m.dir.is_dir()).map(freelancer::describe).collect(),
+    }).await.map_err(err)
+}
+
+/// Choose an item in one of a Freelancer mod's options.
+#[tauri::command]
+fn set_freelancer_option(key: String, name: String, option: i64, item: i64, app: TauriState<AppState>) -> CmdResult<Changed> {
+    freelancer_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).mod_options.entry(name).or_default().insert(option, item);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Change the order Freelancer's mods go into the game: `names` are the ones that are on.
+#[tauri::command]
+fn set_freelancer_order(key: String, names: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    freelancer_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    let place = |n: &String| names.iter().position(|x| x == n).unwrap_or(names.len());
+    data.game(&key).enabled.sort_by_key(place);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Use Freelancer Mod Manager for Freelancer's mods, or put them in the game directly.
+#[tauri::command]
+fn set_freelancer_flmm(on: bool, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let status = current_status(freelancer::KEY, &data)?;
+    service::set_freelancer_flmm(&mut data, &status, on)?;
+    finish(&app, &mut data, freelancer::KEY, Vec::new())
+}
+
+/// Add a separate copy of Freelancer, with its own mods: a new one made from the original files in
+/// `folder` (`make`), or one that's already there, like a total conversion's.
+#[tauri::command]
+async fn add_freelancer_copy(name: String, folder: String, make: bool, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("Give the copy a name (up to 60 characters).".into());
+    }
+    let folder = std::path::PathBuf::from(folder.trim());
+    if !folder.is_dir() {
+        return Err("That folder wasn't found.".into());
+    }
+    let in_use = |data: &State, dir: &Path| {
+        let main = current_status(freelancer::KEY, data).ok().and_then(|s| s.install_dir);
+        main.iter().chain(data.custom_games.iter().map(|g| &g.install_dir)).any(|d| Path::new(d) == dir)
+    };
+    let dir = if make {
+        let (source, root) = {
+            let data = app.data.lock().unwrap();
+            (current_status(freelancer::KEY, &data)?.install_dir.ok_or("Freelancer isn't installed.")?, data.central_root.clone())
+        };
+        let dir = folder.join(clean_name(&name).trim_end_matches('.'));
+        if dir == folder || dir.starts_with(&source) || dir.starts_with(&root) {
+            return Err("Choose a folder outside Freelancer's own and Modnip's mods folder.".into());
+        }
+        if access::protected(&dir) {
+            return Err("Choose a folder outside Program Files, where Windows lets Modnip change the copy.".into());
+        }
+        if dir.exists() {
+            return Err(format!("{} is already there. Choose another name or folder.", dir.display()));
+        }
+        let to = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            std::fs::create_dir(&to).map_err(|e| format!("Couldn't make the folder: {e}"))?;
+            // Only what this just made is taken away again.
+            freelancer::copy_clean(Path::new(&source), &to).inspect_err(|_| { let _ = std::fs::remove_dir_all(&to); })
+        }).await.map_err(err)??;
+        dir
+    } else {
+        if !freelancer::is_install(&folder) {
+            return Err("That isn't a Freelancer folder: it has no EXE\\Freelancer.exe in it.".into());
+        }
+        folder
+    };
+    let mut data = app.data.lock().unwrap();
+    if in_use(&data, &dir) {
+        return Err("That copy of Freelancer is already in Modnip.".into());
+    }
+    let taken: Vec<String> = data.custom_games.iter().map(|g| g.key.clone()).collect();
+    let key = freelancer::copy_key(&name, &taken);
+    let path = dir.to_string_lossy().to_string();
+    data.custom_games.push(state::CustomGame {
+        key: key.clone(),
+        name,
+        install_dir: path.clone(),
+        mods_dir: path.clone(),
+        exe: dir.join("EXE").join("Freelancer.exe").to_string_lossy().into(),
+        link_children: false,
+    });
+    data.game(&key).install_dir = path;
+    games::set_custom(&data.custom_games);
+    save(&app, &data)?;
+    Ok(key)
+}
+
 /// Remove a game added by hand. Its mods are turned off (their links removed) but
 /// their files stay in Modnip's mods folder.
 #[tauri::command]
@@ -707,7 +883,13 @@ fn scan_imports(key: String, app: TauriState<AppState>) -> CmdResult<import::Imp
         scan.vortex = import::scan_vortex(&dir, &existing);
         scan.vortex_dir = Some(dir.to_string_lossy().into());
     }
-    if let (Some(install), Some(target)) = (&status.install_dir, &status.target_dir) {
+    if service::freelancer_direct(&data, &key) {
+        // Nothing to find in the game's own folder, but there may be mods in Freelancer Mod Manager.
+        if let Some(dir) = status.install_dir.as_deref().and_then(|d| games::find_flmm_mods(Path::new(d))) {
+            scan.game_folder = import::scan_game_folder(game, &dir, &[], &existing);
+            scan.game_dir = Some(dir.to_string_lossy().into());
+        }
+    } else if let (Some(install), Some(target)) = (&status.install_dir, &status.target_dir) {
         let (install, target) = (std::path::Path::new(install), std::path::Path::new(target));
         scan.vortex_deployed = import::vortex_deployed(&[install, target]);
         // Games whose mods sit next to the .exe have no separate mods folder to look in.
@@ -756,7 +938,8 @@ fn import_mods(key: String, from: String, dir: String, items: Vec<import::Import
             }
             true
         }
-        "vortex" => false,
+        // Copied like Vortex's, and FLMM keeps its own.
+        "vortex" | "flmm" => false,
         _ => return Err("Unknown place to import from.".into()),
     };
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':']) && s != "..";
@@ -859,7 +1042,7 @@ fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResul
 /// Turn on exactly these mods and save them as a preset (used after installing a collection).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, description: Option<String>, by: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, description: Option<String>, by: Option<String>, by_profile: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
     data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
@@ -869,6 +1052,7 @@ fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<
         if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == trimmed) {
             if let Some(d) = description.filter(|d| !d.trim().is_empty()) { p.description = clean_text(&d, 300); }
             if let Some(b) = by.filter(|b| !b.trim().is_empty()) { p.by = clean_text(&b, 40); }
+            if let Some(u) = by_profile.filter(|u| !share::profile_page(u).is_empty()) { p.by_profile = u; }
         }
     }
     if let Some(c) = creator.filter(|c| !c.trim().is_empty()) {
@@ -1419,9 +1603,11 @@ struct CreatorDraft {
     /// A shared loadout's description.
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    /// A shared loadout's sender's avatar, when it's one of Modnip's built-in ones.
+    /// A shared loadout's sender's avatar: one of Modnip's built-in ones, or their Discord picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     avatar: Option<String>,
+    /// The name of the sender's public profile on modnip.app, when it's on.
+    by_profile: String,
 }
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
@@ -1562,7 +1748,7 @@ async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdRes
         .map(|id| creator::ModLink { url: format!("https://modrinth.com/mod/{id}"), site: "modrinth".into(), site_game: "minecraft".into(), id, label: String::new(), group: String::new(), note: String::new() })
         .collect();
     let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 /// A Minecraft mod to check versions for.
@@ -1787,12 +1973,8 @@ async fn resolve_links_for(app: &AppState, key: &str, links: Vec<creator::ModLin
 async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
     let input = input.trim();
     if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
-    if let Some(id) = share::short_id(input) {
-        let shared = share::fetch_short(&id).await?;
-        return open_shared(&app, &key, shared).await;
-    }
-    if let Some(shared) = share::read(input) {
-        return open_shared(&app, &key, shared).await;
+    if let Some(shared) = share::open(input).await {
+        return open_shared(&app, &key, shared?).await;
     }
     let (video, text) = match creator::youtube_id(input).filter(|_| !input.contains(char::is_whitespace)) {
         Some(id) => {
@@ -1812,7 +1994,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
@@ -1825,8 +2007,8 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
     let mods = resolve_links(app, key, links).await?;
     let by = Some(clean_text(&shared.c, 40)).filter(|c| !c.is_empty());
     let description = Some(clean_text(&shared.d, 300)).filter(|d| !d.is_empty());
-    let avatar = Some(shared.a).filter(|a| a.starts_with("data:image/png;base64,") && a.len() <= 8000);
-    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by, description, avatar })
+    let avatar = Some(shared.a).filter(|a| (a.starts_with("data:image/png;base64,") || a.starts_with("https://cdn.discordapp.com/")) && a.len() <= 8000);
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by, description, avatar, by_profile: shared.u })
 }
 
 /// One of your loadouts with what its mods' sites say about them, to show like a collection.
@@ -1840,7 +2022,7 @@ async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) 
     for n in left_out {
         mods.push(CreatorMod { link: creator::ModLink { url: String::new(), site: String::new(), site_game: String::new(), id: n.clone(), label: n, group: String::new(), note: "Added by hand".into() }, result: None, problem: None });
     }
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 /// Settings → Profile: your display name, and your picture as a data URL.
@@ -2100,11 +2282,8 @@ fn base64_std(data: &[u8]) -> String {
 /// Which game a shared loadout link or file is for, so the window can switch to it.
 #[tauri::command]
 async fn shared_game(input: String) -> Option<String> {
-    if let Some(id) = share::short_id(&input) {
-        return share::fetch_short(&id).await.ok().map(|s| s.g);
-    }
     let text = if Path::new(input.trim()).is_file() { std::fs::read_to_string(input.trim()).ok()? } else { input };
-    share::read(&text).map(|s| s.g)
+    share::open(&text).await?.ok().map(|s| s.g)
 }
 
 /// Open a shared loadout file (.modnip-loadout).
@@ -2156,7 +2335,7 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
     }
     let c = data.display_name.clone();
     let d = preset.description.clone();
-    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c, d, i: String::new(), a: String::new() }, left_out))
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c, d, i: String::new(), a: String::new(), u: String::new(), l: String::new() }, left_out))
 }
 
 /// A link that opens one of your loadouts in someone else's Modnip: a short modnip.app link,
@@ -2187,6 +2366,95 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
         let _ = state::save(&data, &app.path);
     }
     Ok(ShareInfo { link, short, included: shared.m.len(), left_out })
+}
+
+/// Settings → Discord channel: where loadouts are posted ("••••a1b2"), if a webhook is saved.
+#[tauri::command]
+fn get_discord_webhook(app: TauriState<AppState>) -> Option<String> {
+    app.keys.lock().unwrap().get(discord::KEY).map(|w| keys::hint(w.split('?').next().unwrap_or(w)))
+}
+
+/// Check a channel's webhook with Discord, then save it with the API keys. Gives the webhook's name.
+#[tauri::command]
+async fn set_discord_webhook(url: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let hook = discord::webhook(&url).ok_or("That isn't a Discord webhook. Its address starts with https://discord.com/api/webhooks/.")?;
+    // The token on its own too, in case only that part ends up in a message.
+    applog::add_secret(&hook);
+    if let Some(token) = hook.split('?').next().and_then(|h| h.rsplit('/').next()) { applog::add_secret(token); }
+    let name = discord::check(&hook).await?;
+    let mut keys = app.keys.lock().unwrap();
+    keys.insert(discord::KEY.into(), hook);
+    keys::save(&keys, &app.keys_path).map_err(err)?;
+    Ok(clean_text(&name, 80))
+}
+
+#[tauri::command]
+fn delete_discord_webhook(app: TauriState<AppState>) -> CmdResult<()> {
+    let mut keys = app.keys.lock().unwrap();
+    keys.remove(discord::KEY);
+    keys::save(&keys, &app.keys_path).map_err(err)
+}
+
+/// Post one of your loadouts to your Discord channel, as a card with its mods and its link.
+#[tauri::command]
+async fn post_loadout_to_discord(key: String, name: String, link: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    let hook = app.keys.lock().unwrap().get(discord::KEY).cloned().ok_or("Add your Discord channel's webhook in Settings → Discord channel first.")?;
+    // A long link (made when modnip.app can't be reached) doesn't fit in a card.
+    if share::short_id(&link).is_none() {
+        return Err("Posting needs a short link, and modnip.app couldn't be reached to make one. Try sharing again in a minute.".into());
+    }
+    let (shared, _) = shared_loadout(&app, &key, &name)?;
+    let account = app.data.lock().unwrap().discord.clone();
+    let (by, picture) = account.map(|a| (a.name, a.avatar)).unwrap_or((shared.c.clone(), String::new()));
+    discord::post(&hook, &shared, game_or_err(&key)?.name, &link, &by, &picture).await
+}
+
+/// The loadouts you've shared while signed in, from modnip.app.
+#[tauri::command]
+async fn shared_links(app: TauriState<'_, AppState>) -> CmdResult<Vec<account::SharedLink>> {
+    account::shared_links(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Change a shared loadout's name, description, or whether it's on your public profile. Its link stays.
+/// With `mods_from` (a game and one of its loadouts), its mods become that loadout's.
+#[tauri::command]
+async fn change_shared_link(id: String, name: Option<String>, description: Option<String>, hidden: Option<bool>, mods_from: Option<(String, String)>, app: TauriState<'_, AppState>) -> CmdResult<account::SharedLink> {
+    let token = session_token(&app).ok_or(NOT_SIGNED_IN)?;
+    let mut change = serde_json::Map::new();
+    if let Some(n) = name {
+        let n = clean_text(&n, 80);
+        if n.is_empty() { return Err("Give the loadout a name.".into()); }
+        change.insert("n".into(), n.into());
+    }
+    if let Some(d) = description { change.insert("d".into(), clean_text(&d, 300).into()); }
+    if let Some(h) = hidden { change.insert("hidden".into(), h.into()); }
+    if let Some((key, loadout)) = mods_from {
+        let (shared, _) = shared_loadout(&app, &key, &loadout)?;
+        if shared.m.is_empty() { return Err("None of that loadout's mods came from a mod site, so they can't be shared.".into()); }
+        change.insert("m".into(), serde_json::to_value(&shared.m).map_err(err)?);
+    }
+    account::change_link(&token, &id, change.into()).await
+}
+
+#[tauri::command]
+async fn delete_shared_link(id: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    account::delete_link(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id).await
+}
+
+const NOT_SIGNED_IN: &str = "Sign in with Discord in Settings → Profile first.";
+
+/// Your public profile page on modnip.app: whether it's on, and its address.
+#[tauri::command]
+async fn get_public_profile(app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
+    account::public_profile(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Turn your public profile on (or update its line about you) or off.
+#[tauri::command]
+async fn set_public_profile(on: bool, app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
+    let token = session_token(&app).ok_or(NOT_SIGNED_IN)?;
+    let bio = app.data.lock().unwrap().profile_bio.clone();
+    account::set_public_profile(&token, on, &bio).await
 }
 
 /// Save one of your loadouts as a file to send to someone.
@@ -2257,6 +2525,11 @@ fn installed_copy(data: &state::State, w: &downloads::Watch, file: &str) -> Opti
 /// replaced a copy.
 fn add_download(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<(String, bool)> {
     let file = downloads::original_name(&path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    if let Some(slot) = session_app::slot_for_file(data, &w.key, &w.source, &w.id, &file) {
+        let added = service::add_mod_zip(data, &w.key, path, Some(&slot.folder)).map_err(err)?;
+        slot.fill(data, &w.key);
+        return Ok((added, false));
+    }
     let existing = installed_copy(data, w, &file);
     let had = service::mod_names(data, &w.key);
     let added = service::add_mod_zip(data, &w.key, path, existing.as_deref()).map_err(err)?;
@@ -2287,7 +2560,8 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
                 let jar = minecraft::is_minecraft(&w.key) && file(&path).to_lowercase().ends_with(".jar");
                 let added = if jar {
                     add_mc_jar(&mut data, &w, &path).map(|added| {
-                        service::set_enabled(&mut data, &w.key, &added, true);
+                        // The session's copy waits for the sync, so it isn't on beside your own.
+                        if !session::borrowed(&data, &w.key).contains(&added) { service::set_enabled(&mut data, &w.key, &added, true); }
                         (added, false)
                     })
                 } else {
@@ -2385,6 +2659,15 @@ fn add_mc_file(key: String, path: String, kind: String, world: Option<String>, a
 fn add_mc_jar(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<String> {
     let target = service::mc_target(data, &w.key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
     let filename = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    // For a mod session, beside your own version. It's turned on by the next sync.
+    if let Some(slot) = session_app::slot_for_file(data, &w.key, &w.source, &w.id, &filename) {
+        let keep = data.central_dir(&w.key).join(&slot.folder).join(target.id());
+        let _ = std::fs::remove_dir_all(&keep);
+        std::fs::create_dir_all(&keep).map_err(err)?;
+        std::fs::copy(path, keep.join(downloads::original_name(&filename))).map_err(err)?;
+        slot.fill(data, &w.key);
+        return Ok(slot.folder);
+    }
     let existing = data.game_ref(&w.key)
         .and_then(|g| g.origins.iter().find(|(_, o)| o.source == w.source && o.id == w.id).map(|(n, _)| n.clone()));
     let folder = existing.unwrap_or_else(|| {
@@ -3058,7 +3341,9 @@ struct ModCheck {
 
 fn origins_and_names(app: &AppState, key: &str) -> (std::collections::BTreeMap<String, state::Origin>, Vec<String>) {
     let data = app.data.lock().unwrap();
-    let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).collect();
+    // A mod session's copies stay in the host's version, so they aren't checked for updates.
+    let borrowed = session::borrowed(&data, key);
+    let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).filter(|n| !borrowed.contains(n)).collect();
     let origins = data.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
     // Only mods that are still installed.
     let origins = origins.into_iter().filter(|(n, _)| names.contains(n)).collect();
@@ -3199,7 +3484,7 @@ struct AutoUpdated {
 
 /// Updates mods for games that have automatic updates on. A game that's running is
 /// skipped, and checked again before each mod in case it was started meanwhile; it's
-/// tried again next time. Mods that can only be downloaded on the site are left alone.
+/// tried again next time, and so is one with a mod session on, which would stop matching. Mods that can only be downloaded on the site are left alone.
 #[tauri::command]
 async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUpdated>> {
     let mut out = Vec::new();
@@ -3208,7 +3493,7 @@ async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUp
         let data = app.data.lock().unwrap();
         let installed = steam::find_installed();
         service::detect_games(&data, &installed).into_iter()
-            .filter(|s| s.found && data.game_ref(&s.key).is_some_and(|g| g.auto_update))
+            .filter(|s| s.found && data.game_ref(&s.key).is_some_and(|g| g.auto_update) && data.session.as_ref().is_none_or(|x| x.key != s.key))
             .filter_map(|s| Some((games::by_key(&s.key)?, s.install_dir.map(PathBuf::from))))
             .collect()
     };
@@ -3295,7 +3580,7 @@ async fn download_and_add(app: &AppState, key: &str, url: &str, any_zip: bool, p
     let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
     let file_name = percent_decode(&file_name);
     let lower = file_name.to_lowercase();
-    let archive = lower.ends_with(".zip") || lower.ends_with(".7z");
+    let archive = service::can_add(key, Path::new(&lower));
     if !archive && !any_zip {
         let ext = lower.rsplit('.').next().unwrap_or("?");
         return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
@@ -3340,6 +3625,8 @@ struct NxmInstalled {
     name: String,
     detail: GameDetail,
     warnings: Vec<String>,
+    /// It's one of the files the mod session needs, so syncing turns it on.
+    session: bool,
 }
 
 /// Download and install the mod file an nxm:// link points at, and turn it on.
@@ -3352,14 +3639,19 @@ async fn handle_nxm(url: String, app: TauriState<'_, AppState>) -> CmdResult<Nxm
         "Add your Nexus API key in Settings → Mod sites first. Free accounts work with Mod Manager Download.",
     )?;
     let download = platforms::nexus_nxm(&link, &api_key).await?;
-    let added = download_and_add(&app, game.key, &download.url, false, None).await?;
+    let slot = session_app::slot(&app.data.lock().unwrap(), game.key, "nexus", &link.mod_id, |m| m.f == link.file_id);
+    let added = download_and_add(&app, game.key, &download.url, false, slot.as_ref().map(|s| s.folder.as_str())).await?;
     let mut data = app.data.lock().unwrap();
-    service::set_enabled(&mut data, game.key, &added, true);
-    data.game(game.key)
-        .origins
-        .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version, ..Default::default() });
+    if let Some(slot) = &slot {
+        slot.fill(&mut data, game.key);
+    } else {
+        service::set_enabled(&mut data, game.key, &added, true);
+        data.game(game.key)
+            .origins
+            .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version, file: link.file_id.clone(), ..Default::default() });
+    }
     let changed = finish(&app, &mut data, game.key, Vec::new())?;
-    Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings })
+    Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings, session: slot.is_some() })
 }
 
 /// The link Modnip was started with, if any (only returned once).
@@ -3501,6 +3793,9 @@ pub fn run() {
     for v in keys.values() {
         applog::add_secret(v);
     }
+    if let Some(token) = keys.get(discord::KEY).and_then(|w| w.split('?').next()?.rsplit('/').next()) {
+        applog::add_secret(token);
+    }
     if let Some(u) = netshare::saved_user(&data.sync_dir) {
         applog::add_secret(&u);
     }
@@ -3598,6 +3893,12 @@ pub fn run() {
             sign_out_discord,
             delete_discord_account,
             view_loadout,
+            session_app::start_session,
+            session_app::look_at_session,
+            session_app::join_session,
+            session_app::check_session,
+            session_app::sync_session,
+            session_app::leave_session,
             set_avatar_png,
             set_cover,
             profile_card,
@@ -3630,10 +3931,18 @@ pub fn run() {
             install_halo_patch,
             check_chimera_update,
             vr_headset,
+            hogwarts_vr_setup,
+            install_hogwarts_vr,
+            check_hogwarts_vr_update,
             move_game,
             set_mods_target,
             add_custom_game,
             remove_custom_game,
+            freelancer_info,
+            set_freelancer_option,
+            set_freelancer_order,
+            set_freelancer_flmm,
+            add_freelancer_copy,
             scan_imports,
             scan_vortex_folder,
             import_mods,
@@ -3694,6 +4003,15 @@ pub fn run() {
             shared_game,
             open_loadout_file,
             share_loadout,
+            get_discord_webhook,
+            set_discord_webhook,
+            delete_discord_webhook,
+            post_loadout_to_discord,
+            shared_links,
+            change_shared_link,
+            delete_shared_link,
+            get_public_profile,
+            set_public_profile,
             save_loadout_file,
             watch_download,
             creator_catalogue,
