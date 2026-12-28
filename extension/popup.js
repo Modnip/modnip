@@ -45,8 +45,8 @@ function newer(a, b) {
 // Installed from a browser's store, it updates by itself; from a zip ("development"), Modnip says when there's a newer one.
 const fromStore = api.management?.getSelf?.().then((me) => me.installType !== "development").catch(() => false) ?? false;
 Promise.all([api.runtime.sendMessage({ type: "status" }), fromStore]).then(([s, store]) => {
-  status.textContent = s ? "Modnip is open" : "Modnip isn't open";
-  status.className = s ? "on" : "";
+  status.textContent = !s ? "Modnip isn't open" : s.off ? "Turned off in Modnip" : "Modnip is open";
+  status.className = s && !s.off ? "on" : "";
   const update = document.getElementById("update");
   if (store) update.textContent = "Updates by itself";
   else if (s?.extensionLatest && newer(s.extensionLatest, mine)) {
@@ -54,7 +54,8 @@ Promise.all([api.runtime.sendMessage({ type: "status" }), fromStore]).then(([s, 
     a.href = RELEASES; a.target = "_blank"; a.rel = "noreferrer";
     a.textContent = `Update: ${s.extensionLatest}`;
     update.replaceChildren(a);
-  } else if (s) update.textContent = "Up to date";
+  } else if (s?.extensionLatest) update.textContent = "Up to date";
+  else if (s) update.textContent = s.off ? "Turned off in Modnip" : "Update Modnip to check";
   else update.textContent = "Open Modnip to check";
 }).catch(() => { status.textContent = "Modnip isn't open"; });
 

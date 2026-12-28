@@ -1117,6 +1117,74 @@ function minecraftVrCard(game: Game): HTMLElement {
   return card;
 }
 
+// Hogwarts Legacy in VR, with UEVR.
+const HOGWARTS = "hogwarts-legacy";
+/** The checklist, kept so the page doesn't jump when it's redrawn. Empty where the VR mod can't run. */
+let hogwartsVr: VrStep[] | null = null;
+let hogwartsVrOpen: boolean | null = null;
+let hogwartsVrBusy = false;
+let hogwartsVrUpdate: string | null = null;
+let hogwartsVrCheckedAt = 0;
+
+const hogwartsVrOn = () => !!hogwartsVr?.find((s) => s.id === "vrmod")?.ok;
+
+async function hogwartsVrInstall(update: boolean) {
+  const ok = await confirmDialog(update ? "Update the VR mod?" : "Install the VR mod?",
+    `Modnip downloads jbusfield's Hogwarts Legacy VR mod from GitHub (about 130 MB), which comes with UEVR and a small launcher that starts the game in VR. It's kept in Modnip's own folder, not the game's.${update ? " Close the game first." : " The first time you play in VR, its launcher puts the mod's settings in AppData\\Roaming\\UnrealVRMod\\HogwartsLegacy, in place of any UEVR profile you already use for this game. Your antivirus may warn about UEVR, because it works by adding itself to the running game."}`,
+    update ? "Update" : "Install");
+  if (!ok) return;
+  hogwartsVrBusy = true;
+  hogwartsVrOpen = true;
+  if (currentKey === HOGWARTS) renderMain();
+  toast("Downloading the VR mod…");
+  const r = await call<string>("install_hogwarts_vr");
+  hogwartsVrBusy = false;
+  if (r) {
+    hogwartsVrUpdate = null;
+    if (!update) localStorage.removeItem(`playMode:${HOGWARTS}`); // Play starts in VR after setting it up
+    toast(r);
+  }
+  if (currentKey === HOGWARTS) renderMain();
+}
+
+function hogwartsVrCard(): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const draw = () => {
+    if (!hogwartsVr) return;
+    card.hidden = !hogwartsVr.length;
+    const ready = hogwartsVr.every((s) => s.ok || s.optional);
+    const on = hogwartsVrOn();
+    card.open = hogwartsVrOpen ?? (on && !ready);
+    const action = (s: VrStep): HTMLElement | string => {
+      if (s.id === "runtime") return s.ok ? "" : button("SteamVR on Steam", ICONS.globe, () => call("open_page", { url: "https://store.steampowered.com/app/250820/" }), "button small");
+      if (s.ok && !hogwartsVrUpdate) return "";
+      return button(hogwartsVrBusy ? "Installing…" : s.ok ? `Update to ${hogwartsVrUpdate}` : "Install the VR mod", ICONS.download, () => hogwartsVrInstall(s.ok), "button small primary", hogwartsVrBusy);
+    };
+    card.replaceChildren(
+      ...vrChecklist(hogwartsVr, ready ? "Ready for VR" : "Play Hogwarts Legacy in VR", action, on || hogwartsVrBusy),
+      el("p", { class: "muted setup-foot" }, "Before the first time in VR, and after a game update, play once on the monitor until the main menu, so the game has its shaders ready. In the game's settings, turn Frame Generation off and Camera-relative targeting on. Connect your headset, then press Play in VR: VR comes on by itself shortly after the game opens."),
+      el("div", { class: "row-buttons setup-go" }, button("How to play in VR", ICONS.globe, () => call("open_page", { url: "https://github.com/jbusfield/HL_UEVR#readme" }), "button small")),
+    );
+  };
+  card.hidden = !hogwartsVr;
+  card.append(el("summary", { class: "setup-summary" }, el("strong", {}, "Play Hogwarts Legacy in VR"), el("span", { class: "muted" }, "Checking…")));
+  // Remember it being opened or closed by hand, not by draw().
+  card.addEventListener("click", (e) => { if ((e.target as Element).closest("summary")) hogwartsVrOpen = !card.open; });
+  draw();
+  invoke<VrStep[]>("hogwarts_vr_setup").then((steps) => {
+    const before = hogwartsVrOn();
+    hogwartsVr = steps;
+    // Play gets its VR choice once the mod is installed.
+    if (before !== hogwartsVrOn() && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain();
+    else draw();
+    if (hogwartsVrOn() && Date.now() - hogwartsVrCheckedAt > 6 * 3600_000) {
+      hogwartsVrCheckedAt = Date.now();
+      invoke<string | null>("check_hogwarts_vr_update").then((newer) => { hogwartsVrUpdate = newer; if (newer && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain(); }).catch(() => {});
+    }
+  }).catch((e) => logError("hogwarts vr", e));
+  return card;
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
@@ -1583,7 +1651,7 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn())) {
+    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn()) || (game.key === HOGWARTS && hogwartsVrOn())) {
       toolbar.append(vrPlayButton(game));
     } else {
       toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
@@ -1609,7 +1677,7 @@ function renderMain() {
     game.sources.length ? tabButton("browse", "Browse mods") : null,
     game.sources.length ? tabButton("top", "Top mods") : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
-    game.sources.length ? tabButton("creators", "Creators") : null,
+    hasCreators(game) ? tabButton("creators", "Creators") : null,
     el("div", { class: "tabs-spacer" }),
     storeTag(game),
   );
@@ -1618,7 +1686,7 @@ function renderMain() {
   if (tab === "top" && game.sources.length) body = renderTop(game);
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
-  else if (tab === "creators" && game.sources.length) body = renderCreators(game);
+  else if (tab === "creators" && hasCreators(game)) body = renderCreators(game);
   else body = renderInstalled(game, detail);
   main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
@@ -1631,6 +1699,9 @@ function vrPlayButton(game: Game): HTMLElement {
   const modes = minecraft ? {
     vr: { label: "Play in VR", item: "In VR", note: "Has Vivecraft start in VR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Has Vivecraft start with VR off, so Minecraft runs as the normal game.", kind: "play-flat" },
+  } : game.key === HOGWARTS ? {
+    vr: { label: "Play in VR", item: "In VR", note: "Starts the game with its VR mod and UEVR. Connect and wake your headset first.", kind: "play-vr" },
+    monitor: { label: "Play on monitor", item: "On the monitor", note: "Starts the normal game through Steam, without VR.", kind: "play-flat" },
   } : {
     vr: { label: "Play in VR", item: "In VR", note: "Starts HaloCEVR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Switches HaloCEVR off for this start, so Halo runs as the normal game.", kind: "play-flat" },
@@ -1642,8 +1713,8 @@ function vrPlayButton(game: Game): HTMLElement {
     if (mode === "vr") {
       const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
       const problem = !h ? null
-        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : "Halo will stop with \"Hmd Not Found\""}.`
-        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : "Halo"} can't find the headset.`
+        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : game.key === HOGWARTS ? "the game can't start in VR" : "Halo will stop with \"Hmd Not Found\""}.`
+        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : game.key === HOGWARTS ? "Hogwarts Legacy" : "Halo"} can't find the headset.`
         : null;
       if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
     }
@@ -1697,7 +1768,7 @@ function modSiteButton(game: Game): HTMLElement {
 
 function tabButton(id: typeof tab, label: string) {
   return el("button", {
-    class: `tab${tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(tab === id),
+    id: `${id}-tab`, class: `tab${tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(tab === id),
     onClick: () => { tab = id; renderMain(); if (id === "browse") $("search-input")?.focus(); },
   }, label);
 }
@@ -1714,6 +1785,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === HOGWARTS && game.found) parts.push(hogwartsVrCard());
   if (game.key === MINECRAFT && game.found) {
     const switcher = minecraftSwitcher(game);
     if (switcher) parts.push(switcher);
@@ -2320,7 +2392,7 @@ function parseMcTarget(id?: string): { version: string; loader: string } | null 
 }
 const MC_LOADER_NAMES: Record<string, string> = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge" };
 
-let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
+let creators: { key: string; list: Catalogue | null; open: string | null; failed: boolean } = { key: "", list: null, open: null, failed: false };
 
 /** Creators with loadouts for this game. Loadouts whose creator has no entry in the list get one made from their name. */
 function creatorsOf(c: Catalogue): Creator[] {
@@ -2341,29 +2413,40 @@ function avatar(cr: Creator, cls: string): HTMLElement {
   return img;
 }
 
+/** Whether to show the Creators tab: only for games with creator loadouts, once the list says so. */
+const hasCreators = (game: Game) => creators.key === game.key && !!creators.list?.loadouts.length;
+
 function renderCreators(game: Game): HTMLElement[] {
-  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
   const bar = el("div", { class: "search-bar" },
     el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}, picked by Modnip and kept up to date. To make your own loadout from a video, use the + next to Loadout on the Installed tab.`),
   );
   let content: HTMLElement;
-  const cat = creators.list;
-  const open = cat && creatorsOf(cat).find((c) => c.id === creators.open);
-  if (creators.loading || (!cat && !creators.error)) content = message("Loading…");
-  else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
-  else if (open) content = creatorPage(game, cat!, open);
-  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} yet.`);
-  else content = el("ul", { class: "results" }, ...creatorsOf(cat!).map((cr) => creatorCard(game, cat!, cr)));
+  const cat = creators.list!; // the tab only shows once it's loaded
+  const open = creatorsOf(cat).find((c) => c.id === creators.open);
+  if (open) content = creatorPage(game, cat, open);
+  else content = el("ul", { class: "results" }, ...creatorsOf(cat).map((cr) => creatorCard(game, cat, cr)));
   return [bar, content];
 }
 
-async function loadCreators(game: Game, force = false) {
-  creators.loading = true; creators.error = "";
-  if (currentKey === game.key && tab === "creators") renderMain();
-  try { creators.list = await invoke<Catalogue>("creator_catalogue", { key: game.key, force }); }
-  catch (e) { creators.error = await logError("creators", e); creators.list = null; }
-  creators.loading = false;
-  if (currentKey === game.key && tab === "creators") renderMain();
+/** Look for creator loadouts when a game opens, and add the Creators tab if it has any. */
+async function loadCreators(key: string) {
+  const game = games.find((g) => g.key === key);
+  if (!game?.sources.length) return;
+  if (creators.key !== game.key) creators = { key, list: null, open: null, failed: false };
+  const mine = creators;
+  const list = await invoke<Catalogue>("creator_catalogue", { key }).catch((e) => {
+    if (!mine.failed) logError("creators", e); // once per game opened, not on every refresh while offline
+    mine.failed = true;
+    return null;
+  });
+  if (!list || creators !== mine) return; // offline (the next refresh tries again), or another game was opened
+  const had = hasCreators(game);
+  creators.list = list;
+  if (currentKey !== key || had === hasCreators(game)) return;
+  if (tab === "creators") { tab = "installed"; renderMain(); }
+  // Only the tab is added or removed: redrawing the page could interrupt a search being typed.
+  else if (had) document.getElementById("creators-tab")?.remove();
+  else document.querySelector(".tabs .tabs-spacer")?.before(tabButton("creators", "Creators"));
 }
 
 function creatorCard(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
@@ -2624,7 +2707,7 @@ async function openVideoLink(url: string, modPage: string) {
   const game = await pickGameFor(page.keys, "video's mod list");
   if (!game) return;
   await selectGame(game.key);
-  tab = "creators"; renderMain();
+  tab = "installed"; renderMain();
   toast("Reading the video's mod links…");
   try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: url })); }
   catch (e) { toast(await logError("creators", e), "warn"); }
@@ -4318,8 +4401,8 @@ async function refresh(quiet = false) {
     const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.type !== "checkbox";
     if (!document.querySelector(".overlay") && !typing) renderMain();
   }
-  // Both are cached, so calling them on every refresh only asks the sites now and then.
-  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); }
+  // All are cached, so calling them on every refresh only asks the sites now and then.
+  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); loadCreators(currentKey); }
   // Minecraft open at start: its version and launcher details.
   if (currentKey === MINECRAFT && !mcInfo) loadMinecraft();
 }
@@ -4337,6 +4420,7 @@ async function selectGame(key: string) {
   renderMain();
   refreshModCheck(key);
   refreshLoaderUpdate(key);
+  loadCreators(key);
   if (key === MINECRAFT) loadMinecraft();
 }
 

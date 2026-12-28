@@ -205,6 +205,22 @@ pub const GAMES: &[Game] = &[
         finder: None,
     },
     Game {
+        key: crate::hogwarts::KEY,
+        name: "Hogwarts Legacy",
+        steam_appid: Some(990080),
+        // The game loads .pak files from this folder and the folders in it.
+        mods_subdir: r"Phoenix\Content\Paks\~mods",
+        documents_subdir: None,
+        mod_site: "https://www.nexusmods.com/hogwartslegacy",
+        needs_manual_install: false,
+        loader: None,
+        link_children: false,
+        sources: &[Source::Nexus("hogwartslegacy")],
+        battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
         key: "fs22",
         name: "Farming Simulator 22",
         steam_appid: Some(1248130),
@@ -398,7 +414,7 @@ fn extra_sites(key: &str) -> &'static [&'static str] {
 }
 
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY];
+pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::hogwarts::KEY];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {

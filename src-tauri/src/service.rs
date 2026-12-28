@@ -395,7 +395,10 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
         let single_dir = entries.len() == 1 && entries[0].file_type().map(|t| t.is_dir()).unwrap_or(false);
         if single_dir && !game.link_children {
             let inner = entries[0].path();
-            let name = preferred_name.map(str::to_string).unwrap_or_else(|| entries[0].file_name().to_string_lossy().to_string());
+            let folder = entries[0].file_name().to_string_lossy().to_string();
+            // Hogwarts Legacy mods are often zipped as "~mods" or "Phoenix", which isn't the mod's name.
+            let folder = if key == crate::hogwarts::KEY && crate::hogwarts::is_layout_folder(&folder) { stem.clone() } else { folder };
+            let name = preferred_name.map(str::to_string).unwrap_or(folder);
             install_folder(state, key, &inner, &name)
         } else {
             let name = preferred_name.map(str::to_string).unwrap_or(stem.clone());
@@ -520,6 +523,10 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     let previous = if Path::new(&game.linked_dir) == Path::new(target) { previous } else { BTreeSet::new() };
     let (present, more) = linker::sync(Path::new(target), &entries, &previous)?;
     warnings.extend(more);
+    if key == crate::hogwarts::KEY {
+        // Said once, when a mod is turned on.
+        warnings.extend(present.iter().filter(|n| !previous.contains(*n)).filter_map(|n| crate::hogwarts::mod_problem(n, &central.join(n))));
+    }
     game.links = present.into_iter().collect();
     game.linked_dir = target.clone();
     game.enabled = enabled;
