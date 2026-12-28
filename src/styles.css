@@ -818,6 +818,23 @@ body:has(.overlay) .kofi-link { display: none; }
 .setup-foot { font-size: 12px; padding: 0 16px 12px; margin: 0; }
 .flmm-note { margin-bottom: 14px; }
 .flmm-note p { margin: 0 0 8px; }
+.fl-card { margin-bottom: 14px; padding: 14px 16px; }
+.fl-card .section-title { margin-top: 0; }
+.fl-card .note { margin: 0 0 12px; }
+.fl-mods { list-style: none; margin: 10px 0 0; padding: 0; }
+.fl-mods > li { padding: 10px 0; border-top: 1px solid var(--border); }
+.fl-mod { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.fl-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.fl-name .muted { font-weight: 400; }
+.fl-move { display: flex; }
+.fl-up svg { transform: rotate(180deg); }
+.fl-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.fl-option .select { max-width: 50%; }
+.fl-mods .check-row { margin-top: 8px; }
+.fl-foot { display: flex; align-items: center; gap: 16px; }
+.fl-mods + .fl-foot { border-top: 1px solid var(--border); padding-top: 12px; }
+.fl-foot p { flex: 1; margin: 0; }
+.fl-foot .button { flex: none; }
 
 .setup-card { margin-bottom: 14px; }
 .mc-switcher { display: flex; align-items: center; gap: 12px; padding: 10px 16px; margin-bottom: 14px; }

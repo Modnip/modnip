@@ -23,7 +23,7 @@ Modnip is in **beta**: it works, but expect rough edges. Please use **Report a p
 | World of Warcraft | Battle.net | | `_retail_\Interface\AddOns` |
 | World of Warcraft: Forever | Battle.net | | `_forever_\Interface\AddOns` |
 | Halo: Combat Evolved (2003 PC, beta) | PC disc | HaloCEVR (can be installed for you, from GitHub) | the game folder |
-| Freelancer (beta) | PC disc | Freelancer Mod Manager (FLMM 1.31) activates mods | FLMM's `mods` folder |
+| Freelancer (beta) | PC disc | None (Freelancer Mod Manager optional) | The game's own files, with the originals kept |
 | Minecraft: Java Edition (beta) | Minecraft Launcher | Fabric, NeoForge, Forge or Quilt (all four can be installed for you) | `.minecraft\mods` |
 
 The sidebar lists the games you have installed. **Add a game** lists every supported game (with a search box), including ones that aren't installed, and lets you add any other game by hand.
@@ -93,7 +93,11 @@ Any game's mods folder can be changed in that game's settings.
   - **Settings → Browser extension** in Modnip shows whether it's connected and its version, says when a newer extension is out, links to the download (a zip for Chrome, Edge and Firefox on each release), and can turn off the service it uses to see your mods. The extension's own menu shows its version and **Update** when there's a newer one.
 
   The browser downloads files as usual; the extension never skips a site's wait. It talks only to Modnip on your PC, through a small read-only service that answers only the extension. See [extension/README.md](extension/README.md).
-- **Freelancer** mods are merged into the game by Freelancer Mod Manager, so Modnip keeps the mods and links the ones you turn on into FLMM's mods folder; you then activate them in FLMM. Browse mods searches Nexus, and the Mod site menu also opens The Starport and ModDB.
+- **Freelancer** (beta) works without Freelancer Mod Manager (FLMM). The game has no mods folder, so Modnip changes its own files: it copies a mod's files in, makes the .ini edits in its `script.xml`, and builds the .dll that holds its in-game names and descriptions. Each file's original is kept in the game's `Modnip originals` folder and goes back when no mod needs it changed.
+  - The game's page lists the mods that are on, with each one's options and their order. When two mods change the same thing, the lower one wins, and Modnip says so when a mod replaces a file another one changes.
+  - **Add a separate copy** makes a clean copy of the game with its own sidebar entry and mods, for big conversions like Discovery, Crossfire and HD Edition, or adds a Freelancer folder you already have. Saved games are shared between copies.
+  - Mods can be .flmod, .zip, .7z or a folder (a .flmod that's a RAR inside has to be unpacked first). Browse mods searches Nexus, the Mod site menu also opens The Starport and ModDB, and Import copies mods from FLMM.
+  - If FLMM has mods on, deactivate them there first. Anyone already using Modnip with FLMM stays on it until they choose **Let Modnip do it** on the game's page, and can switch back in the game's settings.
 - The folder a game loads mods from can be changed in its settings (and changed back to the one Modnip finds).
 - Games in Program Files (older disc games like Halo and Freelancer, and Freelancer Mod Manager) can't normally be written to. **Allow Modnip to write here** on the game's page asks Windows once (an admin prompt) to let your account change that folder, so Modnip can link mods and install loaders there.
 - **Add a game** (bottom of the sidebar): every game Modnip supports, searchable, marked "In your sidebar" or "Not installed". Picking one that isn't installed opens its page to see what it needs or point Modnip at its folder. **Add a game by hand…** covers games Modnip doesn't know: its folder, the folder it loads mods from, and optionally its .exe for Play. Games added this way can be removed in their settings; their mods are turned off and kept.
@@ -162,7 +166,7 @@ Choose a backup folder in Settings, or on first launch to bring in mods from ano
 ## Clean uninstall
 
 - Settings, keys and (by default) mods all live in `%APPDATA%\\app.modnip`. Ticking “Delete the application data” in the uninstaller removes that folder.
-- Before removing files, the uninstaller runs `modnip.exe --remove-links`, which removes every link the app made in game folders (only recorded links are removed), takes its mods out of Baldur's Gate 3's mod list and gives Nexus download links back to the app that had them before.
+- Before removing files, the uninstaller runs `modnip.exe --remove-links`, which removes every link the app made in game folders (only recorded links are removed), puts Freelancer's original files back, takes its mods out of Baldur's Gate 3's mod list and gives Nexus download links back to the app that had them before.
 - If you keep mods somewhere else (chosen at first launch or in a game's settings), that folder is yours and stays.
 
 ## Install
@@ -216,6 +220,9 @@ Publish a release (maintainers): `node scripts/release.mjs` builds a signed inst
 | `src-tauri/src/battlenet.rs` | Finds World of Warcraft through Battle.net and starts it |
 | `src-tauri/src/games.rs` | Game definitions: mod folders, mod sites, loaders |
 | `src-tauri/src/bg3.rs` | Baldur's Gate 3: reading .pak files, the game's mod list (`modsettings.lsx`) and the Script Extender |
+| `src-tauri/src/freelancer.rs` | Freelancer without FLMM: working out each game file with the mods that are on, keeping and restoring originals, and separate copies |
+| `src-tauri/src/flscript.rs` | Freelancer: reading a mod's `script.xml` and the game's .ini files, and making the edits |
+| `src-tauri/src/flres.rs` | Freelancer: writing the .dll that holds mods' in-game texts |
 | `src-tauri/src/linker.rs` | Junctions, and the rule that only links are removed; for Minecraft, files (hard links or copies) that are only removed while unchanged |
 | `src-tauri/src/loaders.rs` | Installs loaders: BepInEx packs from Thunderstore, HaloCEVR from GitHub, and checks for newer versions |
 | `src-tauri/src/state.rs` | Saved state in `%APPDATA%\app.modnip\state.json` |
@@ -263,6 +270,7 @@ Mod folder paths in `src-tauri/src/games.rs` marked VERIFY need checking against
 
 - Hollow Knight, which depends on its mod loader.
 - Baldur's Gate 3, which has only been tried with stand-in mods and a stand-in game folder.
+- Freelancer, whose changed files match FLMM 1.31's for two of its sample mods, and go back exactly for all 14, but which hasn't been played with them yet.
 - Railroader, where Unity Mod Manager's install folder (`Railroader_Data\Managed\UnityModManager`) is assumed.
 - Farming Simulator 22, whose mods folder is in Documents.
 - Flight Simulator 2020 and 2024, where the Steam Community folder may differ from the Microsoft Store version.
@@ -282,7 +290,7 @@ Soon:
 - Hogwarts Legacy: UE4SS (Lua and blueprint) mods, replacement movies, and a load order for .pak mods. Trying the VR setup and mods with the real game comes first.
 - Baldur's Gate 3: changing the load order by hand. Trying mods with the real game comes first.
 - Themes from a GitHub repo: new and updated themes are published there, and Settings → Themes lists them to install and picks up their updates, without an app update. Later, make your own theme in the app (pick colours, see a preview) and export it.
-- Freelancer without FLMM, in stages: (1) a clean copy of every game file a mod changes, restored when it's turned off, so file-only mods work without FLMM, plus separate copies of Freelancer for big total conversions (Discovery, Crossfire, HD Edition), each its own sidebar entry; (2) FLMM script.xml .ini edits (append and section append), applied in mod order and undone cleanly, including a mod's options; (3) the in-game text (infocard) DLLs FLMM generates. Tested against real FLMM mods.
+- Freelancer: trying mods in the real game, and script.xml edits that pick a section by its heading (`header=`), which Modnip refuses for now.
 - Creator loadouts from GitHub, Gist or web pages, not just YouTube. (Modrinth links in video descriptions are read now.)
 - Minecraft: moving a data pack to another world, Modrinth modpacks (.mrpack), and shared loadouts that carry their Minecraft version.
 - Game definitions in the same catalogue, so new games arrive without an app update.
@@ -334,6 +342,7 @@ Later:
   Hogwarts Legacy (beta): .pak mods from Nexus, and Play in VR or on the monitor, with jbusfield's VR mod and UEVR installed in one click. Not tried with the real game yet.
   Post a loadout to a Discord channel, change or delete the loadouts you've shared, and an optional public profile page on modnip.app that Curated by links to.
   Baldur's Gate 3 (beta): .pak mods from Nexus, kept in step with the game's own mod list, and the Script Extender installed in one click. Not tried with the real game yet.
+  Freelancer without Freelancer Mod Manager (beta): mods go straight into the game with their options and order, the original files are kept and put back, and separate copies of the game get their own mods. Not tried in the game yet.
 - 0.10.0: First public release; the repository is now public. Updates itself: a quiet **Update ready · Restart** button appears in the sidebar when a new version has downloaded, and it installs when you click it or close the app. Settings opens on Games and goes top to bottom (Games, Mod sites, Folders, About), and keeps the same height in every category. Mod sites lists the games each key is for, worked out from the games list. modnip.app shows as coming soon. Release script for signed builds.
 - 0.9.0: Renamed everywhere to Modnip: the program is modnip.exe and the app id is app.modnip. Valheim, with BepInEx. BepInEx can be installed for you from Thunderstore (Silksong and Valheim), with a warning that its files stay in the game's folder after Modnip is uninstalled, or by hand with step-by-step instructions. Beta tag for the whole app. Report a problem (bottom right and in About) opens a GitHub issue with the app's version filled in. Parsnip's portrait frame now lines up with the dialogue box.
 - 0.8.0: World of Warcraft and WoW Forever are found through Battle.net (both live in one folder, as _retail_ and _forever_), start from Play through Battle.net, and are no longer Beta; a real addon (WeakAuras, 5 folders) was linked into each and removed again. Store tag moved to the end of the tab row. Mod site has a menu when a game has several sites. Softer edges on game artwork. Dialogs keep their title and close button in place, with fades while scrolling. Bigger game settings button. Add zip opens in Downloads. The sidebar header is just the collapse button. Welcome screen: a pixel field at night with waving grass and drifting clouds, and a JRPG-style text box where Parsnip's head pops out over the top and his lines type out. Click Parsnip in About for a bounce and a chiptune "mrrp".

@@ -880,7 +880,13 @@ fn scan_imports(key: String, app: TauriState<AppState>) -> CmdResult<import::Imp
         scan.vortex = import::scan_vortex(&dir, &existing);
         scan.vortex_dir = Some(dir.to_string_lossy().into());
     }
-    if let (Some(install), Some(target)) = (&status.install_dir, &status.target_dir) {
+    if service::freelancer_direct(&data, &key) {
+        // Nothing to find in the game's own folder, but there may be mods in Freelancer Mod Manager.
+        if let Some(dir) = status.install_dir.as_deref().and_then(|d| games::find_flmm_mods(Path::new(d))) {
+            scan.game_folder = import::scan_game_folder(game, &dir, &[], &existing);
+            scan.game_dir = Some(dir.to_string_lossy().into());
+        }
+    } else if let (Some(install), Some(target)) = (&status.install_dir, &status.target_dir) {
         let (install, target) = (std::path::Path::new(install), std::path::Path::new(target));
         scan.vortex_deployed = import::vortex_deployed(&[install, target]);
         // Games whose mods sit next to the .exe have no separate mods folder to look in.
@@ -929,7 +935,8 @@ fn import_mods(key: String, from: String, dir: String, items: Vec<import::Import
             }
             true
         }
-        "vortex" => false,
+        // Copied like Vortex's, and FLMM keeps its own.
+        "vortex" | "flmm" => false,
         _ => return Err("Unknown place to import from.".into()),
     };
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', ':']) && s != "..";

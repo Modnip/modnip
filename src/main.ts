@@ -29,6 +29,8 @@ type Game = {
   modSites: [string, string][];
   canPlay: boolean;
   custom: boolean;
+  /** Freelancer: its mods go through Freelancer Mod Manager instead of straight into the game. */
+  flmm: boolean;
   flmmFound: boolean;
   launchHint: { option: string; set: boolean; proton: boolean } | null;
   /** Your own artwork: slot to the picture's file. */
@@ -1410,7 +1412,7 @@ function canImport(game: Game) {
 }
 
 function importButton(game: Game): HTMLElement {
-  return button(game.key === "freelancer" ? "Import from Freelancer Mod Manager" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
+  return button(isFreelancer(game) ? "Import from Freelancer Mod Manager" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
 }
 
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
@@ -1519,7 +1521,9 @@ async function importDialog(game: Game) {
     }));
     return { rows, chosen: () => boxes.filter(([b]) => b.checked && !b.disabled).map(([, i]) => i) };
   };
-  const run = async (from: "vortex" | "game", dir: string, items: ImportItem[]) => {
+  // Freelancer without FLMM: its mods are copied, so FLMM keeps working with its own.
+  const fromFlmm = isFreelancer(game) && !game.flmm;
+  const run = async (from: "vortex" | "game" | "flmm", dir: string, items: ImportItem[]) => {
     if (!items.length) { toast("Tick the mods to import."); return; }
     const r = await call<Changed & { count: number; backup: string | null }>("import_mods", { key: game.key, from, dir, items });
     if (!r) return;
@@ -1528,7 +1532,7 @@ async function importDialog(game: Game) {
     toast(`Imported ${r.count} mod${r.count === 1 ? "" : "s"}`);
     refreshModCheck(game.key, true);
     if (from === "vortex") await offerVortexCollections(game);
-    afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
+    if (from !== "flmm") afterImportDialog(r.count, from === "vortex" ? "vortex" : "curseforge");
   };
 
   const vortexBox = el("div", { class: "import-section" });
@@ -1568,9 +1572,9 @@ async function importDialog(game: Game) {
         button("Open", null, () => openRecipe(game, c), "button small subtle")))));
   }).catch(() => {});
 
-  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, "Already in the game's folder"));
+  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, fromFlmm ? "From Freelancer Mod Manager" : "Already in the game's folder"));
   if (!game.found || !scan.gameDir) {
-    gameBox.append(el("p", { class: "muted" }, game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
+    gameBox.append(el("p", { class: "muted" }, game.found && fromFlmm ? "Freelancer Mod Manager wasn't found on this PC." : game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
   } else if (!scan.gameFolder.length) {
     gameBox.append(el("p", { class: "muted" }, game.key === BG3
       ? `Mods the game's own mod manager or another one put in ${scan.gameDir} stay there and keep working. To have Modnip look after one, take its .pak file out of that folder and add it here with Add file.`
@@ -1578,11 +1582,15 @@ async function importDialog(game: Game) {
   } else {
     const l = list(scan.gameFolder);
     gameBox.append(
-      el("p", { class: "muted small" }, game.key === "freelancer"
+      el("p", { class: "muted small" }, fromFlmm
+        ? "Modnip copies these mods. Freelancer Mod Manager keeps its own, but deactivate any that are on in it before turning mods on here."
+        : isFreelancer(game)
         ? "Mods in Freelancer Mod Manager's mods folder. Modnip moves them into its own folder and links them back under the same names, so FLMM still sees them and remembers which are active. The originals are kept in a backup folder, not deleted."
         : "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
       l.rows,
-      game.targetWritable
+      fromFlmm
+        ? el("div", { class: "row-buttons" }, button("Import from Freelancer Mod Manager", ICONS.download, () => run("flmm", scan.gameDir!, l.chosen()), "button small primary"))
+        : game.targetWritable
         ? el("div", { class: "row-buttons" }, button("Import from the game's folder", ICONS.download, () => run("game", scan.gameDir!, l.chosen()), "button small primary"))
         : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
@@ -1665,7 +1673,7 @@ function renderMain() {
   main.style.setProperty("--hero", heroArt ? `url("${heroArt}")` : "none");
   if (heroArt) hero.classList.add("has-art");
   const subtitle = game.found
-    ? game.targetDir ? `Mods link into ${game.targetDir}` : game.key === "freelancer"
+    ? isFreelancer(game) && !game.flmm ? `Mods go into ${game.installDir}` : game.targetDir ? `Mods link into ${game.targetDir}` : game.key === "freelancer"
       ? "Freelancer Mod Manager wasn't found. Install it, or choose its mods folder in this game's settings."
       : "The folder this game loads mods from wasn't found. Choose it in this game's settings."
     : game.needsManualInstall
@@ -1802,6 +1810,139 @@ function tabButton(id: typeof tab, label: string) {
   }, label);
 }
 
+// Freelancer
+
+type FlChoice = { id: number; name: string; label: boolean; checkbox: boolean; items: { id: number; name: string }[]; picked: number };
+type FlMod = { name: string; author: string; description: string; choices: FlChoice[]; problem: string | null };
+type FlInfo = { flmmActive: boolean; mods: FlMod[] };
+
+/** Freelancer itself, or a separate copy of it. */
+function isFreelancer(game: Game) {
+  return game.key === "freelancer" || game.key.startsWith("custom-freelancer--");
+}
+
+async function switchFlmm(on: boolean): Promise<boolean> {
+  if (on && !await confirmDialog("Use Freelancer Mod Manager?", "Modnip takes its mods out of the game's files and puts them in Freelancer Mod Manager's mods folder instead. You then activate them there.", "Switch")) return false;
+  const r = await call<Changed>("set_freelancer_flmm", { on });
+  if (!r) return false;
+  await refresh(true);
+  applyChange(r);
+  toast(on ? "Freelancer's mods now go through Freelancer Mod Manager" : "Modnip now puts Freelancer's mods in the game");
+  return true;
+}
+
+/** What the card showed last for each game, so it doesn't flicker while it's read again. */
+const flInfo: Record<string, FlInfo> = {};
+
+/** The mods that are on in Freelancer: their order and options, and separate copies of the game. */
+function freelancerCard(game: Game): HTMLElement {
+  const card = el("div", { class: "card fl-card" });
+  const change = async (cmd: string, args: Record<string, unknown>) => {
+    card.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>("button, select, input").forEach((b) => { b.disabled = true; });
+    const r = await call<Changed>(cmd, { key: game.key, ...args });
+    if (r) applyChange(r); else renderMain();
+  };
+  const choice = (m: FlMod, c: FlChoice): HTMLElement => {
+    if (c.label) return el("p", { class: "muted small" }, c.name);
+    const set = (item: number) => change("set_freelancer_option", { name: m.name, option: c.id, item });
+    if (c.checkbox && c.items.length === 2) {
+      const box = el("input", { type: "checkbox" });
+      box.checked = c.picked === c.items[1].id;
+      box.addEventListener("change", () => set(c.items[box.checked ? 1 : 0].id));
+      return el("label", { class: "check-row" }, box, el("span", {}, c.name));
+    }
+    const pick = el("select", { class: "select" }, ...c.items.map((i) => el("option", { value: String(i.id), selected: i.id === c.picked }, i.name)));
+    pick.addEventListener("change", () => set(Number(pick.value)));
+    return el("label", { class: "fl-option" }, el("span", {}, c.name), pick);
+  };
+  const draw = (info: FlInfo) => {
+    const names = info.mods.map((m) => m.name);
+    const move = (i: number, by: number) => {
+      const order = [...names];
+      [order[i], order[i + by]] = [order[i + by], order[i]];
+      change("set_freelancer_order", { names: order });
+    };
+    card.replaceChildren(
+      info.flmmActive ? el("div", { class: "note warn-note" },
+        el("p", {}, "Freelancer Mod Manager has mods on in this game. Deactivate them there first, so Modnip starts from the game's original files."),
+        el("div", { class: "row-buttons" },
+          game.flmmFound ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: "freelancer", kind: "flmm" }), "button small") : null,
+          button("Check again", null, () => renderMain(), "button small subtle"))) : "",
+      info.mods.length ? el("h3", { class: "section-title" }, info.mods.length > 1 ? "Mod order and options" : "Mod options") : "",
+      info.mods.length > 1 ? el("p", { class: "muted small" }, "Mods go into the game from top to bottom. When two change the same thing, the lower one wins.") : "",
+      info.mods.length ? el("ol", { class: "fl-mods" }, ...info.mods.map((m, i) => el("li", {},
+        el("div", { class: "fl-mod" },
+          el("span", { class: "fl-name" }, m.name, m.author ? el("span", { class: "muted small" }, ` by ${m.author.trim()}`) : null),
+          info.mods.length > 1 ? el("span", { class: "fl-move" },
+            el("button", { class: "icon-button subtle fl-up", type: "button", title: `Move ${m.name} up`, "aria-label": `Move ${m.name} up`, disabled: i === 0, onClick: () => move(i, -1) }, icon(ICONS.chevron)),
+            el("button", { class: "icon-button subtle", type: "button", title: `Move ${m.name} down`, "aria-label": `Move ${m.name} down`, disabled: i === info.mods.length - 1, onClick: () => move(i, 1) }, icon(ICONS.chevron))) : null),
+        m.problem ? el("p", { class: "muted small" }, m.problem) : null,
+        ...m.choices.map((c) => choice(m, c)),
+        !m.choices.length && info.mods.length === 1 ? el("p", { class: "muted small" }, "This mod has no options.") : null))) : "",
+      el("div", { class: "fl-foot" },
+        el("p", { class: "muted small" }, game.custom
+          ? "A separate copy of Freelancer with its own mods. Saved games are shared between copies, and a save made with one set of mods may not load with another."
+          : "Modnip puts mods in the game's own files and keeps the originals, so turning a mod off puts them back. Big conversions like Discovery, Crossfire and HD Edition work best in a copy of their own."),
+        game.custom ? "" : button("Add a separate copy…", ICONS.plus, () => freelancerCopyDialog(), "button small")),
+    );
+  };
+  if (flInfo[game.key]) draw(flInfo[game.key]);
+  invoke<FlInfo>("freelancer_info", { key: game.key }).then((info) => { flInfo[game.key] = info; draw(info); }).catch((e) => logError("freelancer", e));
+  return card;
+}
+
+/** Another Freelancer with its own mods: a fresh copy, or one an installer already made. */
+function freelancerCopyDialog() {
+  const name = el("input", { class: "text-input", type: "text", placeholder: "Freelancer HD", maxlength: "60" }) as HTMLInputElement;
+  const shown = el("code", { class: "path" }, "Not chosen");
+  const what = el("p", { class: "muted small" }, "");
+  const note = el("p", { class: "muted small" }, "");
+  let folder = "", make = true, working = false;
+  let close = () => {};
+  const go = button("Make copy", ICONS.plus, async () => {
+    if (working) return;
+    if (!name.value.trim() || !folder) { toast("Give the copy a name and choose its folder."); return; }
+    working = true;
+    go.disabled = true;
+    if (make) note.textContent = "Copying Freelancer. This can take a few minutes.";
+    const key = await call<string>("add_freelancer_copy", { name: name.value, folder, make });
+    working = false;
+    go.disabled = false;
+    note.textContent = "";
+    if (!key) return;
+    close();
+    await refresh(true);
+    await loadIcons();
+    await selectGame(key);
+    toast(`${name.value.trim()} added`);
+  }, "button primary");
+  const kinds = el("div", { class: "segmented", role: "radiogroup", "aria-label": "Which copy" });
+  const draw = () => {
+    kinds.replaceChildren(...([[true, "Make a new copy"], [false, "Use one I have"]] as const).map(([v, label]) => el("button", {
+      class: v === make ? "active" : "", type: "button", role: "radio", "aria-checked": String(v === make), disabled: working,
+      onClick: () => { if (working) return; make = v; folder = ""; shown.textContent = "Not chosen"; draw(); },
+    }, label)));
+    what.textContent = make
+      ? "Modnip copies the original game, without any mods, into a new folder with the copy's name. Choose where that folder goes, outside Program Files."
+      : "Choose the folder of a Freelancer that's already set up, such as one a conversion's own installer made. It has an EXE folder and a DATA folder in it.";
+    go.lastChild!.textContent = make ? "Make copy" : "Add";
+  };
+  draw();
+  close = modal("Add a separate copy of Freelancer", [
+    el("p", {}, "It gets its own place in the sidebar and its own mods, so the main game stays as it is. Saved games are shared between copies."),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), name),
+    kinds, what, shown,
+    el("div", { class: "row-buttons" }, button("Choose…", ICONS.folder, async () => {
+      const r = await open({ directory: true, title: make ? "Choose where to put the copy" : "Choose the Freelancer folder" });
+      if (typeof r !== "string") return;
+      folder = r;
+      shown.textContent = r;
+      if (!make && !name.value.trim()) name.value = r.split(/[\\/]/).filter(Boolean).pop() ?? "";
+    }, "button small")),
+    note,
+  ], [button("Cancel", null, () => close(), "button subtle"), go], { wide: true });
+}
+
 /** Games showing every mod rather than just the loadout in use's. */
 const showAllMods = new Set<string>();
 /** Minecraft: whether the mods that don't work on the version being played are unfolded. */
@@ -1821,11 +1962,13 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     parts.push(minecraftCard(), minecraftVrCard(game));
   }
   if (game.key === BG3 && game.found) parts.push(el("p", { class: "note beta-note" }, "Turning a mod on puts its .pak file in the game's Mods folder and adds it to the game's mod list, after any mods it needs. Mods from the in-game mod manager stay as they are. Close the game before changing mods."));
-  if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
-    el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
+  if (isFreelancer(game) && !game.flmm && game.found) parts.push(freelancerCard(game));
+  if (game.flmm) parts.push(el("div", { class: "note flmm-note" },
+    el("p", {}, "You're using ", el("strong", {}, "Freelancer Mod Manager"), " for this game. Modnip puts the mods you turn on into its mods folder; then activate them there. Modnip can also put mods in the game by itself: deactivate them in Freelancer Mod Manager first, then switch."),
     el("div", { class: "row-buttons" }, game.flmmFound
       ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
-      : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
+      : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"),
+      button("Let Modnip do it", null, () => switchFlmm(false), "button small primary"))));
   parts.push(presetBar(game, d));
   const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
   if (inUse) parts.push(loadoutPanel(game, inUse));
@@ -4040,7 +4183,7 @@ function gameSettings(game: Game) {
     artworkSection(game.key, () => headIcon.replaceChildren(thumb(game, "game-thumb"))),
     el("h3", { class: "section-title" }, "Where mods are kept"),
     el("code", { class: "path" }, d.modsDir),
-    el("p", { class: "muted" }, "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
+    el("p", { class: "muted" }, isFreelancer(game) && !game.flmm ? "Mods stay here whether they're on or off. The ones you turn on are copied into the game." : "When you turn a mod on, a link to it is put in the game's mods folder, so the game loads it while the mod itself stays here. Turning it off removes just the link."),
     el("div", { class: "row-buttons" },
       button("Move to another folder…", ICONS.folder, async () => {
         const picked = await open({ directory: true, title: `Choose where to keep ${game.name} mods` });
@@ -4054,10 +4197,18 @@ function gameSettings(game: Game) {
       }, "button small subtle") : "",
     ),
   ];
-  if (game.found) {
+  if (isFreelancer(game) && !game.flmm) {
+    // No mods folder to choose: mods go into the game's own files.
+    if (game.found) body.push(
+      el("h3", { class: "section-title" }, "How mods go in"),
+      el("p", { class: "muted" }, "Freelancer has no mods folder, so Modnip changes the game's own files. It keeps the original of each one in the game's “Modnip originals” folder and puts it back when you turn the mod off."),
+      el("code", { class: "path" }, game.installDir ?? ""),
+      game.custom ? "" : el("div", { class: "row-buttons" }, button("Use Freelancer Mod Manager instead", null, async () => { if (await switchFlmm(true)) close(); }, "button small subtle")),
+    );
+  } else if (game.found) {
     body.push(
       el("h3", { class: "section-title" }, "Game's mods folder"),
-      el("p", { class: "muted" }, game.key === "freelancer"
+      el("p", { class: "muted" }, game.flmm
         ? "Freelancer Mod Manager's mods folder. Mods you turn on are linked here, then activated in FLMM."
         : game.key === BG3
           ? "The folder the game loads .pak files from. Its mod list, modsettings.lsx, is in PlayerProfiles\\Public beside it."
@@ -4100,7 +4251,7 @@ function gameSettings(game: Game) {
   if (game.custom) {
     body.push(
       el("h3", { class: "section-title" }, "Remove game"),
-      el("p", { class: "muted" }, "Takes the game out of Modnip and turns its mods off. The mods themselves stay in Modnip's folder."),
+      el("p", { class: "muted" }, isFreelancer(game) ? `Takes this copy out of Modnip and turns its mods off. The copy itself stays in ${game.installDir}, and its mods stay in Modnip's folder.` : "Takes the game out of Modnip and turns its mods off. The mods themselves stay in Modnip's folder."),
       el("div", { class: "row-buttons" }, button("Remove this game", ICONS.trash, async () => {
         if (!await confirmDialog(`Remove ${game.name}?`, "Its mods are turned off and the game leaves the sidebar. The mod files stay in Modnip's mods folder.", "Remove")) return;
         const kept = await call<string>("remove_custom_game", { key: game.key });
@@ -4490,6 +4641,8 @@ async function addMod(game: Game, folder: boolean) {
       ? { multiple: true, title: "Choose mods, resource packs, shaders or data packs", defaultPath: downloads, filters: [{ name: "Minecraft mods (.jar) and packs (.zip)", extensions: ["jar", "zip"] }] }
       : game.key === BG3
         ? { multiple: true, title: "Choose mods", defaultPath: downloads, filters: [{ name: "Mods (.zip, .7z, .pak)", extensions: ["zip", "7z", "pak"] }] }
+        : isFreelancer(game)
+        ? { multiple: true, title: "Choose mods", defaultPath: downloads, filters: [{ name: "Mods (.flmod, .zip, .7z)", extensions: ["flmod", "zip", "7z"] }] }
         : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
   if (!picked) return;
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
