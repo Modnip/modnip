@@ -111,6 +111,16 @@ pub fn allowed_origin(origin: &str) -> bool {
     origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://")
 }
 
+/// The browser extension is asking. Browsers leave the Origin out of an extension's own GET
+/// requests, so the status check (which says nothing about mods) may go by the extension's own
+/// header instead: a web page can't send that one without its Origin being checked first.
+fn from_extension(method: &str, path: &str, headers: &HashMap<String, String>) -> bool {
+    match headers.get("origin") {
+        Some(origin) => allowed_origin(origin),
+        None => method == "GET" && path == "/v1/ping" && headers.contains_key("x-modnip-extension"),
+    }
+}
+
 /// The Host header names this service (guards against DNS rebinding).
 pub fn allowed_host(host: &str) -> bool {
     host == format!("127.0.0.1:{PORT}") || host == format!("localhost:{PORT}")
@@ -179,12 +189,11 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>, body: &st
 fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup, games: &Games) -> Option<()> {
     let req = read_request(&mut stream)?;
     let host = req.headers.get("host").map(String::as_str).unwrap_or("");
-    let origin = req.headers.get("origin").map(String::as_str).unwrap_or("");
-    if !allowed_host(host) || !allowed_origin(origin) {
+    if !allowed_host(host) || !from_extension(&req.method, &req.path, &req.headers) {
         respond(&mut stream, "403 Forbidden", None, r#"{"error":"forbidden"}"#);
         return Some(());
     }
-    let o = Some(origin);
+    let o = req.headers.get("origin").map(String::as_str);
     if !ENABLED.load(Ordering::SeqCst) {
         respond(&mut stream, "403 Forbidden", o, r#"{"error":"off"}"#);
         return Some(());
@@ -195,7 +204,7 @@ fn handle(mut stream: TcpStream, version: &str, lookup: &Lookup, games: &Games) 
     match (req.method.as_str(), req.path.as_str()) {
         ("OPTIONS", _) => respond(&mut stream, "204 No Content", o, ""),
         ("GET" | "POST", "/v1/games") => respond(&mut stream, "200 OK", o, &games().to_string()),
-        ("GET", "/v1/ping") => respond(&mut stream, "200 OK", o, &serde_json::json!({ "app": "Modnip", "version": version, "extensionLatest": extension_latest() }).to_string()),
+        ("GET" | "POST", "/v1/ping") => respond(&mut stream, "200 OK", o, &serde_json::json!({ "app": "Modnip", "version": version, "extensionLatest": extension_latest() }).to_string()),
         ("POST", "/v1/lookup") => {
             let urls: Vec<String> = serde_json::from_slice::<serde_json::Value>(&req.body)
                 .ok()
@@ -223,5 +232,19 @@ mod tests {
         assert!(allowed_host("127.0.0.1:47683"));
         assert!(allowed_host("localhost:47683"));
         assert!(!allowed_host("evil.example:47683"));
+    }
+
+    #[test]
+    fn the_status_check_works_without_an_origin() {
+        let headers = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
+        let hello = headers(&[("x-modnip-extension", "0.4.3")]);
+        assert!(from_extension("GET", "/v1/ping", &hello));
+        // Only the status check, and only with the extension's header.
+        assert!(!from_extension("POST", "/v1/lookup", &hello));
+        assert!(!from_extension("GET", "/v1/games", &hello));
+        assert!(!from_extension("GET", "/v1/ping", &headers(&[])));
+        // A web page is refused whatever headers it sends.
+        assert!(!from_extension("GET", "/v1/ping", &headers(&[("origin", "https://evil.example"), ("x-modnip-extension", "0.4.3")])));
+        assert!(from_extension("POST", "/v1/lookup", &headers(&[("origin", "chrome-extension://abcdef")])));
     }
 }

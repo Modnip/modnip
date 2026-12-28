@@ -6,7 +6,7 @@ For Chrome, Edge and Firefox. On Nexus Mods, CurseForge, Thunderstore and Modrin
 - **Add to a loadout:** the ▾ next to the button lists your loadouts for that game. Picking one adds the mod to it, installing the mod first if you don't have it (Modnip asks before installing).
 - **Badges in lists:** search results, lists and shared loadout pages get a small **✓ In Modnip** or **↑ Update in Modnip** badge next to mods you have.
 - **Collections and modpacks:** on a Nexus collection or Modrinth modpack page, **Open collection in Modnip** shows its mods, which ones you have, and installs the missing ones. A Modrinth modpack becomes a loadout set to the pack's Minecraft version and loader.
-- **YouTube:** on a video whose description links to mods, **Open N mods as a loadout** reads the video in Modnip, the same as pasting its address under Creators.
+- **YouTube:** on a video whose description links to mods, **Open N mods as a loadout** reads the video in Modnip, the same as pasting its address under the + next to Loadout.
 - **Downloads go to Modnip:** when you download a mod by hand from its page (Nexus's Manual download, or a CurseForge addon whose author only allows downloads from the site), the extension asks whether to send it to Modnip, which adds it to the right game. Choose **Always** or **Never** for each site; the toolbar button changes that later.
 
 - **flightsim.to, built in:** a download goes to Flight Simulator 2020 or 2024, going by the mod page's 2020 and 2024 badges. When it works with both, you're asked (Game, other game, Both), with **Remember for this mod**.

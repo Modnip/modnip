@@ -1593,7 +1593,7 @@ function renderMain() {
     game.sources.length ? tabButton("browse", `Browse ${modWord(game)}s`) : null,
     game.sources.length ? tabButton("top", `Top ${modWord(game)}s`) : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
-    game.sources.length ? tabButton("creators", "Creators") : null,
+    hasCreators(game) ? tabButton("creators", "Creators") : null,
     el("div", { class: "tabs-spacer" }),
     storeTag(game),
   );
@@ -1602,7 +1602,7 @@ function renderMain() {
   if (tab === "top" && game.sources.length) body = renderTop(game);
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
-  else if (tab === "creators" && game.sources.length) body = renderCreators(game);
+  else if (tab === "creators" && hasCreators(game)) body = renderCreators(game);
   else body = renderInstalled(game, detail);
   main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
@@ -1681,7 +1681,7 @@ function modSiteButton(game: Game): HTMLElement {
 
 function tabButton(id: typeof tab, label: string) {
   return el("button", {
-    class: `tab${tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(tab === id),
+    id: `${id}-tab`, class: `tab${tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(tab === id),
     onClick: () => { tab = id; renderMain(); if (id === "browse") $("search-input")?.focus(); },
   }, label);
 }
@@ -2307,7 +2307,7 @@ function parseMcTarget(id?: string): { version: string; loader: string } | null 
 }
 const MC_LOADER_NAMES: Record<string, string> = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge" };
 
-let creators: { key: string; list: Catalogue | null; loading: boolean; error: string; open: string | null } = { key: "", list: null, loading: false, error: "", open: null };
+let creators: { key: string; list: Catalogue | null; open: string | null; failed: boolean } = { key: "", list: null, open: null, failed: false };
 
 /** Creators with loadouts for this game. Loadouts whose creator has no entry in the list get one made from their name. */
 function creatorsOf(c: Catalogue): Creator[] {
@@ -2328,29 +2328,40 @@ function avatar(cr: Creator, cls: string): HTMLElement {
   return img;
 }
 
+/** Whether to show the Creators tab: only for games with creator loadouts, once the list says so. */
+const hasCreators = (game: Game) => creators.key === game.key && !!creators.list?.loadouts.length;
+
 function renderCreators(game: Game): HTMLElement[] {
-  if (creators.key !== game.key) { creators = { key: game.key, list: null, loading: false, error: "", open: null }; loadCreators(game); }
   const bar = el("div", { class: "search-bar" },
     el("p", { class: "muted small grow" }, `Creators' mod lists for ${game.name}, picked by Modnip and kept up to date. To make your own loadout from a video, use the + next to Loadout on the Installed tab.`),
   );
   let content: HTMLElement;
-  const cat = creators.list;
-  const open = cat && creatorsOf(cat).find((c) => c.id === creators.open);
-  if (creators.loading || (!cat && !creators.error)) content = message("Loading…");
-  else if (creators.error) content = message(creators.error, button("Try again", null, () => loadCreators(game, true), "button small"));
-  else if (open) content = creatorPage(game, cat!, open);
-  else if (!cat!.loadouts.length) content = message(`No creator loadouts for ${game.name} yet.`);
-  else content = el("ul", { class: "results" }, ...creatorsOf(cat!).map((cr) => creatorCard(game, cat!, cr)));
+  const cat = creators.list!; // the tab only shows once it's loaded
+  const open = creatorsOf(cat).find((c) => c.id === creators.open);
+  if (open) content = creatorPage(game, cat, open);
+  else content = el("ul", { class: "results" }, ...creatorsOf(cat).map((cr) => creatorCard(game, cat, cr)));
   return [bar, content];
 }
 
-async function loadCreators(game: Game, force = false) {
-  creators.loading = true; creators.error = "";
-  if (currentKey === game.key && tab === "creators") renderMain();
-  try { creators.list = await invoke<Catalogue>("creator_catalogue", { key: game.key, force }); }
-  catch (e) { creators.error = await logError("creators", e); creators.list = null; }
-  creators.loading = false;
-  if (currentKey === game.key && tab === "creators") renderMain();
+/** Look for creator loadouts when a game opens, and add the Creators tab if it has any. */
+async function loadCreators(key: string) {
+  const game = games.find((g) => g.key === key);
+  if (!game?.sources.length) return;
+  if (creators.key !== game.key) creators = { key, list: null, open: null, failed: false };
+  const mine = creators;
+  const list = await invoke<Catalogue>("creator_catalogue", { key }).catch((e) => {
+    if (!mine.failed) logError("creators", e); // once per game opened, not on every refresh while offline
+    mine.failed = true;
+    return null;
+  });
+  if (!list || creators !== mine) return; // offline (the next refresh tries again), or another game was opened
+  const had = hasCreators(game);
+  creators.list = list;
+  if (currentKey !== key || had === hasCreators(game)) return;
+  if (tab === "creators") { tab = "installed"; renderMain(); }
+  // Only the tab is added or removed: redrawing the page could interrupt a search being typed.
+  else if (had) document.getElementById("creators-tab")?.remove();
+  else document.querySelector(".tabs .tabs-spacer")?.before(tabButton("creators", "Creators"));
 }
 
 function creatorCard(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
@@ -2602,7 +2613,7 @@ async function openVideoLink(url: string, modPage: string) {
   const game = await pickGameFor(page.keys, "video's mod list");
   if (!game) return;
   await selectGame(game.key);
-  tab = "creators"; renderMain();
+  tab = "installed"; renderMain();
   toast("Reading the video's mod links…");
   try { openDraft(game, await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: url })); }
   catch (e) { toast(await logError("creators", e), "warn"); }
@@ -4167,8 +4178,8 @@ async function refresh(quiet = false) {
     const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.type !== "checkbox";
     if (!document.querySelector(".overlay") && !typing) renderMain();
   }
-  // Both are cached, so calling them on every refresh only asks the sites now and then.
-  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); }
+  // All are cached, so calling them on every refresh only asks the sites now and then.
+  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); loadCreators(currentKey); }
   // Minecraft open at start: its version and launcher details.
   if (currentKey === MINECRAFT && !mcInfo) loadMinecraft();
 }
@@ -4186,6 +4197,7 @@ async function selectGame(key: string) {
   renderMain();
   refreshModCheck(key);
   refreshLoaderUpdate(key);
+  loadCreators(key);
   if (key === MINECRAFT) loadMinecraft();
 }
 
