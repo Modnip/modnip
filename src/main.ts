@@ -4599,7 +4599,7 @@ async function sharedLinksDialog() {
     body,
   ], [], { wide: true });
   let links: SharedLink[];
-  try { links = await invoke<SharedLink[]>("shared_links"); }
+  try { [links] = await Promise.all([invoke<SharedLink[]>("shared_links"), creatorStatus ?? loadCreatorStatus()]); }
   catch (e) { body.replaceChildren(el("p", { class: "note warn small" }, await logError("shared links", e))); return; }
   const change = (l: SharedLink, now?: SharedLink) => { links = now ? links.map((x) => (x.id === l.id ? now : x)) : links.filter((x) => x.id !== l.id); draw(); };
   const row = (l: SharedLink) => {
@@ -4614,6 +4614,7 @@ async function sharedLinksDialog() {
         l.description ? el("div", { class: "small" }, l.description) : null),
       el("div", { class: "shared-link-actions" },
         button("Copy link", null, async () => { await navigator.clipboard.writeText(l.url); toast("Link copied"); }, "button small"),
+        creatorStatus?.creator ? iconButton("Send in for the Creators tab", ICONS.star, () => creatorLoadoutDialog(l), "icon-button subtle") : null,
         iconButton("Open its page", ICONS.globe, () => call("open_page", { url: l.url }), "icon-button subtle"),
         iconButton("Edit", ICONS.pencil, () => editSharedLink(l, (now) => change(l, now)), "icon-button subtle"),
         iconButton("Delete", ICONS.trash, async () => {
@@ -4651,6 +4652,98 @@ async function editSharedLink(l: SharedLink, done: (now: SharedLink) => void) {
     el("p", { class: "muted small" }, "Mods added from a zip or folder are left out."),
     el("label", { class: "check-row" }, onProfile, el("span", {}, "Show on my public profile")),
   ], [button("Cancel", null, () => close()), saveButton]);
+}
+
+type CreatorChannel = { site: string; name: string; url: string };
+type Submission = { id: string; kind: string; title: string; status: "waiting" | "approved" | "rejected" | "withdrawn" | "removed"; reason: string; created: number };
+/** Where you stand as a creator, and what you've sent in for approval on modnip.app. Null while unknown, or not open yet. */
+type CreatorStatus = { creator: boolean; blocked: boolean; channels: CreatorChannel[]; code: string; items: Submission[] };
+let creatorStatus: CreatorStatus | null = null;
+const loadCreatorStatus = async () => { creatorStatus = discord ? await invoke<CreatorStatus>("creator_status").catch(() => null) : null; return creatorStatus; };
+const SUBMISSION_STATES: Record<Submission["status"], string> = { waiting: "Waiting for approval", approved: "Approved", rejected: "Not approved", withdrawn: "Withdrawn", removed: "Taken down" };
+
+/** Settings → Profile, while signed in: creator signup, and what you've sent in. Empty until modnip.app has it. */
+function creatorSection(): HTMLElement {
+  const box = el("div", {});
+  const draw = () => {
+    const s = creatorStatus;
+    if (!s || !discord || s.blocked) { box.replaceChildren(); return; }
+    const signup = s.items.find((i) => i.kind === "creator");
+    const waiting = signup?.status === "waiting";
+    const shown = s.items.filter((i) => i.status !== "withdrawn").slice(0, 10);
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "Creators"),
+      el("p", { class: "muted small" }, s.creator ? "You're a verified creator. To send in a loadout, share it, then press the star in Your shared links."
+        : waiting ? "Your signup is waiting for approval." : "Make videos? Sign up to put your loadouts in the Creators tab."),
+      ...(s.creator || waiting ? [] : [el("div", { class: "row-buttons" }, button("Become a creator…", ICONS.star, () => creatorSignupDialog(refresh), "button small"))]),
+      ...(shown.length ? [el("div", { class: "submissions" }, ...shown.map((i) => el("div", { class: "submission" },
+        el("div", {}, el("strong", {}, i.kind === "creator" ? "Creator signup" : i.title), el("div", { class: "muted small" }, SUBMISSION_STATES[i.status] + (i.reason ? `: ${i.reason}` : ""))),
+        i.status === "waiting" ? button("Withdraw", null, async () => { if (await call("withdraw_submission", { id: i.id }) !== undefined) { toast("Withdrawn"); refresh(); } }, "button small subtle") : null)))] : []));
+  };
+  const refresh = async () => { await loadCreatorStatus(); draw(); };
+  const changed = () => { if (box.isConnected) refresh(); else document.removeEventListener("account-changed", changed); };
+  document.addEventListener("account-changed", changed);
+  draw(); refresh();
+  return box;
+}
+
+/** Sign up as a creator: show which channel is yours, say what you make, and send it in. */
+function creatorSignupDialog(done: () => void) {
+  const channelBox = el("div", {});
+  const channel = el("input", { class: "text-input", type: "text", maxlength: "200", spellcheck: "false", placeholder: "https://www.youtube.com/@you", "aria-label": "Your channel" }) as HTMLInputElement;
+  const about = el("textarea", { class: "input report-text", rows: "2", maxlength: "300", placeholder: "What you make, in a line or two", "aria-label": "About your channel" }) as HTMLTextAreaElement;
+  const error = el("p", { class: "key-error", role: "alert" });
+  let byCode = false;
+  const draw = () => {
+    const found = creatorStatus?.channels ?? [];
+    channelBox.replaceChildren(...(found.length ? found.map((c) => el("p", { class: "key-status ok" }, `${c.site}: ${c.name}`))
+      : byCode ? [
+        el("p", { class: "small" }, "Put this code in your channel's description until you're approved:"),
+        el("div", { class: "row-buttons" }, el("code", { class: "path" }, creatorStatus?.code ?? ""), button("Copy", null, async () => { await navigator.clipboard.writeText(creatorStatus?.code ?? ""); toast("Code copied"); }, "button small subtle")),
+        el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Your YouTube or Twitch channel"), channel)]
+      : [
+        el("p", { class: "small" }, "Show which YouTube or Twitch channel is yours."),
+        el("div", { class: "row-buttons" },
+          button("Check with Discord", null, async () => { if (await call("creator_connect") !== undefined) toast("Finish in your browser, then come back here."); }, "button small primary"),
+          button("Use a code instead", null, () => { byCode = true; draw(); }, "button small subtle"))]));
+    send.hidden = !found.length && !byCode;
+  };
+  // Back from the browser: see whether Discord confirmed a channel.
+  const back = async () => { if (creatorStatus?.channels.length) return; await loadCreatorStatus(); if (creatorStatus?.channels.length) draw(); };
+  const send = button("Send for approval", null, async () => {
+    error.textContent = ""; send.disabled = true;
+    try { await invoke("creator_signup", { about: about.value, channel: channel.value }); close(); toast("Sent for approval"); done(); }
+    catch (e) { error.textContent = await logError("creators", e); send.disabled = false; }
+  }, "button primary") as HTMLButtonElement;
+  draw();
+  window.addEventListener("focus", back);
+  const close = modal("Become a creator", [
+    channelBox,
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About your channel"), about),
+    el("p", { class: "muted small" }, "Your channel, this line and your Discord name are sent. If approved, your channel shows in the Creators tab."),
+    error,
+  ], [button("Cancel", null, () => close()), send], { onClose: () => window.removeEventListener("focus", back) });
+}
+
+/** Send in a shared loadout for the Creators tab, with the video it's from. */
+function creatorLoadoutDialog(l: SharedLink) {
+  const video = el("input", { class: "text-input", type: "text", maxlength: "300", spellcheck: "false", placeholder: "https://www.youtube.com/watch?v=…", "aria-label": "Video link" }) as HTMLInputElement;
+  const about = el("textarea", { class: "input report-text", rows: "2", maxlength: "300", "aria-label": "About this loadout" }) as HTMLTextAreaElement;
+  about.value = l.description;
+  const version = el("input", { class: "text-input", type: "text", maxlength: "40", spellcheck: "false", placeholder: "1.21.4-fabric", "aria-label": "Minecraft version and loader" }) as HTMLInputElement;
+  const error = el("p", { class: "key-error", role: "alert" });
+  const send = button("Send for approval", null, async () => {
+    error.textContent = ""; send.disabled = true;
+    try { await invoke("creator_loadout", { id: l.id, video: video.value, summary: about.value, minecraft: version.value }); close(); toast("Sent for approval"); loadCreatorStatus(); }
+    catch (e) { error.textContent = await logError("creators", e); send.disabled = false; }
+  }, "button primary") as HTMLButtonElement;
+  const close = modal("Send in for the Creators tab", [
+    el("p", { class: "muted small" }, `“${l.name}” with its ${plural(l.mods, "mod")}, as it is now.`),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Your video"), video),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About this loadout"), about),
+    l.game === MINECRAFT ? el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Minecraft version and loader"), version) : null,
+    error,
+  ], [button("Cancel", null, () => close()), send]);
 }
 
 /** Settings → Profile: which parts of your profile card are on your public page. Each is off until turned on. */
@@ -4913,6 +5006,7 @@ function profilePane(): HTMLElement {
     el("h3", { class: "section-title" }, "Discord"),
     accountSection(),
     publicProfileSection(),
+    creatorSection(),
     identity,
     el("h3", { class: "section-title" }, "Profile card"),
     el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About you"), bioInput),

@@ -2569,6 +2569,34 @@ async fn set_public_profile(on: bool, links: Option<serde_json::Value>, card: Op
     account::set_public_profile(&token, on, &bio, links, card).await
 }
 
+/// Whether you're a verified creator, and what you've sent in for approval.
+#[tauri::command]
+async fn creator_status(app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::creator_status(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Open the page at Discord that asks to share your linked YouTube and Twitch channels.
+#[tauri::command]
+async fn creator_connect(app: TauriState<'_, AppState>, app_handle: tauri::AppHandle) -> CmdResult<()> {
+    let url = account::creator_connect_url(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await?;
+    app_handle.opener().open_url(url, None::<&str>).map_err(err)
+}
+
+#[tauri::command]
+async fn creator_signup(about: String, channel: String, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::creator_signup(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &about, &channel).await
+}
+
+#[tauri::command]
+async fn creator_loadout(id: String, video: String, summary: String, minecraft: String, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::creator_loadout(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id, &video, &summary, &minecraft).await
+}
+
+#[tauri::command]
+async fn withdraw_submission(id: String, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::withdraw_submission(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id).await
+}
+
 /// Save one of your loadouts as a file to send to someone.
 #[tauri::command]
 fn save_loadout_file(key: String, name: String, path: String, app: TauriState<AppState>) -> CmdResult<()> {
@@ -4202,6 +4230,11 @@ pub fn run() {
             delete_shared_link,
             get_public_profile,
             set_public_profile,
+            creator_status,
+            creator_connect,
+            creator_signup,
+            creator_loadout,
+            withdraw_submission,
             save_loadout_file,
             watch_download,
             creator_catalogue,

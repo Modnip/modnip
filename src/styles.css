@@ -1486,6 +1486,8 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 
 /* Your shared links, and links to public profiles */
 .link-button.curator-link { font-weight: 700; margin: 0; }
+.submissions { display: grid; gap: 6px; margin: 10px 0; }
+.submission { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
 .shared-links { display: grid; gap: 8px; }
 .shared-link { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .shared-link-text { overflow-wrap: anywhere; }

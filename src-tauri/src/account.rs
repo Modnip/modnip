@@ -177,6 +177,31 @@ async fn ask<T: serde::de::DeserializeOwned>(token: &str, method: reqwest::Metho
     serde_json::from_value(value).map_err(|_| "modnip.app sent something unexpected.".into())
 }
 
+/// Creator signups, and what you've sent in for approval, as modnip.app keeps them (worker/creators.js there).
+pub async fn creator_status(token: &str) -> Result<serde_json::Value, String> {
+    ask(token, reqwest::Method::GET, "/api/creator", None).await
+}
+
+/// The page at Discord that asks to share your linked accounts. Only ever Discord's own address.
+pub async fn creator_connect_url(token: &str) -> Result<String, String> {
+    let v: serde_json::Value = ask(token, reqwest::Method::POST, "/api/creator/connect", Some(serde_json::json!({}))).await?;
+    v["url"].as_str().filter(|u| u.starts_with("https://discord.com/oauth2/authorize?")).map(String::from).ok_or_else(|| "modnip.app sent something unexpected.".into())
+}
+
+pub async fn creator_signup(token: &str, about: &str, channel: &str) -> Result<serde_json::Value, String> {
+    ask(token, reqwest::Method::POST, "/api/creator/signup", Some(serde_json::json!({ "about": about, "channel": channel }))).await
+}
+
+/// Send in one of your shared loadouts for the Creators tab.
+pub async fn creator_loadout(token: &str, id: &str, video: &str, summary: &str, minecraft: &str) -> Result<serde_json::Value, String> {
+    ask(token, reqwest::Method::POST, "/api/creator/loadout", Some(serde_json::json!({ "id": id, "video": video, "summary": summary, "minecraft": minecraft }))).await
+}
+
+pub async fn withdraw_submission(token: &str, id: &str) -> Result<serde_json::Value, String> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("That isn't one of your submissions.".into()); }
+    ask(token, reqwest::Method::DELETE, &format!("/api/submissions/{id}"), None).await
+}
+
 pub async fn shared_links(token: &str) -> Result<Vec<SharedLink>, String> {
     #[derive(Deserialize)]
     struct List { loadouts: Vec<SharedLink> }
