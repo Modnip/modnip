@@ -62,6 +62,8 @@ pub struct Member {
     /// How many of the mods they have; None until they've looked at the newest list.
     pub have: Option<u32>,
     pub ready: bool,
+    /// For the host: what to remove them by. Empty for the host, and when modnip.app can't.
+    pub p: String,
 }
 
 /// The mods a host sends to friends, as modnip.app gives it.
@@ -487,6 +489,8 @@ pub fn folder_for(m: &SessionMod, step: &Step, taken: &[String], ours: &BTreeSet
 pub enum Problem {
     /// The session ended, or never was.
     Gone,
+    /// The host took you out of it, for good.
+    Removed,
     SignIn,
     Other(String),
 }
@@ -495,6 +499,7 @@ impl From<Problem> for String {
     fn from(p: Problem) -> String {
         match p {
             Problem::Gone => "This session has ended, or its link was copied wrong.".into(),
+            Problem::Removed => "The host removed you from this session.".into(),
             Problem::SignIn => "Sign in with Discord first, in Settings → Profile.".into(),
             Problem::Other(e) => e,
         }
@@ -535,7 +540,9 @@ pub async fn ask(token: &str, path: &str, body: Option<serde_json::Value>) -> Re
             Err(if known { Problem::Gone } else { Problem::Other("Mod sessions aren't available on modnip.app yet.".into()) })
         }
         _ => {
-            let e = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string));
+            let v = res.json::<serde_json::Value>().await.unwrap_or_default();
+            if v["removed"] == true { return Err(Problem::Removed); }
+            let e = v["error"].as_str().map(str::to_string);
             Err(Problem::Other(e.unwrap_or_else(|| "modnip.app couldn't do that right now. Try again in a minute.".into())))
         }
     }

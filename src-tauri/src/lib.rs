@@ -4078,6 +4078,7 @@ pub fn run() {
             session_app::check_session,
             session_app::sync_session,
             session_app::leave_session,
+            session_app::remove_from_session,
             session_app::share_session_files,
             session_app::keep_session_copies,
             set_avatar_png,

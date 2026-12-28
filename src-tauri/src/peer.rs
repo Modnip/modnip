@@ -179,11 +179,15 @@ struct Shared {
     token: String,
     files: HashMap<String, Files>,
     keys: HashSet<EndpointId>,
+    /// PCs of people the host removed, so an answer from just before that can't let them in again.
+    barred: HashSet<EndpointId>,
     /// When modnip.app was last asked about a PC that isn't known.
     asked: Option<Instant>,
 }
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+/// Friends' open connections to this PC.
+static OPEN: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
 static HOST: tokio::sync::Mutex<Option<Endpoint>> = tokio::sync::Mutex::const_new(None);
 /// Tests run without a relay, so there the friend is told the host's address on this PC.
 #[cfg(test)]
@@ -204,8 +208,24 @@ async fn endpoint(listen: bool) -> Result<Endpoint, String> {
 /// Say what's shared and who may have it. An empty list keeps the door shut.
 pub fn share(session: &str, token: &str, files: HashMap<String, Files>, keys: &[String]) {
     let mut shared = SHARED.lock().unwrap();
-    let asked = shared.as_ref().and_then(|s| s.asked);
-    *shared = Some(Shared { session: session.into(), token: token.into(), files, keys: parse_keys(keys), asked });
+    let (asked, barred) = shared.take().filter(|s| s.session == session).map(|s| (s.asked, s.barred)).unwrap_or_default();
+    *shared = Some(Shared { session: session.into(), token: token.into(), files, keys: &parse_keys(keys) - &barred, barred, asked });
+}
+
+/// Someone was removed: only the PCs in `keys` may ask from now on, and the others stop getting
+/// what's being sent.
+pub fn shut_out(keys: &[String]) {
+    let mut shared = SHARED.lock().unwrap();
+    let Some(s) = shared.as_mut() else { return };
+    let keys = parse_keys(keys);
+    OPEN.lock().unwrap().retain(|c| {
+        if keys.contains(&c.remote_id()) { return c.close_reason().is_none(); }
+        s.barred.insert(c.remote_id());
+        c.close(1u32.into(), b"not in this session");
+        false
+    });
+    s.barred.extend(s.keys.difference(&keys));
+    s.keys = keys;
 }
 
 fn parse_keys(keys: &[String]) -> HashSet<EndpointId> {
@@ -247,6 +267,11 @@ async fn answer(ep: Endpoint) {
                 conn.close(1u32.into(), b"not in this session");
                 return;
             }
+            {
+                let mut open = OPEN.lock().unwrap();
+                open.retain(|c| c.close_reason().is_none());
+                open.push(conn.clone());
+            }
             // One stream for each mod, until the friend is done.
             while let Ok(streams) = conn.accept_bi().await {
                 if !allowed(conn.remote_id()).await { conn.close(1u32.into(), b"not in this session"); return; }
@@ -272,7 +297,7 @@ async fn allowed(key: EndpointId) -> bool {
     let Ok(r) = session::ask(&token, &format!("/{session}"), None).await else { return false };
     let mut shared = SHARED.lock().unwrap();
     let Some(s) = shared.as_mut().filter(|s| s.session == session) else { return false };
-    s.keys = parse_keys(&r.keys);
+    s.keys = &parse_keys(&r.keys) - &s.barred;
     s.keys.contains(&key)
 }
 
