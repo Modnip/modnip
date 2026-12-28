@@ -409,12 +409,12 @@ function confirmDialog(title: string, message: string, confirm: string, danger =
 }
 
 /** A message with several buttons; resolves with the chosen id, or null if closed. */
-function choiceDialog(title: string, message: string, choices: [string, string][]): Promise<string | null> {
+function choiceDialog(title: string, message: string, choices: [string, string][], danger = false): Promise<string | null> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v: string | null) => { if (!done) { done = true; close(); resolve(v); } };
     const close = modal(title, [el("p", {}, message)], choices.map(([id, label], i) =>
-      button(label, null, () => finish(id), i === choices.length - 1 ? "button primary" : i === 0 ? "button subtle" : "button")));
+      button(label, null, () => finish(id), i === choices.length - 1 ? (danger ? "button danger" : "button primary") : i === 0 ? "button subtle" : "button")));
     const observer = new MutationObserver(() => { if (!document.querySelector(".overlay .modal[aria-label=\"" + title + "\"]")) { observer.disconnect(); if (!done) { done = true; resolve(null); } } });
     observer.observe(document.body, { childList: true });
   });
@@ -1915,16 +1915,16 @@ async function importDialog(game: Game) {
   if (!scan) return;
   let close = () => {};
   const describe = (o: Origin | null) => o ? `${({ nexus: "Nexus", curseforge: "CurseForge", thunderstore: "Thunderstore", beatsaver: "BeatSaver" } as Record<string, string>)[o.source] ?? o.source}${o.version ? " · " + o.version : ""}` : "Not from a known site";
-  const list = (items: ImportItem[]) => {
+  const list = (items: ImportItem[], about = (i: ImportItem) => describe(i.origin), ticked = true) => {
     const boxes: [HTMLInputElement, ImportItem][] = [];
     const rows = el("div", { class: "import-list" }, ...items.map((item) => {
       const box = el("input", { type: "checkbox" }) as HTMLInputElement;
-      box.checked = !item.exists;
+      box.checked = ticked && !item.exists;
       box.disabled = item.exists;
       boxes.push([box, item]);
       return el("label", { class: "import-row" }, box,
         el("span", { class: "import-name" }, item.name, item.folders.length > 1 ? el("span", { class: "muted small" }, ` · ${item.folders.length} folders`) : null),
-        el("span", { class: "muted small" }, item.exists ? "Already in Modnip" : describe(item.origin)));
+        el("span", { class: "muted small" }, item.exists ? "Already in Modnip" : about(item)));
     }));
     return { rows, chosen: () => boxes.filter(([b]) => b.checked && !b.disabled).map(([, i]) => i) };
   };
@@ -2026,7 +2026,37 @@ async function importDialog(game: Game) {
         : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
   }
-  close = modal(`Import ${modWord(game)}s into ${game.name}`, game.key === BEAT_SABER ? [gameBox] : minecraft ? [profileBox, vortexBox] : curse ? [gameBox, vortexBox] : [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
+  // Mods removed here whose copy was kept in the backup folder.
+  const backupBox = el("div", {});
+  invoke<string[]>("left_in_backup", { key: game.key }).then((names) => {
+    if (!names.length) return;
+    const l = list(names.map((name) => ({ name, folders: [name], origin: null, exists: false })), () => "Removed from this PC", false);
+    const chosen = () => {
+      const picked = l.chosen().map((i) => i.name);
+      if (!picked.length) toast("Tick the mods first.");
+      return picked;
+    };
+    backupBox.className = "import-section";
+    backupBox.append(el("h3", { class: "section-title" }, "Removed, but still in your backup folder"),
+      el("p", { class: "muted small" }, "Syncing leaves these alone. Bring one back to use it here again."), l.rows,
+      el("div", { class: "row-buttons" },
+        button("Bring back", ICONS.download, async () => {
+          const picked = chosen();
+          const r = picked.length ? await call<Changed>("bring_back_mods", { key: game.key, names: picked }) : null;
+          if (!r) return;
+          close();
+          applyChange(r);
+          if (!r.warnings.length) toast(`Brought back ${plural(picked.length, "mod")}. Turn ${picked.length === 1 ? "it" : "them"} on below.`);
+          checkSync();
+        }, "button small primary"),
+        button("Delete backup copies", ICONS.trash, async () => {
+          const picked = chosen();
+          if (!picked.length || !await confirmDialog(`Delete ${plural(picked.length, "backup copy", "backup copies")}?`, `This deletes ${picked.join(", ")} from your backup folder. It can't be undone.`, "Delete", true)) return;
+          if (await deleteCopies(game, picked)) toast("Deleted from your backup folder");
+          close();
+        }, "button small danger")));
+  }).catch(() => {});
+  close = modal(`Import ${modWord(game)}s into ${game.name}`, [...(game.key === BEAT_SABER ? [gameBox] : minecraft ? [profileBox, vortexBox] : curse ? [gameBox, vortexBox] : [vortexBox, gameBox]), backupBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
 }
 
 /** Report a problem: opens a new issue on GitHub with the app's details filled in. */
@@ -2544,7 +2574,7 @@ const BEAT_SABER = "beat-saber";
 /** What a game's mods are called: Beat Saber has songs. */
 function modWord(game: Game) { return game.key === BEAT_SABER ? "song" : "mod"; }
 
-function plural(n: number, word: string) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
+function plural(n: number, word: string, more = `${word}s`) { return `${n} ${n === 1 ? word : more}`; }
 
 /** What the sync pill says, dismissed until something changes. */
 let syncDismissed = "";
@@ -5606,19 +5636,55 @@ async function addMod(game: Game, folder: boolean) {
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
 }
 
+/** Asks before removing mods and, when they have copies in the backup folder, whether those go too. */
+async function askRemove(game: Game, names: string[]): Promise<{ copies: string[] } | null> {
+  const one = names.length === 1;
+  const title = `Remove ${one ? names[0] : `${names.length} mods`}?`;
+  const about = one ? "It's turned off in the game and its folder is deleted from your mods folder. Loadouts that use it will skip it."
+    : "They're turned off in the game and their folders are deleted from your mods folder. Loadouts that use them will skip them.";
+  // A share that's off can take a long time to say so.
+  const copies = syncInfo && !syncInfo.available ? null : await Promise.race([
+    invoke<string[]>("backed_up", { key: game.key, names }).catch(() => null),
+    new Promise<null>((done) => setTimeout(() => done(null), 4000)),
+  ]);
+  if (!copies) return await confirmDialog(title, `${about} Your backup folder can't be reached, so any copy there is kept.`, "Remove", true) ? { copies: [] } : null;
+  if (!copies.length) return await confirmDialog(title, about, "Remove", true) ? { copies } : null;
+  const single = copies.length === 1;
+  const pick = await choiceDialog(title, `${about} ${one ? "It also has a copy" : copies.length === names.length ? "They also have copies" : `${copies.length} of them also ${single ? "has a copy" : "have copies"}`} in your backup folder. If you keep the backup, you can bring ${one ? "the mod" : "those mods"} back from Import. If another PC still has ${one ? "the mod" : "them"}, its next sync backs ${one ? "it" : "them"} up again.`,
+    [["cancel", "Cancel"], ["keep", "Keep backup"], ["delete", "Delete backup too"]], true);
+  return pick === "keep" ? { copies: [] } : pick === "delete" ? { copies } : null;
+}
+
+/** Delete mods' copies in the backup folder, after removing them here. */
+async function deleteCopies(game: Game, names: string[]): Promise<boolean> {
+  if (!names.length) return true;
+  const errors = await call<string[]>("delete_backup_copies", { key: game.key, names });
+  for (const e of errors ?? []) toast(e, "warn");
+  return errors?.length === 0;
+}
+
 async function removeMod(game: Game, mod: Mod) {
-  if (!(await confirmDialog(`Remove ${mod.name}?`, "It's turned off in the game and its folder is deleted from your mods folder. Loadouts that use it will skip it.", "Remove", true))) return;
+  const ask = await askRemove(game, [mod.name]);
+  if (!ask) return;
   const r = await call<Changed>("remove_mod", { key: game.key, name: mod.name });
-  if (r) { applyChange(r); toast(`${mod.name} removed`); }
+  if (!r) return;
+  applyChange(r);
+  if (await deleteCopies(game, ask.copies)) toast(`${mod.name} removed${ask.copies.length ? ", with its backup copy" : ""}`);
+  checkSync();
 }
 
 async function removeSelected(game: Game) {
   const names = [...selected];
   if (!names.length) return;
   const what = names.length === 1 ? names[0] : `${names.length} mods`;
-  if (!(await confirmDialog(`Remove ${what}?`, "They're turned off in the game and their folders are deleted from your mods folder. Loadouts that use them will skip them.", "Remove", true))) return;
+  const ask = await askRemove(game, names);
+  if (!ask) return;
   const r = await call<Changed>("remove_mods", { key: game.key, names });
-  if (r) { selected.clear(); applyChange(r); toast(`Removed ${what}`); }
+  if (!r) return;
+  selected.clear();
+  applyChange(r);
+  if (await deleteCopies(game, ask.copies)) toast(`Removed ${what}${ask.copies.length ? `, with ${plural(ask.copies.length, "backup copy", "backup copies")}` : ""}`);
+  checkSync();
 }
 
 async function chooseInstallFolder(game: Game) {

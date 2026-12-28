@@ -104,6 +104,10 @@ pub struct GameState {
     /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
     /// with each one's size and modified time, so only files still as Modnip left them are removed.
     pub placed: BTreeMap<String, String>,
+    /// Mods removed here since a backup folder was chosen. A copy that's still in the backup folder
+    /// doesn't come back at the next sync, unless it's brought back in Import.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
     /// Baldur's Gate 3: ids of the mods Modnip added to the game's own mod list (see bg3.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<String>,

@@ -7,7 +7,8 @@
 //!   .modnip\artwork.json            which artwork each game uses
 //!   .modnip\art\...                 custom artwork
 //!
-//! Nothing is ever deleted from either side. When a mod is on both sides with
+//! Syncing never deletes a mod from either side. A mod removed on this PC stays away (`removed` in
+//! the saved settings), and its copy here is only deleted when asked for. When a mod is on both sides with
 //! different contents, the copy that changed most recently replaces the other.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +46,54 @@ fn mods_in(dir: &Path) -> BTreeSet<String> {
 fn mods_here(state: &State, key: &str) -> BTreeSet<String> {
     let borrowed = crate::session::borrowed(state, key);
     mods_in(&state.central_dir(key)).into_iter().filter(|n| !borrowed.contains(n)).collect()
+}
+
+/// The mods in the backup folder, without the ones that were removed from this PC.
+fn mods_there(state: &State, game: &Game, root: &Path, here: &BTreeSet<String>) -> BTreeSet<String> {
+    let removed = state.game_ref(game.key).map(|g| g.removed.as_slice()).unwrap_or_default();
+    mods_in(&root.join(game_folder(game))).into_iter().filter(|n| here.contains(n) || !removed.contains(n)).collect()
+}
+
+/// Which of these mods have a copy in the backup folder.
+pub fn backed_up(game: &Game, root: &Path, names: &[String]) -> Result<Vec<String>, String> {
+    reachable(root)?;
+    let there = mods_in(&root.join(game_folder(game)));
+    Ok(names.iter().filter(|n| there.contains(*n)).cloned().collect())
+}
+
+/// Mods removed from this PC whose copy is still in the backup folder.
+pub fn left_behind(state: &State, game: &Game, root: &Path) -> Result<Vec<String>, String> {
+    let here = mods_here(state, game.key);
+    let removed: Vec<String> = state.game_ref(game.key).map(|g| g.removed.clone()).unwrap_or_default();
+    Ok(backed_up(game, root, &removed)?.into_iter().filter(|n| !here.contains(n)).collect())
+}
+
+/// Delete the backup copies of mods that were removed from this PC. Returns what went wrong.
+pub fn delete_copies(state: &State, game: &Game, root: &Path, names: &[String]) -> Result<Vec<String>, String> {
+    let folder = root.join(game_folder(game));
+    let mut errors = Vec::new();
+    for name in left_behind(state, game, root)?.iter().filter(|n| names.contains(n)) {
+        // Set aside first, so a copy is never left half deleted under its own name.
+        let old = folder.join(format!(".previous-{name}"));
+        match remove(&old).and_then(|_| patiently(|| fs::rename(folder.join(name), &old))) {
+            Ok(()) => { let _ = remove(&old); }
+            Err(e) => errors.push(format!("{name}'s backup copy couldn't be deleted: {e}. You can try again in Import.")),
+        }
+    }
+    Ok(errors)
+}
+
+/// Copy mods that were removed from this PC back from the backup folder. Returns the ones that
+/// came back, and what went wrong with the others.
+pub fn bring_back(state: &State, game: &Game, root: &Path, names: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut back, mut errors) = (Vec::new(), Vec::new());
+    for name in left_behind(state, game, root)?.into_iter().filter(|n| names.contains(n)) {
+        match copy_mod(&root.join(game_folder(game)).join(&name), &state.central_dir(game.key), &name, &mut |_| {}) {
+            Ok(()) => back.push(name),
+            Err(e) => errors.push(format!("{name} couldn't be brought back: {e}")),
+        }
+    }
+    Ok((back, errors))
 }
 
 /// File count, total size and newest change time of everything in a folder.
@@ -211,7 +260,7 @@ pub fn check(state: &State, root: &Path) -> Check {
         .into_iter()
         .map(|g| {
             let here = mods_here(state, g.key);
-            let there = mods_in(&root.join(game_folder(g)));
+            let there = mods_there(state, g, root, &here);
             GameSync {
                 key: g.key.into(),
                 to_pull: there.difference(&here).cloned().collect(),
@@ -277,7 +326,8 @@ pub fn sync_files(state: &State, root: &Path, art_dir: &Path, mut progress: impl
     let mods: Vec<_> = crate::games::all()
         .into_iter()
         .flat_map(|game| {
-            let (here, there) = (mods_here(state, game.key), mods_in(&root.join(game_folder(game))));
+            let here = mods_here(state, game.key);
+            let there = mods_there(state, game, root, &here);
             here.union(&there).map(|n| (game, n.clone(), here.contains(n), there.contains(n))).collect::<Vec<_>>()
         })
         .collect();
@@ -454,6 +504,35 @@ mod tests {
         assert_eq!(r.updated, 1);
         assert_eq!(fs::read_to_string(local.join("a.txt")).unwrap(), "newer and longer");
         assert!(!state.central_dir("stardew").join(".incoming-Mod").exists());
+    }
+
+    #[test]
+    fn removed_mods_stay_away_until_brought_back() {
+        let (_tmp, mut state, root, art) = setup();
+        let stardew = crate::games::GAMES.iter().find(|g| g.key == "stardew").unwrap();
+        let backup = root.join("Stardew Valley");
+        for name in ["Kept", "Gone"] {
+            write(&state.central_dir("stardew").join(name).join("a.txt"), name);
+        }
+        sync_files(&state, &root, &art, |_| {}).unwrap();
+        let both = ["Kept".to_string(), "Gone".to_string()];
+        assert_eq!(backed_up(stardew, &root, &both).unwrap().len(), 2);
+        // A mod that's still on this PC keeps its backup, whatever is asked.
+        assert!(delete_copies(&state, stardew, &root, &both).unwrap().is_empty());
+        assert!(backup.join("Gone/a.txt").exists());
+
+        for name in &both {
+            fs::remove_dir_all(state.central_dir("stardew").join(name)).unwrap();
+            state.game("stardew").removed.push(name.clone());
+        }
+        assert!(delete_copies(&state, stardew, &root, &both[1..]).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&backup).unwrap().count(), 1, "only Kept is left");
+        assert!(check(&state, &root).games.is_empty(), "nothing to sync");
+        assert_eq!(sync_files(&state, &root, &art, |_| {}).unwrap().pulled, 0);
+        assert_eq!(left_behind(&state, stardew, &root).unwrap(), ["Kept"]);
+        assert_eq!(bring_back(&state, stardew, &root, &both).unwrap(), (vec!["Kept".to_string()], vec![]));
+        assert!(state.central_dir("stardew").join("Kept/a.txt").exists());
+        assert!(left_behind(&state, stardew, &root).unwrap().is_empty());
     }
 
     #[test]

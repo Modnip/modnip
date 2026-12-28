@@ -172,7 +172,15 @@ fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<St
 fn remove_mod(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     service::remove_mod(&mut data, &key, &name).map_err(err)?;
+    note_removed(&mut data, &key, &name);
     finish(&app, &mut data, &key, Vec::new())
+}
+
+/// With a backup folder, remember that a mod was removed, so a copy there doesn't come back by itself.
+fn note_removed(data: &mut State, key: &str, name: &str) {
+    if data.sync_dir.is_empty() { return; }
+    let removed = &mut data.game(key).removed;
+    if !removed.iter().any(|n| n == name) { removed.push(name.into()); }
 }
 
 /// Sidebar icons by game key: the .exe's icon for installed games (as a data URL),
@@ -247,6 +255,8 @@ fn remove_mods(key: String, names: Vec<String>, app: TauriState<AppState>) -> Cm
     for name in &names {
         if let Err(e) = service::remove_mod(&mut data, &key, name) {
             warnings.push(format!("Couldn't remove {name}: {e}"));
+        } else {
+            note_removed(&mut data, &key, name);
         }
     }
     finish(&app, &mut data, &key, warnings)
@@ -3832,6 +3842,60 @@ async fn sync_check(app: TauriState<'_, AppState>) -> CmdResult<Option<sync::Che
     tauri::async_runtime::spawn_blocking(move || netshare::ensure(&data.sync_dir).ok().map(|_| sync::check(&data, &root))).await.map_err(err)
 }
 
+/// Do something in the backup folder with the settings as they are now, away from the window's thread.
+async fn in_backup<T: Send + 'static>(app: &AppState, key: &str, work: impl FnOnce(&State, &games::Game, &Path) -> CmdResult<T> + Send + 'static) -> CmdResult<Option<T>> {
+    let game = game_or_err(key)?;
+    let data = app.data.lock().unwrap().clone();
+    if data.sync_dir.is_empty() {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        netshare::ensure(&data.sync_dir)?;
+        work(&data, game, Path::new(&data.sync_dir)).map(Some)
+    }).await.map_err(err)?
+}
+
+/// Which of these mods have a copy in the backup folder.
+#[tauri::command]
+async fn backed_up(key: String, names: Vec<String>, app: TauriState<'_, AppState>) -> CmdResult<Vec<String>> {
+    Ok(in_backup(&app, &key, move |_, game, root| sync::backed_up(game, root, &names)).await?.unwrap_or_default())
+}
+
+/// Mods removed from this PC that are still in the backup folder.
+#[tauri::command]
+async fn left_in_backup(key: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<String>> {
+    Ok(in_backup(&app, &key, sync::left_behind).await?.unwrap_or_default())
+}
+
+/// Delete the backup copies of mods that were removed from this PC.
+#[tauri::command]
+async fn delete_backup_copies(key: String, names: Vec<String>, app: TauriState<'_, AppState>) -> CmdResult<Vec<String>> {
+    use std::sync::atomic::Ordering;
+    if app.syncing.swap(true, Ordering::SeqCst) {
+        return Err("A sync is running, so the backup copy is still there. You can delete it in Import when the sync is done.".into());
+    }
+    let result = in_backup(&app, &key, move |data, game, root| sync::delete_copies(data, game, root, &names)).await;
+    app.syncing.store(false, Ordering::SeqCst);
+    let errors = result?.unwrap_or_default();
+    for e in &errors { applog::error("sync", e); }
+    Ok(errors)
+}
+
+/// Copy mods that were removed from this PC back from the backup folder. They start turned off.
+#[tauri::command]
+async fn bring_back_mods(key: String, names: Vec<String>, app: TauriState<'_, AppState>) -> CmdResult<Changed> {
+    use std::sync::atomic::Ordering;
+    if app.syncing.swap(true, Ordering::SeqCst) {
+        return Err("A sync is running. Try again when it's done.".into());
+    }
+    let result = in_backup(&app, &key, move |data, game, root| sync::bring_back(data, game, root, &names)).await;
+    app.syncing.store(false, Ordering::SeqCst);
+    let (back, errors) = result?.ok_or("Choose a backup folder in Settings first.")?;
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).removed.retain(|n| !back.contains(n));
+    finish(&app, &mut data, &key, errors)
+}
+
 /// Copy mods and artwork both ways and merge presets.
 #[tauri::command]
 async fn sync_now(app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<sync::Report> {
@@ -4118,6 +4182,10 @@ pub fn run() {
             set_sync_dir,
             sync_check,
             sync_now,
+            backed_up,
+            left_in_backup,
+            delete_backup_copies,
+            bring_back_mods,
             connect_share,
             get_api_keys,
             set_api_key,
