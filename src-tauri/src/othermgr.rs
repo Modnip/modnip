@@ -62,14 +62,14 @@ pub fn uninstall(id: &str) -> Result<(), String> {
     let (_, command) = find().into_iter().find(|(m, _)| m.id == id).ok_or("That app isn't installed anymore.")?;
     let (exe, args) = split_command(&command);
     if !exe.to_lowercase().ends_with(".exe") || !std::path::Path::new(&exe).exists() {
-        return Err("Couldn't find that app's uninstaller. Uninstall it from Windows Settings → Apps instead.".into());
+        return Err("Couldn't find its uninstaller. Use Windows Settings → Apps instead.".into());
     }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (op, file, params) = (wide("open"), wide(&exe), wide(&args));
     // SAFETY: null-terminated UTF-16 strings that live for the call.
     let r = unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
     if (r as isize) <= 32 {
-        return Err("The uninstaller didn't start. Uninstall it from Windows Settings → Apps instead.".into());
+        return Err("The uninstaller didn't start. Use Windows Settings → Apps instead.".into());
     }
     crate::applog::info("import", &format!("Started the uninstaller for {id}"));
     Ok(())

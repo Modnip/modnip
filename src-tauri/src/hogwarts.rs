@@ -114,7 +114,7 @@ pub fn checklist(dir: &Path, runtime: Option<&str>, steamvr: bool) -> Vec<Step> 
     let runtime_detail = match (runtime, steamvr) {
         (Some(name), _) => format!("{name} is set as this PC's OpenXR runtime, so games start in VR through it. Change it in your headset's own app if you use another."),
         (None, true) => "SteamVR is installed.".into(),
-        (None, false) => "Your headset's own app (Meta Quest Link or Virtual Desktop, for example) or SteamVR, set as the OpenXR runtime in its settings. SteamVR is free on Steam and works with most headsets.".into(),
+        (None, false) => "Set SteamVR or your headset's app (like Meta Quest Link) as the OpenXR runtime in its settings. SteamVR is free and works with most headsets.".into(),
     };
     vec![
         Step { id: "runtime", title: "VR software for your headset", ok: runtime.is_some() || steamvr, optional: false, detail: runtime_detail },

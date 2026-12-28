@@ -343,7 +343,7 @@ async fn nexus(
             update,
             update_id: (update && can_download).then(|| id.clone()),
             update_note: (update && !can_download).then(|| {
-                "Nexus only lets other apps download for Premium accounts. Open the Files tab and use Mod Manager Download.".into()
+                "Without Nexus Premium, download it from the Files tab with Mod Manager Download.".into()
             }),
             dependencies: deps,
         });

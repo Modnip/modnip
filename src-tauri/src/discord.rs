@@ -37,7 +37,7 @@ fn offline(e: reqwest::Error) -> String {
     "Couldn't reach Discord. Check your internet connection.".into()
 }
 
-const GONE: &str = "Discord doesn't know that webhook. It may have been deleted. Make a new one in the channel's settings, and paste it in Settings → Discord channel.";
+const GONE: &str = "That Discord webhook no longer works. Make a new one and paste it in Settings → Discord channel.";
 
 /// Ask Discord about a webhook, without posting anything. Gives its name.
 pub async fn check(webhook: &str) -> Result<String, String> {

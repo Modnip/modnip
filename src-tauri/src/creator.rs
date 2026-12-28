@@ -202,7 +202,7 @@ pub async fn fetch_video(id: &str) -> Result<Video, String> {
         .await
         .map_err(err)?;
     let description = json_string_after(&page, "\"shortDescription\":").ok_or(
-        "Modnip couldn't read that video's description. Open the video, copy its description, and paste it here instead.",
+        "Couldn't read that video's description. Copy it from YouTube and paste it here.",
     )?;
     Ok(Video {
         id: id.into(),

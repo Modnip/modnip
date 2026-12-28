@@ -452,12 +452,12 @@ fn entry(m: &Module) -> String {
 /// `ours`: the mods to list now, in order. Other entries keep their text and place; a mod goes
 /// after the ones it needs. Returns the new text and the ids it lists.
 fn update_settings(text: &str, before: &[String], ours: &[Module]) -> Result<(String, BTreeSet<String>), String> {
-    let unreadable = || "Modnip couldn't read the game's mod list (modsettings.lsx), so it was left alone. Start the game once so it writes a new one.".to_string();
+    let unreadable = || "Couldn't read the game's mod list (modsettings.lsx). Start the game once to make a new one.".to_string();
     let tags = tags(text);
     let version = |part: &str| tags.iter().find(|t| t.name == "version").and_then(|t| t.get(part).parse::<u32>().ok()).unwrap_or(0);
     let version = (version("major"), version("minor"));
     if version < (4, 7) && tags.iter().any(|t| t.is_node("ModOrder")) {
-        return Err("The game's mod list is from before Patch 7, which Modnip doesn't support. Update the game and start it once.".into());
+        return Err("Modnip needs Patch 7 or newer. Update the game and start it once.".into());
     }
     let mods = tags.iter().position(|t| t.is_node("Mods")).ok_or_else(unreadable)?;
     let mods_end = end_of(&tags, mods).ok_or_else(unreadable)?;
@@ -585,7 +585,7 @@ fn is_extra_part(path: &Path, all: &[PathBuf]) -> bool {
 /// Make the game's Mods folder and mod list match the mods that are on. Returns warnings.
 pub fn apply(state: &mut State, status: &GameStatus, target: &Path) -> io::Result<Vec<String>> {
     if status.install_dir.as_deref().is_some_and(|d| crate::running::game_running(&Path::new(d).join("bin"))) {
-        return Ok(vec!["Baldur's Gate 3 is running, so its mods haven't changed yet. Close it, then press Play in Modnip to start it with your changes.".into()]);
+        return Ok(vec!["Baldur's Gate 3 is running, so nothing changed yet. Close it, then press Play in Modnip.".into()]);
     }
     let central = state.central_dir(KEY);
     let game = state.game(KEY);
@@ -660,7 +660,7 @@ pub fn apply(state: &mut State, status: &GameStatus, target: &Path) -> io::Resul
     let Some(path) = path else {
         game.listed.clear();
         if !ours.is_empty() {
-            warnings.push("Baldur's Gate 3 hasn't made its mod list yet. Start it once, get to the main menu and close it. Then press Play in Modnip to turn your mods on.".into());
+            warnings.push("Baldur's Gate 3 has no mod list yet. Start it once, wait for the main menu and close it. Then press Play in Modnip.".into());
         }
         return Ok(warnings);
     };

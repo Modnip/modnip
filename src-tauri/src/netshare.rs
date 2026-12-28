@@ -48,7 +48,7 @@ mod imp {
             0 => Ok(()),
             // Already signed in as someone else on this server.
             1219 => Err(format!(
-                "Windows is already signed in to {root}'s server as a different user (for example from File Explorer). Windows only allows one sign-in per server, so sign out there first (or restart Windows), then try again."
+                "Windows is already signed in to {root}'s server as another user. Sign out there or restart Windows, then try again."
             )),
             86 | 1326 => Err("The server didn't accept that username and password.".into()),
             53 | 67 | 1231 | 1222 => Err(format!("Couldn't reach {root}. Check the address and that the server is on.")),

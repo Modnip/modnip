@@ -204,7 +204,7 @@ pub fn read_recipe(path: &Path) -> Result<CollectionRecipe, String> {
         }
         let tmp = std::env::temp_dir().join(format!("modnip-collection-{}-{}", std::process::id(), crate::service::now()));
         let unpacked = crate::service::unpack(path, &tmp).map_err(|e| e.to_string());
-        let text = unpacked.and_then(|_| fs::read_to_string(tmp.join("collection.json")).map_err(|_| "That file has no collection.json in it, so it isn't a Nexus collection.".to_string()));
+        let text = unpacked.and_then(|_| fs::read_to_string(tmp.join("collection.json")).map_err(|_| "That file isn't a Nexus collection.".to_string()));
         let _ = fs::remove_dir_all(&tmp);
         text?
     };

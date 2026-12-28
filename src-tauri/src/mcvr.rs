@@ -91,9 +91,9 @@ pub fn checklist(f: &Facts) -> Setup {
     let no_file = fits == Some(false);
     steps.push(step("version", "A Minecraft version Vivecraft works on", fits == Some(true) || (fits.is_none() && jar.is_some()), false, match (fits, &best, f.own) {
         (Some(true), _, _) => format!("Vivecraft has a file for {version} with {loader}."),
-        (None, _, _) => "Modnip couldn't ask Modrinth which versions Vivecraft works on. Check your connection.".into(),
+        (None, _, _) => "Couldn't check which versions Vivecraft works on. Check your connection.".into(),
         (_, Some(b), None) => format!("Vivecraft has no file for {version} with {loader} yet. The newest it works on is {}.", b.label()),
-        (_, Some(b), Some(launcher)) => format!("Vivecraft has no file for {version} with {loader} yet. The newest it works on is {}. This instance's version is set in {launcher}: change it there, or switch to another instance.", b.label()),
+        (_, Some(b), Some(launcher)) => format!("Vivecraft has no file for {version} with {loader} yet. The newest it works on is {}. Change the version in {launcher}, or switch to another instance.", b.label()),
         _ => format!("Vivecraft has no file for {version} with {loader} yet."),
     }));
 
@@ -113,7 +113,7 @@ pub fn checklist(f: &Facts) -> Setup {
     steps.push(step("steamvr", "SteamVR installed", f.steamvr, false, if f.steamvr {
         "Vivecraft runs through SteamVR.".into()
     } else {
-        "Vivecraft runs through SteamVR, which is free on Steam. Every headset needs it, Quest too.".into()
+        "Vivecraft needs SteamVR, even on Quest. It's free on Steam.".into()
     }));
 
     // Vivecraft copies its controller files to the game's folder, and SteamVR can't read them
@@ -126,7 +126,7 @@ pub fn checklist(f: &Facts) -> Setup {
         let sodium = jar_in(f.mods, "sodium");
         steps.push(step("sodium", "Sodium (optional)", sodium.is_some(), true, match sodium {
             Some(file) => format!("{file} is in the game."),
-            None => "Makes Minecraft run much faster, which VR needs more than a monitor does. Vivecraft works with it.".into(),
+            None => "Makes Minecraft run much faster, which helps in VR.".into(),
         }));
     }
     Setup { steps, switch_to: best.filter(|_| no_file && f.own.is_none()) }
@@ -146,7 +146,7 @@ pub fn set_vr(game: &Path, on: bool) -> Result<(), String> {
     }
     let mut doc: Value = if text.trim().is_empty() { json!({}) } else {
         serde_json::from_str(&text).ok().filter(Value::is_object)
-            .ok_or("Vivecraft's settings file couldn't be read, so it was left alone. Start the game and use the VR button on Minecraft's main menu.")?
+            .ok_or("Couldn't read Vivecraft's settings. Start the game and use the VR button on its main menu.")?
     };
     // Older files keep the settings inside a profile.
     let nested = doc.pointer("/Profiles/Default/Vr").is_some_and(Value::is_object);

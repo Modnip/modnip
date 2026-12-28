@@ -570,7 +570,7 @@ pub fn apply(dir: &Path, saves: Option<&Path>, mods: &[Mod], taken: &BTreeSet<St
         return Ok(out);
     }
     if flmm_active(dir) {
-        out.blocked = Some("Freelancer Mod Manager has mods on in this game. Open it and deactivate them first, so Modnip starts from the game's original files.".into());
+        out.blocked = Some("Freelancer Mod Manager has mods on. Deactivate them there first.".into());
         return Ok(out);
     }
 
@@ -796,7 +796,7 @@ pub fn saves_changed(dir: &Path) -> BTreeSet<String> {
 /// Copy the game to an empty folder as it was before any mods.
 pub fn copy_clean(from: &Path, to: &Path) -> Result<(), String> {
     if flmm_active(from) {
-        return Err("Freelancer Mod Manager has mods on in this game. Open it and deactivate them first, so the copy is clean.".into());
+        return Err("Freelancer Mod Manager has mods on. Deactivate them there first, so the copy is clean.".into());
     }
     let place = Place::open(from, None).map_err(|e| e.to_string())?;
     let copy = |source: &Path, path: &str| -> io::Result<()> {

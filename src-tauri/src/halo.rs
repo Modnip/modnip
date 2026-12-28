@@ -47,7 +47,7 @@ pub fn checklist(dir: &Path, cevr: Option<&str>, steamvr: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     if !exe.is_file() {
         let detail = if dir.join("haloce.exe").is_file() {
-            "This is Halo Custom Edition. HaloCEVR needs the original Halo: Combat Evolved for PC, installed from its disc with its product key."
+            "This is Halo Custom Edition. HaloCEVR needs the original Halo for PC, from its disc."
         } else {
             "halo.exe isn't in this folder. Choose the folder Halo is installed in."
         };
@@ -61,19 +61,19 @@ pub fn checklist(dir: &Path, cevr: Option<&str>, steamvr: bool) -> Vec<Step> {
     steps.push(step("patch", "1.0.10 patch", patched, false, if patched {
         format!("Version {version}.")
     } else if version.is_empty() {
-        "Couldn't read halo.exe's version. HaloCEVR needs the 1.0.10 patch for Halo PC (not the Custom Edition patch).".into()
+        "Couldn't read Halo's version. HaloCEVR needs the 1.0.10 patch for Halo PC (not Custom Edition).".into()
     } else {
-        format!("Version {version}. HaloCEVR needs the 1.0.10 patch for Halo PC (not the Custom Edition patch).")
+        format!("Version {version}. HaloCEVR needs the 1.0.10 patch for Halo PC (not Custom Edition).")
     }));
 
     let outside = !in_program_files(dir);
     let writable = crate::access::writable(dir);
     steps.push(step("folder", "Game folder can be written to", writable, false, if outside {
-        "Halo is installed outside Program Files, so HaloCEVR can save its settings."
+        "HaloCEVR can save its settings here."
     } else if writable {
-        "Halo is in Program Files, but your account is allowed to change its folder, so HaloCEVR can save its settings."
+        "Halo is in Program Files, but HaloCEVR is allowed to save its settings."
     } else {
-        "Halo is in Program Files, where Windows stops Modnip installing HaloCEVR and stops HaloCEVR saving its settings. Allow writing here once (Windows asks for admin), or reinstall Halo in a folder like C:\\Games\\Halo."
+        "Halo is in Program Files, where Windows blocks HaloCEVR. Allow writing here once, or move Halo to a folder like C:\\Games\\Halo."
     }));
 
     steps.push(step("steamvr", "SteamVR installed", steamvr, false, if steamvr {
@@ -95,7 +95,7 @@ pub fn checklist(dir: &Path, cevr: Option<&str>, steamvr: bool) -> Vec<Step> {
     } else if installed {
         format!("{version}Installed, but its font override is on, which breaks HaloCEVR's menus. Modnip can fix its settings.")
     } else {
-        "Fixes bugs like vehicles moving at 30 fps, and sharpens distant detail. Recommended by HaloCEVR.".into()
+        "Fixes bugs, like vehicles moving at 30 fps. Recommended by HaloCEVR.".into()
     }));
     steps
 }

@@ -408,7 +408,7 @@ pub fn unpack(archive: &Path, dest: &Path) -> io::Result<()> {
         let mut start = Vec::new();
         fs::File::open(archive)?.take(6).read_to_end(&mut start)?;
         if start.starts_with(b"Rar!") {
-            return Err(io::Error::other("This .flmod is a RAR file inside, which Modnip can't unpack. Unpack it with a program like 7-Zip, then add the folder."));
+            return Err(io::Error::other("Modnip can't unpack this .flmod. Unpack it with 7-Zip, then add the folder."));
         }
         is_7z = start.starts_with(b"7z");
     }
@@ -435,7 +435,7 @@ fn unpack_flmod(dir: &Path) -> io::Result<()> {
         }
         _ => {
             let names: Vec<_> = inside.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).collect();
-            Err(io::Error::other(format!("This download holds several mods ({}). Unpack it and add the .flmod you want.", names.join(", "))))
+            Err(io::Error::other(format!("This has several mods in it ({}). Unpack it and add the .flmod you want.", names.join(", "))))
         }
     }
 }
@@ -571,7 +571,7 @@ fn link_names_for(key: &str, name: &str, dir: &Path) -> Vec<String> {
 /// Link enabled mods into the game. Returns warnings.
 pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> {
     let Some(target) = &status.target_dir else {
-        return Ok(vec!["The folder the game loads mods from wasn't found, so nothing was linked.".into()]);
+        return Ok(vec!["The game's mods folder wasn't found, so nothing changed in the game.".into()]);
     };
     let key = status.key.as_str();
     if minecraft::is_minecraft(key) {
@@ -722,7 +722,7 @@ fn apply_freelancer(state: &mut State, key: &str, dir: &Path) -> Vec<String> {
     let enabled: Vec<String> = state.game(key).enabled.iter().filter(|n| central.join(n).is_dir()).cloned().collect();
     let mods = freelancer_mods(state, key, &enabled);
     let now_on = if (freelancer::changed(dir) || !mods.is_empty()) && !crate::access::writable(dir) {
-        warnings.push("Windows doesn't let Modnip change Freelancer's folder, so its mods stay as they were. Choose Allow on the game's page first.".into());
+        warnings.push("Windows blocked the change to Freelancer's folder. Choose Allow on the game's page first.".into());
         freelancer::mods_in(dir)
     } else {
         match freelancer::apply(dir, saves.as_deref(), &mods, &taken) {
@@ -756,7 +756,7 @@ pub fn set_freelancer_flmm(state: &mut State, status: &GameStatus, on: bool) -> 
         if let Some(why) = out.blocked.filter(|_| freelancer::changed(&dir)) { return Err(why); }
     } else {
         if freelancer::flmm_active(&dir) {
-            return Err("Freelancer Mod Manager still has mods on. Open it, deactivate them, then switch.".into());
+            return Err("Deactivate your mods in Freelancer Mod Manager first, then switch.".into());
         }
         let game = state.game(key);
         if !game.linked_dir.is_empty() { linker::remove_named(Path::new(&game.linked_dir), &game.links); }
@@ -966,7 +966,7 @@ pub fn edit_preset(state: &mut State, key: &str, old: &str, name: &str, mods: Ve
     let mods: Vec<String> = mods.into_iter().filter(|m| available.contains(m)).collect();
     let preset = game.presets.iter_mut().find(|p| p.name == old).ok_or("That loadout doesn't exist.")?;
     if name != old && !preset.creator.is_empty() {
-        return Err("Creator loadouts keep their creator's name. You can still change which mods they turn on.".into());
+        return Err("Creator loadouts can't be renamed, but you can change their mods.".into());
     }
     preset.name = name.into();
     preset.mods = mods.clone();

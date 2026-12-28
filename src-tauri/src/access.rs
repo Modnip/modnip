@@ -72,7 +72,7 @@ pub fn allow_writing(_dir: &Path) -> Result<(), String> {
 /// A clearer message for "access denied" errors in protected folders.
 pub fn explain(e: std::io::Error, dir: &Path) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied && protected(dir) {
-        "Windows won't let Modnip write to this game's folder because it's in Program Files. Use \"Allow Modnip to write here\" on the game's page, or reinstall the game outside Program Files.".into()
+        "Windows blocks changes to this game's folder. Use \"Allow Modnip to write here\" on the game's page, or reinstall the game outside Program Files.".into()
     } else {
         e.to_string()
     }

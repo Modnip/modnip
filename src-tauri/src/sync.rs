@@ -247,7 +247,7 @@ fn reachable(root: &Path) -> Result<(), String> {
     match fs::metadata(root) {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(format!("{} isn't a folder.", root.display())),
-        Err(_) => Err(format!("Can't reach {}. If it's a network share, check the server is on and Windows has its login saved.", root.display())),
+        Err(_) => Err(format!("Can't reach {}. If it's a network share, check the server is on.", root.display())),
     }
 }
 

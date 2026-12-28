@@ -176,7 +176,7 @@ pub async fn install_loader(dir: &Path, target: &Target) -> Result<String, Strin
         return Err(format!("{} has its own installer. Get it from its website.", loader_name(&target.loader)));
     }
     if launcher_running() {
-        return Err("Close the Minecraft Launcher first, so it doesn't undo the new installation when it closes.".into());
+        return Err("Close the Minecraft Launcher first.".into());
     }
     if matches!(target.loader.as_str(), "forge" | "neoforge") {
         let id = install_forge(dir, target).await?;
@@ -393,7 +393,7 @@ fn drop_new_profiles(dir: &Path, before: &[String], id: &str) {
 }
 
 async fn run_installer(dir: &Path, work: &Path, jar: &Path) -> Result<(), String> {
-    let java = find_java(dir).ok_or("Installing this needs Java. Play any Minecraft version once from the launcher (it downloads its own Java), then try again.")?;
+    let java = find_java(dir).ok_or("This needs Java. Play any Minecraft version once from the launcher, then try again.")?;
     let (dir, work, jar) = (dir.to_path_buf(), work.to_path_buf(), jar.to_path_buf());
     let out = tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(java);
@@ -492,7 +492,7 @@ pub fn open_launcher() -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("The Minecraft Launcher wasn't found. Get it from minecraft.net, or start your own launcher.".into())
+    Err("Couldn't find the Minecraft Launcher. Get it from minecraft.net.".into())
 }
 
 // What a Minecraft item is

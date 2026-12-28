@@ -414,7 +414,7 @@ fn open_prism(id: &str) -> Result<(), String> {
     }
     places.extend(dirs::data_local_dir().map(|d| d.join(r"Programs\PrismLauncher\prismlauncher.exe")));
     places.extend(std::env::var_os("ProgramFiles").map(|d| PathBuf::from(d).join(r"PrismLauncher\prismlauncher.exe")));
-    let exe = places.into_iter().find(|p| p.is_file()).ok_or("Prism Launcher's program wasn't found. Open it yourself and start the instance there.")?;
+    let exe = places.into_iter().find(|p| p.is_file()).ok_or("Couldn't find Prism Launcher. Open it yourself and start the instance there.")?;
     std::process::Command::new(exe).args(["--launch", id]).spawn().map(|_| ()).map_err(|e| format!("Couldn't open Prism Launcher: {e}"))
 }
 
@@ -428,7 +428,7 @@ fn open_prism(id: &str) -> Result<(), String> {
     if flatpak && Command::new("flatpak").args(["run", "org.prismlauncher.PrismLauncher", "--launch", id]).spawn().is_ok() {
         return Ok(());
     }
-    Err("Prism Launcher's program wasn't found. Open it yourself and start the instance there.".into())
+    Err("Couldn't find Prism Launcher. Open it yourself and start the instance there.".into())
 }
 
 fn open_curseforge() -> Result<(), String> {
@@ -439,7 +439,7 @@ fn open_curseforge() -> Result<(), String> {
             return std::process::Command::new(exe).spawn().map(|_| ()).map_err(|e| format!("Couldn't open the CurseForge app: {e}"));
         }
     }
-    Err("The CurseForge app's program wasn't found. Open it yourself and play the profile there.".into())
+    Err("Couldn't find the CurseForge app. Open it yourself and play the profile there.".into())
 }
 
 #[cfg(test)]

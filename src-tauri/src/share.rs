@@ -125,7 +125,7 @@ pub async fn shorten(shared: &Shared, session: Option<&str>) -> Result<String, S
 /// The loadout behind a short link.
 pub async fn fetch_short(id: &str) -> Result<Shared, String> {
     let res = crate::platforms::client().get(format!("{SHARE_API}/{id}")).timeout(std::time::Duration::from_secs(15)).send().await
-        .map_err(|_| "Couldn't reach modnip.app to open that loadout link. Check your internet connection.".to_string())?;
+        .map_err(|_| "Couldn't reach modnip.app. Check your internet connection.".to_string())?;
     if res.status() == reqwest::StatusCode::NOT_FOUND {
         return Err("That loadout link doesn't exist. It may have been copied wrong.".into());
     }

@@ -59,7 +59,7 @@ pub fn parse(url: &str) -> Result<Link, String> {
     }
     let parts: Vec<&str> = parsed.path().trim_matches('/').split('/').collect();
     if parts.first() == Some(&"collections") {
-        return Err("Collections can't be installed from a Nexus link yet. Open the game's Collections tab in Modnip instead.".into());
+        return Err("Collections can't be installed from a Nexus link yet. Use the game's Collections tab.".into());
     }
     let [ "mods", mod_id, "files", file_id ] = parts.as_slice() else { return Err(bad()) };
     if !digits(mod_id) || !digits(file_id) {

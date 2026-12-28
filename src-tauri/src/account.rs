@@ -61,7 +61,7 @@ pub fn take_pending(app: &str) -> Result<(), String> {
             *pending = None;
             Ok(())
         }
-        Some(_) => Err("That sign-in was started somewhere else, or took too long. Press Sign in with Discord again.".into()),
+        Some(_) => Err("That sign-in took too long. Press Sign in with Discord again.".into()),
         None => Err("Press Sign in with Discord in Settings → Profile first.".into()),
     }
 }
@@ -81,7 +81,7 @@ pub async fn exchange(code: &str, app: &str) -> Result<(String, Account), String
         .json(&serde_json::json!({ "code": code, "app": app }))
         .send()
         .await
-        .map_err(|_| "Couldn't reach modnip.app to finish signing in. Check your internet connection.".to_string())?;
+        .map_err(|_| "Couldn't reach modnip.app. Check your internet connection.".to_string())?;
     let body: Exchanged = res.json().await.map_err(|_| "modnip.app sent something unexpected.".to_string())?;
     match (body.token, body.user, body.error) {
         (Some(t), Some(u), _) if !t.is_empty() && !u.id.is_empty() => Ok((t, u)),
@@ -125,7 +125,7 @@ pub async fn delete(token: &str) -> Result<(), String> {
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|_| "Couldn't reach modnip.app. Check your internet connection and try again.".to_string())?;
+        .map_err(|_| "Couldn't reach modnip.app. Check your internet connection.".to_string())?;
     if res.status().is_success() { Ok(()) } else { Err("modnip.app couldn't delete the account. Try again later.".into()) }
 }
 
@@ -161,7 +161,7 @@ pub struct PublicProfile {
 async fn ask<T: serde::de::DeserializeOwned>(token: &str, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> Result<T, String> {
     let mut req = crate::platforms::client().request(method, format!("{SITE}{path}")).bearer_auth(token).timeout(Duration::from_secs(20));
     if let Some(b) = body { req = req.json(&b); }
-    let res = req.send().await.map_err(|_| "Couldn't reach modnip.app. Check your internet connection and try again.".to_string())?;
+    let res = req.send().await.map_err(|_| "Couldn't reach modnip.app. Check your internet connection.".to_string())?;
     let status = res.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err("Your sign-in ended. Sign in with Discord again in Settings → Profile.".into());

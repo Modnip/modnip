@@ -139,11 +139,11 @@ async fn hashed_apart(list: Vec<(Have, Files)>) -> CmdResult<Vec<Have>> {
 fn can_download(key: &str, m: &SessionMod, keys: &platforms::KeyInfo) -> Result<(), String> {
     source_for(key, m)?;
     match m.s.as_str() {
-        "nexus" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's Files page.".into()),
-        "nexus" if keys.nexus.is_none() || !keys.nexus_premium => Err("Nexus only lets Modnip download by itself with Premium. Download this file from its page.".into()),
-        "curseforge" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's Files page.".into()),
+        "nexus" if m.f.is_empty() => Err("Get this version from the mod's Files page.".into()),
+        "nexus" if keys.nexus.is_none() || !keys.nexus_premium => Err("Without Nexus Premium, download this from its page.".into()),
+        "curseforge" if m.f.is_empty() => Err("Get this version from the mod's Files page.".into()),
         "curseforge" if keys.curseforge.is_none() => Err("Add a CurseForge API key in Settings → Mod sites, and Modnip can download it.".into()),
-        "modrinth" if m.f.is_empty() => Err("The host's exact file isn't known. Get this version from the mod's page.".into()),
+        "modrinth" if m.f.is_empty() => Err("Get this version from the mod's page.".into()),
         "thunderstore" if platforms::split_thunderstore(&format!("{}-{}", m.i, m.v)).is_none() => Err("The host's version isn't known. Get it from the mod's page.".into()),
         _ => Ok(()),
     }
@@ -164,7 +164,7 @@ fn switch_needed(data: &State, key: &str, target: &str) -> (Option<String>, Opti
     let default = minecraft::find_minecraft();
     let dir = mcinstances::current_dir(data, default.as_deref());
     let problem = mcinstances::current(&found, dir.as_deref())
-        .map(|i| format!("You're playing the instance “{}”, which has its own version. Switch to one with {} at the top of the Minecraft page.", i.name, want.label()));
+        .map(|i| format!("You're playing the instance “{}”, but this needs {}. Switch at the top of the Minecraft page.", i.name, want.label()));
     (Some(want.label()), problem)
 }
 
@@ -442,7 +442,7 @@ async fn start(app: &AppState, key: String) -> CmdResult<View> {
 /// Look at a session from its link: whose it is and what would change here. Nothing changes yet.
 #[tauri::command]
 pub async fn look_at_session(input: String, app: TauriState<'_, AppState>) -> CmdResult<View> {
-    let id = session::id_in(&input).ok_or("That isn't a session link. They look like modnip.app/s/ and ten letters and numbers.")?;
+    let id = session::id_in(&input).ok_or("That isn't a session link. It should start with modnip.app/s/.")?;
     let cur = current(&app);
     if let Some(c) = &cur {
         if c.id != id { return Err("Leave the session you're in first.".into()); }
@@ -602,7 +602,7 @@ async fn get_mod(app: &AppState, key: &str, target: &str, m: &SessionMod, step: 
         let keys = key_info(app);
         let file = if m.s == "modrinth" { platforms::modrinth_exact(&m.i, &m.f, &m.file_name).await? }
             else { platforms::curseforge_exact(&m.i, &m.f, keys.curseforge.as_deref().ok_or("Add a CurseForge API key in Settings.")?).await? };
-        if file.url.is_empty() { return Err("Its author only allows downloads from CurseForge itself. Download it from its page.".into()); }
+        if file.url.is_empty() { return Err("Its author only allows downloads from CurseForge. Get it from its page.".into()); }
         if file.kind == "datapack" || !minecraft::file_fits_kind(&file.kind, &file.filename) || file.filename.contains(['/', '\\']) || file.filename.starts_with('.') {
             return Err("Its file isn't a type Minecraft expects, so it was skipped.".into());
         }
@@ -629,7 +629,7 @@ async fn get_mod(app: &AppState, key: &str, target: &str, m: &SessionMod, step: 
         // BeatSaver only offers a song's newest version.
         let song = crate::beatsaver::song(&m.i).await?;
         if !m.v.is_empty() && m.v != song.version {
-            return Err("The host has an older version of this song, and BeatSaver only offers the newest. Ask them to update it.".into());
+            return Err("The host has an older version of this song. Ask them to update it.".into());
         }
         song.url
     } else {

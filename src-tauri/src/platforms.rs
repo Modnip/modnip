@@ -154,7 +154,7 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
         version: s(&m["version"]),
         can_install: premium,
         install_note: (!premium).then(|| {
-            "Nexus only allows downloads from other apps for Premium accounts. Open it on Nexus to download.".into()
+            "Without Nexus Premium, download it on Nexus.".into()
         }),
         side: None,
         kind: None,
@@ -238,7 +238,7 @@ pub async fn nexus_nxm(link: &crate::nxm::Link, api_key: &str) -> Result<NxmDown
     match resp.status() {
         reqwest::StatusCode::UNAUTHORIZED => return Err("Nexus didn't accept your API key. Check it in Settings → Mod sites.".into()),
         reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::GONE => {
-            return Err("Nexus refused this download link. It may have expired or been used already; click Mod Manager Download again.".into())
+            return Err("This download link expired or was already used. Click Mod Manager Download again.".into())
         }
         _ => {}
     }
@@ -960,7 +960,7 @@ fn modrinth_project_result(p: &Value) -> SearchResult {
         page_url: format!("https://modrinth.com/{kind}/{slug}"),
         version: String::new(),
         can_install: matches!(kind, "mod" | "resourcepack" | "shader" | "datapack"),
-        install_note: (!matches!(kind, "mod" | "resourcepack" | "shader" | "datapack")).then(|| "Modnip installs mods, resource packs, shaders and data packs. This is another kind of Modrinth project, so get it from its page.".into()),
+        install_note: (!matches!(kind, "mod" | "resourcepack" | "shader" | "datapack")).then(|| "Modnip can't install this kind of project. Get it from its page.".into()),
         side: Some(modrinth_side(p)).filter(|x| !x.is_empty()),
         kind: Some(modrinth_kind(kind).to_string()),
         likes: p["followers"].as_u64(),

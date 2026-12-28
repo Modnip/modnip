@@ -105,7 +105,7 @@ struct Changed {
 /// Apply links if the game is installed, save, and return the new detail.
 fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>) -> CmdResult<Changed> {
     if minecraft::is_minecraft(key) && mcinstances::settle(data) {
-        warnings.push("The Minecraft instance you were using is gone, so Modnip switched to another one.".into());
+        warnings.push("Your Minecraft instance is gone, so Modnip switched to another.".into());
     }
     let status = current_status(key, data)?;
     if status.found {
@@ -114,7 +114,7 @@ fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>
             // Keep what was added or changed: it goes in the game once Windows allows it.
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !status.target_writable => {
                 applog::error("mods folder", &e.to_string());
-                warnings.push("Windows doesn't let Modnip change this game's folder yet, so nothing changed in the game. Use \"Allow Modnip to write here\" on the Installed tab.".into());
+                warnings.push("Windows blocked the change to this game's folder. Use \"Allow Modnip to write here\" on the Installed tab.".into());
             }
             Err(e) => return Err(err(e)),
         }
@@ -162,7 +162,7 @@ fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<St
     let path = Path::new(&path);
     let is_archive = service::can_add(&key, path);
     if path.is_file() && !is_archive {
-        return Err("Only .zip and .7z files can be added for now. Unpack it first, then add the folder.".into());
+        return Err("Modnip can only add .zip and .7z files. Unpack it first, then add the folder.".into());
     }
     if is_archive { service::add_mod_zip(&data, &key, path, None) } else { service::add_mod_folder(&data, &key, path) }
         .map_err(err)
@@ -345,7 +345,7 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
         if let Some(on) = vr {
             if running("halo.exe") {
-                return Err("Halo is already running. Close it first to switch between VR and the monitor.".into());
+                return Err("Close Halo first to switch between VR and the monitor.".into());
             }
             halo::set_vr(&dir, on).map_err(|e| format!("Couldn't switch HaloCEVR {}: {e}", if on { "on" } else { "off" }))?;
         }
@@ -534,7 +534,7 @@ async fn move_game(key: String, dest: String, app: TauriState<'_, AppState>) -> 
         return Err(format!("{} already has files in it. Choose an empty or new folder.", to.display()));
     }
     if !skip.is_empty() {
-        return Err("Turn Halo's mods off first (Turn all off), then move it. Turn them back on afterwards.".into());
+        return Err("Turn off all of Halo's mods first, then move it.".into());
     }
     if running("halo.exe") {
         return Err("Close Halo first.".into());
@@ -558,7 +558,7 @@ async fn move_game(key: String, dest: String, app: TauriState<'_, AppState>) -> 
     data.game(&key).install_dir = to.to_string_lossy().into();
     let mut warnings = Vec::new();
     if !removed {
-        warnings.push(format!("Halo moved, but some files in {} couldn't be deleted. Delete that folder yourself when nothing is using it.", from.display()));
+        warnings.push(format!("Halo moved, but some files in {} couldn't be deleted. Delete that folder yourself later.", from.display()));
     }
     finish(&app, &mut data, &key, warnings)
 }
@@ -601,7 +601,7 @@ async fn install_halo_patch(key: String, app: TauriState<'_, AppState>) -> CmdRe
     .map_err(err)??;
     let _ = exe;
     let version = fileinfo::file_version(&dir.join("halo.exe")).unwrap_or_default();
-    Ok(if version.starts_with("1.0.10") { "Halo is patched to 1.0.10".into() } else { "The patch window closed. If Halo still shows the old version, run the patch again.".into() })
+    Ok(if version.starts_with("1.0.10") { "Halo is patched to 1.0.10".into() } else { "Patch closed. If Halo still shows the old version, run it again.".into() })
 }
 
 /// Ask Windows (one admin prompt) to let this account change the game's mods folder, when it's
@@ -631,7 +631,7 @@ fn set_mods_target(key: String, path: Option<String>, app: TauriState<'_, AppSta
                 return Err("That folder doesn't exist.".into());
             }
             if data.central_dir("x").parent().is_some_and(|root| dir.starts_with(root)) {
-                return Err("That's inside Modnip's own mods folder. Choose the folder the game (or its mod manager) reads mods from.".into());
+                return Err("That's Modnip's own folder. Choose the one the game loads mods from.".into());
             }
             dir.to_string_lossy().to_string()
         }
@@ -860,7 +860,7 @@ async fn add_freelancer_copy(name: String, folder: String, make: bool, app: Taur
             return Err("Choose a folder outside Freelancer's own and Modnip's mods folder.".into());
         }
         if access::protected(&dir) {
-            return Err("Choose a folder outside Program Files, where Windows lets Modnip change the copy.".into());
+            return Err("Choose a folder outside Program Files.".into());
         }
         if dir.exists() {
             return Err(format!("{} is already there. Choose another name or folder.", dir.display()));
@@ -2096,9 +2096,9 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
     let found_links = text.matches("http").count();
     if links.is_empty() {
         return Err(if video.is_some() {
-            "That video's description has no links to mods on a site Modnip knows (Nexus Mods, CurseForge, Thunderstore, Modrinth or BeatSaver).".into()
+            "No mod links in that video's description. Modnip reads links to Nexus Mods, CurseForge, Thunderstore, Modrinth and BeatSaver.".into()
         } else {
-            "No links to mods on Nexus Mods, CurseForge, Thunderstore, Modrinth or BeatSaver were found in that text.".into()
+            "No mod links in that text. Modnip reads links to Nexus Mods, CurseForge, Thunderstore, Modrinth and BeatSaver.".into()
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
@@ -2108,7 +2108,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
     if shared.g != key {
         let name = games::by_key(&shared.g).map(|g| g.name).unwrap_or("another game");
-        return Err(format!("This loadout is for {name}. Open that game in Modnip, then open the loadout again."));
+        return Err(format!("This loadout is for {name}. Open that game first, then try again."));
     }
     let links = shared.links();
     let found_links = links.len();
@@ -2461,7 +2461,7 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
         if bytes.len() <= 4096 && matches!(picture_kind(&bytes), Some(("png", _, false))) { shared.a = format!("data:image/png;base64,{}", base64_std(&bytes)); }
     }
     if shared.m.is_empty() {
-        return Err("None of this loadout's mods came from a mod site, so there's nothing to share: mods added from a zip or folder can't be shared.".into());
+        return Err("Nothing to share: mods added from a zip or folder can't be shared.".into());
     }
     let session = app.keys.lock().unwrap().get(account::SESSION_KEY).cloned();
     let (link, short) = match share::shorten(&shared, session.as_deref()).await {
@@ -2512,7 +2512,7 @@ async fn post_loadout_to_discord(key: String, name: String, link: String, app: T
     let hook = app.keys.lock().unwrap().get(discord::KEY).cloned().ok_or("Add your Discord channel's webhook in Settings → Discord channel first.")?;
     // A long link (made when modnip.app can't be reached) doesn't fit in a card.
     if share::short_id(&link).is_none() {
-        return Err("Posting needs a short link, and modnip.app couldn't be reached to make one. Try sharing again in a minute.".into());
+        return Err("Couldn't reach modnip.app. Try again in a minute.".into());
     }
     let (shared, _) = shared_loadout(&app, &key, &name)?;
     let account = app.data.lock().unwrap().discord.clone();
@@ -2541,7 +2541,7 @@ async fn change_shared_link(id: String, name: Option<String>, description: Optio
     if let Some(h) = hidden { change.insert("hidden".into(), h.into()); }
     if let Some((key, loadout)) = mods_from {
         let (shared, _) = shared_loadout(&app, &key, &loadout)?;
-        if shared.m.is_empty() { return Err("None of that loadout's mods came from a mod site, so they can't be shared.".into()); }
+        if shared.m.is_empty() { return Err("Mods added from a zip or folder can't be shared.".into()); }
         change.insert("m".into(), serde_json::to_value(&shared.m).map_err(err)?);
     }
     account::change_link(&token, &id, change.into()).await
@@ -2696,7 +2696,7 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
         }
         downloads::Found::NotArchive(w, path) => {
             let _ = handle.emit("download-failed", serde_json::json!({ "key": w.key, "mod": w.name, "file": file(&path),
-                "error": "It isn't a .zip or .7z file, so Modnip can't add it. Unpack it and use Add folder." }));
+                "error": "Modnip can only add .zip and .7z files. Unpack it and use Add folder." }));
         }
         downloads::Found::Unmatched(path) => {
             let _ = handle.emit("download-unmatched", serde_json::json!({ "file": file(&path) }));
@@ -2852,7 +2852,7 @@ async fn get_collections(key: String, source: String, app: TauriState<'_, AppSta
     let keys = key_info(&app);
     let can_install = source != "nexus" || (keys.nexus.is_some() && keys.nexus_premium);
     let install_note = (!can_install).then(|| {
-        "Nexus only lets other apps download collections for Premium accounts. You can still see what's in each one and open the mods on Nexus.".to_string()
+        "Installing collections needs Nexus Premium. You can still see their mods and open them on Nexus.".to_string()
     });
     Ok(CollectionList { items, can_install, install_note })
 }

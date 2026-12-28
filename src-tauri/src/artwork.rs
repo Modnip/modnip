@@ -77,7 +77,7 @@ fn prepare(slot: &str, bytes: &[u8]) -> Result<(Vec<u8>, &'static str), String> 
         }
         return Ok((bytes.to_vec(), if webp { "webp" } else { "gif" }));
     }
-    let bad = |_| "That isn't a picture Modnip can use. Choose a PNG, JPG, WebP or GIF (or ICO, for icons).".to_string();
+    let bad = |_| "Modnip can't use that picture. Choose a PNG, JPG, WebP or GIF (or ICO, for icons).".to_string();
     let img = image::load_from_memory(bytes).map_err(bad)?;
     let (w, h) = match slot {
         "icon" => (256, 256),

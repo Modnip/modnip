@@ -88,7 +88,7 @@ pub fn checklist(dir: &Path, mods: &Path) -> Vec<Step> {
     let step = |id, title, ok, optional, detail: String| Step { id, title, ok, optional, detail };
     if !dir.join(EXE).is_file() || !managed(dir).is_dir() {
         return vec![step("game", "Railroader installed", false, false,
-            "Railroader.exe and its Railroader_Data folder aren't both in this folder. Choose the folder Railroader is installed in, or let Steam finish installing it.".into())];
+            "Railroader isn't in this folder. Choose its install folder, or let Steam finish installing it.".into())];
     }
     let mut steps = vec![step("game", "Railroader installed", true, false, "Found Railroader.exe.".into())];
 
@@ -96,7 +96,7 @@ pub fn checklist(dir: &Path, mods: &Path) -> Vec<Step> {
     steps.push(step("folder", "Game folder can be written to", writable, false, if writable {
         "Modnip can add Unity Mod Manager and mods.".into()
     } else {
-        "Windows stops Modnip changing this folder. Allow writing here once (Windows asks for admin).".into()
+        "Windows blocks changes to this folder. Allow writing here once.".into()
     }));
 
     let dll = umm_dir(dir).join("UnityModManager.dll");
@@ -106,7 +106,7 @@ pub fn checklist(dir: &Path, mods: &Path) -> Vec<Step> {
     let starts = matches!(hook, Hook::Proxy | Hook::Assembly);
     steps.push(step("umm", "Unity Mod Manager set up", installed && starts, false, match (installed, hook) {
         (true, Hook::Proxy | Hook::Assembly) => format!("{version}. It starts with the game."),
-        (_, Hook::Other) => "Another mod loader's winhttp.dll is in the game's folder, so Unity Mod Manager can't start with the game. Remove that loader first.".into(),
+        (_, Hook::Other) => "Another mod loader's winhttp.dll is in the game's folder. Remove that loader first.".into(),
         (true, Hook::None) => format!("{version}, but the game doesn't start it. A game update or Steam's file check can cause this. Setting it up again fixes it."),
         (false, _) => "Loads the mods when the game starts. Modnip can set it up for you.".into(),
     }));
@@ -117,9 +117,9 @@ pub fn checklist(dir: &Path, mods: &Path) -> Vec<Step> {
         let since = if hook == Hook::Proxy { changed(&dir.join(PROXY_SETTINGS)) } else { changed(&dll) };
         let ran = changed(&umm_dir(dir).join("Log.txt")).is_some_and(|log| since.is_none_or(|s| log >= s));
         steps.push(step("run", "Unity Mod Manager has run in the game", ran, true, if ran {
-            "It wrote its log the last time the game started. Ctrl+F10 opens its window in the game.".into()
+            "It worked last time the game started. Press Ctrl+F10 in the game to open it.".into()
         } else {
-            "Start the game once to check. Unity Mod Manager's window lists your mods, and Ctrl+F10 opens it.".into()
+            "Start the game once to check. Press Ctrl+F10 to see your mods.".into()
         }));
     }
 
@@ -188,7 +188,7 @@ pub fn install_umm(zip_bytes: &[u8], dir: &Path) -> Result<String, String> {
         return Err("Railroader wasn't found in its folder.".into());
     }
     match hook(dir) {
-        Hook::Assembly => return Err("Unity Mod Manager was installed here with its Assembly method, which changes the game's own files. Update it with Unity Mod Manager itself.".into()),
+        Hook::Assembly => return Err("Unity Mod Manager was installed with its Assembly method. Update it with Unity Mod Manager itself.".into()),
         Hook::Other => return Err("Another mod loader's winhttp.dll is in the game's folder. Remove that loader first.".into()),
         Hook::None | Hook::Proxy => {}
     }
