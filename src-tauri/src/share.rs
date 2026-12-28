@@ -39,6 +39,13 @@ pub struct Shared {
     /// The sharer's avatar, when it's one of Modnip's tiny built-in ones (short links only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub a: String,
+    /// The name of the sharer's public profile (modnip.app/u/<name>), when it's on. Only modnip.app
+    /// says so: it's never read from a link's own code or a file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub u: String,
+    /// The short link's id, in the code behind the share page's Open in Modnip button.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub l: String,
 }
 
 impl Shared {
@@ -77,6 +84,7 @@ pub fn page_url(site: &str, site_game: &str, id: &str) -> String {
             Some((owner, name)) => format!("https://thunderstore.io/package/{owner}/{name}/"),
             None => String::new(),
         },
+        "modrinth" => format!("https://modrinth.com/mod/{id}"),
         _ if id.chars().all(|c| c.is_ascii_digit()) => format!("https://www.curseforge.com/projects/{id}"),
         _ => format!("https://www.curseforge.com/{site_game}/addons/{id}"),
     }
@@ -124,11 +132,31 @@ pub async fn fetch_short(id: &str) -> Result<Shared, String> {
     if s.v == 1 { Ok(s) } else { Err("That loadout was made by a newer Modnip.".into()) }
 }
 
+/// The loadout behind any kind of link, code or file text; None when it isn't a loadout's.
+/// From the share page's button, modnip.app is asked first, since it knows who shared it.
+pub async fn open(input: &str) -> Option<Result<Shared, String>> {
+    if let Some(id) = short_id(input) { return Some(fetch_short(&id).await); }
+    let shared = read(input)?;
+    if let Some(id) = short_id(&format!("{SHORT_PAGE}{}", shared.l)) {
+        if let Ok(s) = fetch_short(&id).await { return Some(Ok(s)); }
+    }
+    Some(Ok(shared))
+}
+
+/// The address of a public profile, from its name; empty when it isn't one.
+pub fn profile_page(name: &str) -> String {
+    let ok = !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.');
+    if ok { format!("{PROFILE_PAGE}{name}") } else { String::new() }
+}
+
+/// Public profiles: modnip.app/u/<name>.
+pub const PROFILE_PAGE: &str = "https://modnip.app/u/";
+
 /// Read a shared loadout from a link (web page or modnip://), a bare code, or a file's text.
 pub fn read(input: &str) -> Option<Shared> {
     let input = input.trim();
     if input.starts_with('{') {
-        return serde_json::from_str(input).ok();
+        return serde_json::from_str(input).ok().map(|s| Shared { u: String::new(), ..s });
     }
     let is_link = input.starts_with(SCHEME) || input.starts_with(SHARE_PAGE) || input.starts_with(OLD_SHARE_PAGE) || input.contains("/share/#");
     let code = match input.split_once('#') {
@@ -138,7 +166,7 @@ pub fn read(input: &str) -> Option<Shared> {
     };
     let bytes = b64_decode(code.trim())?;
     let s: Shared = serde_json::from_slice(&bytes).ok()?;
-    (s.v == 1).then_some(s)
+    (s.v == 1).then_some(Shared { u: String::new(), ..s })
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -262,6 +290,8 @@ mod tests {
             d: String::new(),
             i: String::new(),
             a: String::new(),
+            u: String::new(),
+            l: String::new(),
         }
     }
 
@@ -291,7 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_is_only_believed_from_modnip_app() {
+        let forged = Shared { u: "ben".into(), l: "EgswHD7y".into(), ..sample() };
+        let s = read(&forged.code()).unwrap();
+        assert_eq!((s.u.as_str(), s.l.as_str()), ("", "EgswHD7y"));
+        assert_eq!(read(&serde_json::to_string(&forged).unwrap()).unwrap().u, "");
+        assert_eq!(profile_page("ann_b.c"), "https://modnip.app/u/ann_b.c");
+        for bad in ["", "../l/x", "a/b", "Ann", "a?b"] { assert_eq!(profile_page(bad), "", "{bad}"); }
+    }
+
+    #[test]
     fn makes_page_links() {
+        assert_eq!(page_url("modrinth", "minecraft", "AANobbMI"), "https://modrinth.com/mod/AANobbMI");
         assert_eq!(page_url("nexus", "stardewvalley", "2400"), "https://www.nexusmods.com/stardewvalley/mods/2400");
         assert_eq!(page_url("thunderstore", "valheim", "denikson-BepInExPack_Valheim"), "https://thunderstore.io/c/valheim/p/denikson/BepInExPack_Valheim/");
         assert_eq!(page_url("curseforge", "wow", "123"), "https://www.curseforge.com/projects/123");

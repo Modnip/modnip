@@ -43,7 +43,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -117,10 +117,20 @@ invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }
 type Account = { id: string; name: string; username: string; avatar: string };
 /** Signed in with Discord: who as. */
 let discord: Account | null = null;
+/** Your public profile page on modnip.app, once it's known: off unless you turned it on. */
+type PublicProfile = { on: boolean; name: string; url: string; bio: string };
+let publicProfile: PublicProfile | null = null;
+async function loadPublicProfile() {
+  publicProfile = discord ? await invoke<PublicProfile>("get_public_profile").catch(() => null) : null;
+  document.dispatchEvent(new Event("public-profile-changed"));
+}
+// Curated by on the open loadout links to it.
+document.addEventListener("public-profile-changed", () => { if (tab === "installed" && detail?.activePreset) renderMain(); });
+document.addEventListener("account-changed", () => { publicProfile = null; loadPublicProfile(); });
 invoke<Account | null>("get_discord_account").then((a) => {
   discord = a; renderProfileChip();
   // Their Discord name or picture may have changed, or the session ended.
-  if (a) invoke<Account | null>("refresh_discord_account").then((b) => { discord = b; renderProfileChip(); }).catch(() => {});
+  if (a) invoke<Account | null>("refresh_discord_account").then((b) => { discord = b; renderProfileChip(); loadPublicProfile(); }).catch(() => {});
 }).catch(() => {});
 /** The name and picture shown for you: Discord's while signed in, otherwise your own. */
 const myName = () => discord?.name || profile.name;
@@ -360,6 +370,14 @@ function textDialog(title: string, hint: string, initial: string, confirm: strin
   });
 }
 
+/** Your public profile's address, when it's on. */
+const myPage = () => (publicProfile?.on ? publicProfile.url : "");
+
+/** Who put a loadout together, linked to their public profile when they have one. */
+function curatorName(name: string, page: string): HTMLElement {
+  return page ? el("button", { class: "link-button curator-link", type: "button", title: `Open ${name}'s profile on modnip.app`, onClick: () => call("open_page", { url: page }) }, name) : el("strong", {}, name);
+}
+
 /** The loadout in use, above its mods: description, who put it together, Share. */
 function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
   const curator = p.creator || p.by || (p.shared ? "Modnip" : myName() || "You");
@@ -376,7 +394,7 @@ function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
     el("div", { class: "loadout-panel-text" },
       el("div", { class: "loadout-panel-title" }, p.name),
       el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : "mod"), p.target ? ` · ${p.target}` : "",
-        " · Curated by ", pic, el("strong", {}, curator)),
+        " · Curated by ", pic, curatorName(curator, own ? myPage() : p.byUrl ?? "")),
       p.description
         ? el("p", { class: "loadout-panel-about" }, p.description)
         : el("button", { class: "link-button small", type: "button", onClick: editDescription }, "Add a description"),
@@ -2281,7 +2299,7 @@ function collectionCard(game: Game, c: Collection, list: CollectionList): HTMLEl
 type ModLink = { url: string; site: string; siteGame: string; id: string; label: string; group: string; note: string };
 type CreatorMod = { link: ModLink; result: Result | null; problem: string | null };
 type Video = { id: string; url: string; title: string; channel: string; channelUrl: string; thumbnail: string };
-type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string; description?: string; avatar?: string };
+type CreatorDraft = { video: Video | null; name: string | null; mods: CreatorMod[]; foundLinks: number; minecraft?: string; by?: string; description?: string; avatar?: string; byProfile?: string };
 type CreatorEntry = {
   id: string; name: string; game: string; creator: string; creatorId: string; creatorUrl: string; videoUrl: string;
   thumbnail: string; summary: string; added: string; minecraft?: string; mods: { url: string; name: string; group: string; note: string }[];
@@ -2291,6 +2309,7 @@ type Catalogue = { creators: Creator[]; loadouts: CreatorEntry[] };
 type CreatorInfo = {
   title: string; creator: string; creatorUrl: string; videoUrl: string; thumbnail: string; fromList: boolean; minecraft?: string; shared?: boolean; heading?: string;
   /** Shown in the side panel. */ summary?: string; avatar?: string;
+  /** The sharer's public profile on modnip.app: the name in its address. */ byProfile?: string;
   /** One of your own loadouts, just to look at. */ own?: boolean;
 };
 
@@ -2463,9 +2482,9 @@ function loadoutCard(game: Game, e: CreatorEntry): HTMLElement {
 function openDraft(game: Game, d: CreatorDraft, heading?: string) {
   const v = d.video;
   creatorDialog(game, {
-    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? "",
+    title: d.name ?? v?.title ?? "Creator loadout", creator: v?.channel ?? d.by ?? "", creatorUrl: v?.channelUrl ?? (d.byProfile ? `https://modnip.app/u/${d.byProfile}` : ""),
     videoUrl: v?.url ?? "", thumbnail: v?.thumbnail ?? "", fromList: false, shared: !v && d.name !== null,
-    minecraft: d.minecraft, heading, summary: d.description, avatar: d.avatar,
+    minecraft: d.minecraft, heading, summary: d.description, avatar: d.avatar, byProfile: d.byProfile,
   }, Promise.resolve(d.mods));
 }
 
@@ -2519,6 +2538,14 @@ async function shareLoadoutDialog(game: Game, name: string) {
   if (!info) return;
   const field = el("input", { class: "text-input share-link", type: "text", readonly: true, value: info.link, "aria-label": "Share link" }) as HTMLInputElement;
   field.addEventListener("focus", () => field.select());
+  const post = button("Post to Discord", null, async () => {
+    if (!(await invoke<string | null>("get_discord_webhook").catch(() => null))) { close(); openSettings("channel"); return; }
+    post.disabled = true;
+    const ok = await call("post_loadout_to_discord", { key: game.key, name, link: info.link }) !== undefined;
+    post.disabled = ok;
+    if (ok) { post.textContent = "Posted"; toast("Posted to your Discord channel"); }
+  }, "button small") as HTMLButtonElement;
+  post.title = "Posts the loadout as a card in the channel set in Settings → Discord channel";
   const close = modal(`Share “${name}”`, [
     el("p", {}, `Send this link to a friend. It opens a page showing the loadout's ${plural(info.included, "mod")}, with a button to open it in Modnip, where they can install the mods from their sites. No mod files are sent.`),
     el("p", { class: "muted small" }, info.short
@@ -2532,6 +2559,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
         const opened = await invoke<boolean>("open_discord").catch(() => false);
         toast(opened ? "Copied. Paste it into a chat in Discord." : "Copied. Paste it into a Discord chat.");
       }, "button small"),
+      post,
       button("Save as file…", ICONS.download, async () => {
         const path = await save({ defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "")}.modnip-loadout`, filters: [{ name: "Modnip loadout", extensions: ["modnip-loadout"] }] });
         if (!path) return;
@@ -2803,7 +2831,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     delete status.dataset.busy;
     if (!names.length) { status.textContent = "Nothing was installed, so there's no loadout to save."; renderMain(); return; }
     const r = await call<Changed>("save_preset_of", { key: game.key, name: name.value.trim(), mods: names, creator: info.fromList ? info.creator || info.title : null, shared: !!info.shared,
-      description: info.summary ?? null, by: info.shared ? info.creator || null : null });
+      description: info.summary ?? null, by: info.shared ? info.creator || null : null, byProfile: info.shared ? info.byProfile || null : null });
     if (r) {
       detail = r.detail;
       close();
@@ -2839,7 +2867,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
     ),
   );
   // Who put it together: the creator, you, or Modnip until shared loadouts have accounts.
-  const curator = info.own ? { name: myName() || "You", avatar: myPicture() ?? "", url: "" }
+  const curator = info.own ? { name: myName() || "You", avatar: myPicture() ?? "", url: myPage() }
     : info.creator ? { name: info.creator, avatar: info.avatar ?? "", url: info.creatorUrl }
     : { name: "Modnip", avatar: "/brand/icon.png", url: "" };
   const curatorImg = curator.avatar ? el("img", { class: "lv-avatar", src: curator.avatar, alt: "" }) : el("div", { class: "lv-avatar lv-initial" }, curator.name.slice(0, 1).toUpperCase());
@@ -3250,7 +3278,9 @@ async function openProfileCard() {
         named[0] ? el("p", { class: "muted small profile-stats" }, "Most modded: ", el("strong", {}, named[0].game.name)) : null),
       el("div", { class: "profile-panel profile-menu" },
         el("button", { type: "button", onClick: editProfile }, icon(ICONS.pencil), "Edit profile"),
-        el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts")),
+        el("button", { type: "button", onClick: () => { close(); myLoadouts(named); } }, icon(ICONS.folder), "My loadouts"),
+        discord ? el("button", { type: "button", onClick: () => { close(); sharedLinksDialog(); } }, icon(ICONS.share), "Your shared links") : null,
+        myPage() ? el("button", { type: "button", onClick: () => { close(); call("open_page", { url: myPage() }); } }, icon(ICONS.globe), "Your public profile") : null),
     ),
   );
   // Just above you, at the bottom of the sidebar.
@@ -3270,6 +3300,132 @@ function myLoadouts(list: { key: string; game: Game; loadouts: string[] }[]) {
       el("div", { class: "my-loadouts-list" }, ...g.loadouts.map((n) => el("button", { class: "button small subtle", type: "button", title: `Open ${g.game.name}`, onClick: () => { close(); selectGame(g.key); } }, n)))))
     : [el("p", { class: "muted" }, "No loadouts yet. Save one from a game's Installed tab.")],
   [button("Close", null, () => close(), "button primary")]);
+}
+
+type SharedLink = { id: string; url: string; name: string; game: string; mods: number; description: string; hidden: boolean; shared: number; edited: number };
+
+/** The loadouts you've shared while signed in with Discord: copy, open, edit or delete each one. */
+async function sharedLinksDialog() {
+  const body = el("div", { class: "shared-links" }, el("p", { class: "muted" }, "Asking modnip.app…"));
+  modal("Your shared links", [
+    el("p", { class: "muted small" }, "Loadouts you've shared while signed in with Discord. Changing one keeps its link. It can take a minute for everyone to see a change."),
+    body,
+  ], [], { wide: true });
+  let links: SharedLink[];
+  try { links = await invoke<SharedLink[]>("shared_links"); }
+  catch (e) { body.replaceChildren(el("p", { class: "note warn small" }, await logError("shared links", e))); return; }
+  const change = (l: SharedLink, now?: SharedLink) => { links = now ? links.map((x) => (x.id === l.id ? now : x)) : links.filter((x) => x.id !== l.id); draw(); };
+  const row = (l: SharedLink) => {
+    const game = games.find((g) => g.key === l.game);
+    const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
+    const facts = [game?.name ?? l.game, plural(l.mods, "mod"), l.shared ? `Shared ${day(l.shared)}` : "", l.edited ? `Changed ${day(l.edited)}` : "", l.hidden && myPage() ? "Not on your profile" : ""];
+    return el("div", { class: "shared-link", "data-id": l.id },
+      game ? thumb(game, "profile-game-icon") : el("span", {}),
+      el("div", { class: "shared-link-text" },
+        el("strong", {}, l.name),
+        el("div", { class: "muted small" }, facts.filter(Boolean).join(" · ")),
+        l.description ? el("div", { class: "small" }, l.description) : null),
+      el("div", { class: "shared-link-actions" },
+        button("Copy link", null, async () => { await navigator.clipboard.writeText(l.url); toast("Link copied"); }, "button small"),
+        iconButton("Open its page", ICONS.globe, () => call("open_page", { url: l.url }), "icon-button subtle"),
+        iconButton("Edit", ICONS.pencil, () => editSharedLink(l, (now) => change(l, now)), "icon-button subtle"),
+        iconButton("Delete", ICONS.trash, async () => {
+          const c = await choiceDialog(`Delete “${l.name}”?`, "Its link stops working for everyone. Your own loadout in Modnip stays, and so do copies friends have already saved.", [["no", "Cancel"], ["yes", "Delete link"]]);
+          if (c !== "yes" || await call("delete_shared_link", { id: l.id }) === undefined) return;
+          change(l); toast("Shared link deleted");
+        }, "icon-button subtle")));
+  };
+  const draw = () => body.replaceChildren(...(links.length ? links.map(row) : [el("p", { class: "muted" }, "Nothing here yet. Loadouts you share while signed in show up here.")]));
+  draw();
+}
+
+/** Change a shared loadout: its name, description, mods, and whether it's on your public profile. */
+async function editSharedLink(l: SharedLink, done: (now: SharedLink) => void) {
+  const mine = (await call<ProfileCard>("profile_card"))?.games.find((g) => g.key === l.game)?.loadouts ?? [];
+  const name = el("input", { class: "text-input", type: "text", maxlength: "80", value: l.name, "aria-label": "Name" }) as HTMLInputElement;
+  const about = el("textarea", { class: "input report-text", rows: "3", maxlength: "300", "aria-label": "Description" }) as HTMLTextAreaElement;
+  about.value = l.description;
+  const mods = el("select", { class: "select", "aria-label": "Mods" },
+    el("option", { value: "" }, `Keep the ${plural(l.mods, "mod")} it has`),
+    ...mine.map((n, i) => el("option", { value: String(i) }, `Use the mods in “${n}”`))) as HTMLSelectElement;
+  const onProfile = el("input", { type: "checkbox" }) as HTMLInputElement;
+  onProfile.checked = !l.hidden;
+  const saveButton = button("Save", null, async () => {
+    if (!name.value.trim()) { name.focus(); return; }
+    saveButton.disabled = true;
+    const now = await call<SharedLink>("change_shared_link", { id: l.id, name: name.value, description: about.value, hidden: !onProfile.checked, modsFrom: mods.value ? [l.game, mine[Number(mods.value)]] : null });
+    saveButton.disabled = false;
+    if (now) { close(); done(now); toast("Shared loadout changed"); }
+  }, "button primary") as HTMLButtonElement;
+  const close = modal("Edit shared loadout", [
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Name"), name),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Description"), about),
+    el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Mods"), mods),
+    el("p", { class: "muted small" }, "Mods added from a zip or folder are left out, as when sharing."),
+    el("label", { class: "check-row" }, onProfile, el("span", {}, "Show it on your public profile, when that's on")),
+  ], [button("Cancel", null, () => close()), saveButton]);
+}
+
+/** Settings → Profile, while signed in: your shared links, and your public profile page. */
+function publicProfileSection(): HTMLElement {
+  const box = el("div", {});
+  const draw = () => {
+    if (!discord) { box.replaceChildren(); return; }
+    const on = !!publicProfile?.on;
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "On modnip.app"),
+      el("div", { class: "row-buttons" }, button("Your shared links…", ICONS.share, () => sharedLinksDialog(), "button small")),
+      switchRow("Public profile page", on, async (want) => {
+        if (want) {
+          const c = await choiceDialog("Turn on your public profile?", `Anyone can open modnip.app/u/${discord!.username.toLowerCase()}. It shows your Discord name, username and picture, your About you line, and every loadout you've shared while signed in. To keep one off it, use Edit in Your shared links first. You can turn the page off at any time.`, [["no", "Cancel"], ["yes", "Turn on"]]);
+          if (c !== "yes") return false;
+        }
+        const p = await call<PublicProfile>("set_public_profile", { on: want });
+        if (!p) return false;
+        publicProfile = p; document.dispatchEvent(new Event("public-profile-changed"));
+        toast(p.on ? "Your public profile is on" : "Your public profile is off");
+        return true;
+      }, "A page with your name, picture and shared loadouts. Curated by links to it on loadouts you share. Off unless you turn it on."),
+      ...(on ? [el("div", { class: "row-buttons" },
+        button("Open your page", ICONS.globe, () => call("open_page", { url: publicProfile!.url }), "button small"),
+        button("Copy its link", null, async () => { await navigator.clipboard.writeText(publicProfile!.url); toast("Link copied"); }, "button small subtle"))] : []));
+  };
+  draw();
+  const redraw = () => {
+    if (box.isConnected) { draw(); return; }
+    for (const e of ["account-changed", "public-profile-changed"]) document.removeEventListener(e, redraw);
+  };
+  for (const e of ["account-changed", "public-profile-changed"]) document.addEventListener(e, redraw);
+  return box;
+}
+
+/** Settings → Discord channel: the webhook that Share → Post to Discord posts through. */
+function discordChannelPane(): HTMLElement {
+  const box = el("div", {});
+  const draw = async () => {
+    const hint = await invoke<string | null>("get_discord_webhook").catch(() => null);
+    const input = el("input", { class: "text-input", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "https://discord.com/api/webhooks/…", "aria-label": "Webhook address" }) as HTMLInputElement;
+    const error = el("p", { class: "key-error", role: "alert" });
+    const add = button("Save", null, async () => {
+      error.textContent = ""; add.disabled = true;
+      try {
+        const name = await invoke<string>("set_discord_webhook", { url: input.value });
+        toast(name ? `Webhook “${name}” saved` : "Webhook saved"); draw();
+      } catch (e) { error.textContent = await logError("discord", e); add.disabled = false; }
+    }, "button primary") as HTMLButtonElement;
+    input.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") add.click(); });
+    box.replaceChildren(hint
+      ? el("div", { class: "key-row" }, el("span", { class: "key-status ok" }, `Webhook saved: ${hint}`),
+        button("Remove", null, async () => { if (await call("delete_discord_webhook") !== undefined) { toast("Webhook removed"); draw(); } }, "button small subtle"))
+      : el("div", {}, el("div", { class: "key-row" }, input, add), error));
+  };
+  draw();
+  return el("div", { class: "settings-pane" },
+    el("h3", { class: "section-title" }, "Post loadouts to a channel"),
+    el("p", { class: "muted small" }, "Share → Post to Discord posts a loadout as a card in one channel, with its mods and an Open in Modnip link. Modnip only posts when you press it."),
+    box,
+    el("p", { class: "muted small" }, "In Discord, open the channel's settings → Integrations → Webhooks, make a webhook, choose Copy Webhook URL and paste it here. You need the Manage Webhooks permission in that server."),
+    el("p", { class: "muted small" }, "Anyone with the address can post in that channel, so Modnip keeps it with your API keys on this PC and doesn't show it again."));
 }
 
 /** The browser handed back to Modnip after Discord: finish signing in. */
@@ -3306,7 +3462,7 @@ function accountSection(): HTMLElement {
           discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Signed out");
         }, "button small"),
         button("Delete account…", null, async () => {
-          if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
+          if (!(await confirmDialog("Delete your modnip.app account?", "This signs you out, deletes your account, public profile and sessions on modnip.app, and takes your name and picture off loadouts you've shared. The loadouts themselves still work for anyone with the link; to stop that, delete them in Your shared links first. Your mods and settings in Modnip aren't touched.", "Delete account"))) return;
           if (await call("delete_discord_account") === undefined) return;
           discord = null; renderProfileChip(); document.dispatchEvent(new Event("account-changed")); toast("Account deleted");
         }, "button small danger")));
@@ -3416,12 +3572,16 @@ function profilePane(): HTMLElement {
   const bioInput = el("input", { class: "text-input", type: "text", maxlength: "120", value: profile.bio, placeholder: "One line about you", "aria-label": "About you" }) as HTMLInputElement;
   bioInput.addEventListener("change", async () => {
     const v = bioInput.value.trim();
-    if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) { profile.bio = v; toast(v ? "Saved" : "Removed"); }
+    if (v !== profile.bio && await call("set_profile_bio", { bio: v }) !== undefined) {
+      profile.bio = v; toast(v ? "Saved" : "Removed");
+      if (publicProfile?.on) publicProfile = (await call<PublicProfile>("set_public_profile", { on: true })) ?? publicProfile;
+    }
   });
   bioInput.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") bioInput.blur(); });
   return el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Discord"),
     accountSection(),
+    publicProfileSection(),
     identity,
     el("h3", { class: "section-title" }, "Profile card"),
     el("label", { class: "form-field" }, el("span", { class: "field-label" }, "About you"), bioInput),
@@ -3547,6 +3707,7 @@ async function openSettings(start = "themes") {
     list,
     )],
     profile: ["Profile", profilePane()],
+    channel: ["Discord channel", discordChannelPane()],
     extension: ["Browser extension", extensionPane()],
     folders: ["Folders", el("div", { class: "settings-pane" },
     el("h3", { class: "section-title" }, "Global mods folder"),

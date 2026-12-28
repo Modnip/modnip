@@ -19,6 +19,7 @@ mod share;
 #[cfg(target_os = "linux")]
 mod xdg;
 mod desktop;
+mod discord;
 mod running;
 mod winstate;
 mod netshare;
@@ -858,7 +859,7 @@ fn save_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResul
 /// Turn on exactly these mods and save them as a preset (used after installing a collection).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, description: Option<String>, by: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<String>, shared: Option<bool>, description: Option<String>, by: Option<String>, by_profile: Option<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
     let available: std::collections::BTreeSet<String> = service::list_mods(&data, &key).into_iter().map(|m| m.name).collect();
     data.game(&key).enabled = mods.into_iter().filter(|m| available.contains(m)).collect();
@@ -868,6 +869,7 @@ fn save_preset_of(key: String, name: String, mods: Vec<String>, creator: Option<
         if let Some(p) = data.game(&key).presets.iter_mut().find(|p| p.name == trimmed) {
             if let Some(d) = description.filter(|d| !d.trim().is_empty()) { p.description = clean_text(&d, 300); }
             if let Some(b) = by.filter(|b| !b.trim().is_empty()) { p.by = clean_text(&b, 40); }
+            if let Some(u) = by_profile.filter(|u| !share::profile_page(u).is_empty()) { p.by_profile = u; }
         }
     }
     if let Some(c) = creator.filter(|c| !c.trim().is_empty()) {
@@ -1418,9 +1420,11 @@ struct CreatorDraft {
     /// A shared loadout's description.
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    /// A shared loadout's sender's avatar, when it's one of Modnip's built-in ones.
+    /// A shared loadout's sender's avatar: one of Modnip's built-in ones, or their Discord picture.
     #[serde(skip_serializing_if = "Option::is_none")]
     avatar: Option<String>,
+    /// The name of the sender's public profile on modnip.app, when it's on.
+    by_profile: String,
 }
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
@@ -1560,7 +1564,7 @@ async fn modrinth_modpack(slug: String, app: TauriState<'_, AppState>) -> CmdRes
         .map(|id| creator::ModLink { url: format!("https://modrinth.com/mod/{id}"), site: "modrinth".into(), site_game: "minecraft".into(), id, label: String::new(), group: String::new(), note: String::new() })
         .collect();
     let mods = resolve_links_for(&app, minecraft::KEY, links, Some(target.clone())).await?;
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: Some(target.id()), by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 /// A Minecraft mod to check versions for.
@@ -1785,12 +1789,8 @@ async fn resolve_links_for(app: &AppState, key: &str, links: Vec<creator::ModLin
 async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppState>) -> CmdResult<CreatorDraft> {
     let input = input.trim();
     if input.is_empty() { return Err("Paste a YouTube link, or the video's description.".into()); }
-    if let Some(id) = share::short_id(input) {
-        let shared = share::fetch_short(&id).await?;
-        return open_shared(&app, &key, shared).await;
-    }
-    if let Some(shared) = share::read(input) {
-        return open_shared(&app, &key, shared).await;
+    if let Some(shared) = share::open(input).await {
+        return open_shared(&app, &key, shared?).await;
     }
     let (video, text) = match creator::youtube_id(input).filter(|_| !input.contains(char::is_whitespace)) {
         Some(id) => {
@@ -1810,7 +1810,7 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
-    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video, name: None, mods, found_links, minecraft: None, by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdResult<CreatorDraft> {
@@ -1823,8 +1823,8 @@ async fn open_shared(app: &AppState, key: &str, shared: share::Shared) -> CmdRes
     let mods = resolve_links(app, key, links).await?;
     let by = Some(clean_text(&shared.c, 40)).filter(|c| !c.is_empty());
     let description = Some(clean_text(&shared.d, 300)).filter(|d| !d.is_empty());
-    let avatar = Some(shared.a).filter(|a| a.starts_with("data:image/png;base64,") && a.len() <= 8000);
-    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by, description, avatar })
+    let avatar = Some(shared.a).filter(|a| (a.starts_with("data:image/png;base64,") || a.starts_with("https://cdn.discordapp.com/")) && a.len() <= 8000);
+    Ok(CreatorDraft { video: None, name: Some(shared.n), mods, found_links, minecraft: None, by, description, avatar, by_profile: shared.u })
 }
 
 /// One of your loadouts with what its mods' sites say about them, to show like a collection.
@@ -1838,7 +1838,7 @@ async fn view_loadout(key: String, name: String, app: TauriState<'_, AppState>) 
     for n in left_out {
         mods.push(CreatorMod { link: creator::ModLink { url: String::new(), site: String::new(), site_game: String::new(), id: n.clone(), label: n, group: String::new(), note: "Added by hand".into() }, result: None, problem: None });
     }
-    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None, description: None, avatar: None })
+    Ok(CreatorDraft { video: None, name: Some(name), mods, found_links, minecraft: None, by: None, description: None, avatar: None, by_profile: String::new() })
 }
 
 /// Settings → Profile: your display name, and your picture as a data URL.
@@ -2098,11 +2098,8 @@ fn base64_std(data: &[u8]) -> String {
 /// Which game a shared loadout link or file is for, so the window can switch to it.
 #[tauri::command]
 async fn shared_game(input: String) -> Option<String> {
-    if let Some(id) = share::short_id(&input) {
-        return share::fetch_short(&id).await.ok().map(|s| s.g);
-    }
     let text = if Path::new(input.trim()).is_file() { std::fs::read_to_string(input.trim()).ok()? } else { input };
-    share::read(&text).map(|s| s.g)
+    share::open(&text).await?.ok().map(|s| s.g)
 }
 
 /// Open a shared loadout file (.modnip-loadout).
@@ -2153,7 +2150,7 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
     }
     let c = data.display_name.clone();
     let d = preset.description.clone();
-    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c, d, i: String::new(), a: String::new() }, left_out))
+    Ok((share::Shared { v: 1, n: name.to_string(), g: key.to_string(), m: mods, c, d, i: String::new(), a: String::new(), u: String::new(), l: String::new() }, left_out))
 }
 
 /// A link that opens one of your loadouts in someone else's Modnip: a short modnip.app link,
@@ -2184,6 +2181,95 @@ async fn share_loadout(key: String, name: String, icon: Option<String>, app: Tau
         let _ = state::save(&data, &app.path);
     }
     Ok(ShareInfo { link, short, included: shared.m.len(), left_out })
+}
+
+/// Settings → Discord channel: where loadouts are posted ("••••a1b2"), if a webhook is saved.
+#[tauri::command]
+fn get_discord_webhook(app: TauriState<AppState>) -> Option<String> {
+    app.keys.lock().unwrap().get(discord::KEY).map(|w| keys::hint(w.split('?').next().unwrap_or(w)))
+}
+
+/// Check a channel's webhook with Discord, then save it with the API keys. Gives the webhook's name.
+#[tauri::command]
+async fn set_discord_webhook(url: String, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let hook = discord::webhook(&url).ok_or("That isn't a Discord webhook. Its address starts with https://discord.com/api/webhooks/.")?;
+    // The token on its own too, in case only that part ends up in a message.
+    applog::add_secret(&hook);
+    if let Some(token) = hook.split('?').next().and_then(|h| h.rsplit('/').next()) { applog::add_secret(token); }
+    let name = discord::check(&hook).await?;
+    let mut keys = app.keys.lock().unwrap();
+    keys.insert(discord::KEY.into(), hook);
+    keys::save(&keys, &app.keys_path).map_err(err)?;
+    Ok(clean_text(&name, 80))
+}
+
+#[tauri::command]
+fn delete_discord_webhook(app: TauriState<AppState>) -> CmdResult<()> {
+    let mut keys = app.keys.lock().unwrap();
+    keys.remove(discord::KEY);
+    keys::save(&keys, &app.keys_path).map_err(err)
+}
+
+/// Post one of your loadouts to your Discord channel, as a card with its mods and its link.
+#[tauri::command]
+async fn post_loadout_to_discord(key: String, name: String, link: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    let hook = app.keys.lock().unwrap().get(discord::KEY).cloned().ok_or("Add your Discord channel's webhook in Settings → Discord channel first.")?;
+    // A long link (made when modnip.app can't be reached) doesn't fit in a card.
+    if share::short_id(&link).is_none() {
+        return Err("Posting needs a short link, and modnip.app couldn't be reached to make one. Try sharing again in a minute.".into());
+    }
+    let (shared, _) = shared_loadout(&app, &key, &name)?;
+    let account = app.data.lock().unwrap().discord.clone();
+    let (by, picture) = account.map(|a| (a.name, a.avatar)).unwrap_or((shared.c.clone(), String::new()));
+    discord::post(&hook, &shared, game_or_err(&key)?.name, &link, &by, &picture).await
+}
+
+/// The loadouts you've shared while signed in, from modnip.app.
+#[tauri::command]
+async fn shared_links(app: TauriState<'_, AppState>) -> CmdResult<Vec<account::SharedLink>> {
+    account::shared_links(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Change a shared loadout's name, description, or whether it's on your public profile. Its link stays.
+/// With `mods_from` (a game and one of its loadouts), its mods become that loadout's.
+#[tauri::command]
+async fn change_shared_link(id: String, name: Option<String>, description: Option<String>, hidden: Option<bool>, mods_from: Option<(String, String)>, app: TauriState<'_, AppState>) -> CmdResult<account::SharedLink> {
+    let token = session_token(&app).ok_or(NOT_SIGNED_IN)?;
+    let mut change = serde_json::Map::new();
+    if let Some(n) = name {
+        let n = clean_text(&n, 80);
+        if n.is_empty() { return Err("Give the loadout a name.".into()); }
+        change.insert("n".into(), n.into());
+    }
+    if let Some(d) = description { change.insert("d".into(), clean_text(&d, 300).into()); }
+    if let Some(h) = hidden { change.insert("hidden".into(), h.into()); }
+    if let Some((key, loadout)) = mods_from {
+        let (shared, _) = shared_loadout(&app, &key, &loadout)?;
+        if shared.m.is_empty() { return Err("None of that loadout's mods came from a mod site, so they can't be shared.".into()); }
+        change.insert("m".into(), serde_json::to_value(&shared.m).map_err(err)?);
+    }
+    account::change_link(&token, &id, change.into()).await
+}
+
+#[tauri::command]
+async fn delete_shared_link(id: String, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    account::delete_link(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id).await
+}
+
+const NOT_SIGNED_IN: &str = "Sign in with Discord in Settings → Profile first.";
+
+/// Your public profile page on modnip.app: whether it's on, and its address.
+#[tauri::command]
+async fn get_public_profile(app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
+    account::public_profile(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Turn your public profile on (or update its line about you) or off.
+#[tauri::command]
+async fn set_public_profile(on: bool, app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
+    let token = session_token(&app).ok_or(NOT_SIGNED_IN)?;
+    let bio = app.data.lock().unwrap().profile_bio.clone();
+    account::set_public_profile(&token, on, &bio).await
 }
 
 /// Save one of your loadouts as a file to send to someone.
@@ -3482,6 +3568,9 @@ pub fn run() {
     for v in keys.values() {
         applog::add_secret(v);
     }
+    if let Some(token) = keys.get(discord::KEY).and_then(|w| w.split('?').next()?.rsplit('/').next()) {
+        applog::add_secret(token);
+    }
     if let Some(u) = netshare::saved_user(&data.sync_dir) {
         applog::add_secret(&u);
     }
@@ -3675,6 +3764,15 @@ pub fn run() {
             shared_game,
             open_loadout_file,
             share_loadout,
+            get_discord_webhook,
+            set_discord_webhook,
+            delete_discord_webhook,
+            post_loadout_to_discord,
+            shared_links,
+            change_shared_link,
+            delete_shared_link,
+            get_public_profile,
+            set_public_profile,
             save_loadout_file,
             watch_download,
             creator_catalogue,

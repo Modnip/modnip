@@ -34,6 +34,9 @@ pub struct Preset {
     /// For a shared loadout: the display name of who shared it, if they set one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// Their public profile on modnip.app, if it was on: the name in modnip.app/u/<name>.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by_profile: String,
 }
 
 /// Where an installed mod came from, so the app can tell which version you have.
