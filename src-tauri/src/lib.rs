@@ -3609,6 +3609,10 @@ fn clean_name(n: &str) -> String {
 /// Download a mod archive and unpack it into the game's mods folder. Returns the mod's
 /// folder name. `any_zip` accepts a download whose name isn't .zip (Thunderstore's).
 async fn download_and_add(app: &AppState, key: &str, url: &str, any_zip: bool, preferred: Option<&str>) -> CmdResult<String> {
+    download_and_add_with(app, key, url, any_zip, preferred, &|_, _| {}).await
+}
+
+async fn download_and_add_with(app: &AppState, key: &str, url: &str, any_zip: bool, preferred: Option<&str>, progress: &(dyn Fn(u64, u64) + Sync)) -> CmdResult<String> {
     let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
     let file_name = percent_decode(&file_name);
     let lower = file_name.to_lowercase();
@@ -3618,7 +3622,7 @@ async fn download_and_add(app: &AppState, key: &str, url: &str, any_zip: bool, p
         return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
     }
     let temp = state::app_dir().join("downloads").join(if archive { file_name } else { "package.zip".into() });
-    platforms::download(url, &temp).await?;
+    platforms::download_with(url, &temp, progress).await?;
     let added = {
         let data = app.data.lock().unwrap();
         service::add_mod_zip(&data, key, &temp, preferred)
@@ -3932,6 +3936,7 @@ pub fn run() {
             session_app::sync_session,
             session_app::leave_session,
             session_app::share_session_files,
+            session_app::keep_session_copies,
             set_avatar_png,
             set_cover,
             profile_card,

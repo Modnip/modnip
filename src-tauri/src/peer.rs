@@ -188,6 +188,9 @@ static HOST: tokio::sync::Mutex<Option<Endpoint>> = tokio::sync::Mutex::const_ne
 /// Tests run without a relay, so there the friend is told the host's address on this PC.
 #[cfg(test)]
 pub static ADDRESSES: Mutex<Vec<std::net::SocketAddr>> = Mutex::new(Vec::new());
+/// Send as if over a slow connection, about 0.6 MB/s.
+#[cfg(test)]
+pub static SLOWLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn endpoint(listen: bool) -> Result<Endpoint, String> {
     // No address lookup service: modnip.app introduces the PCs, so nothing else has to know them.
@@ -286,6 +289,8 @@ async fn send((mut to, mut from): (iroh::endpoint::SendStream, iroh::endpoint::R
     loop {
         let bytes = pack.next(CHUNK).await.map_err(plain)?;
         if bytes.is_empty() { break; }
+        #[cfg(test)]
+        if SLOWLY.load(std::sync::atomic::Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(400)).await; }
         timeout(STALLED, to.write_all(&bytes)).await.map_err(|_| "the other PC stopped answering")?.map_err(plain)?;
     }
     to.finish().map_err(plain)
@@ -293,19 +298,35 @@ async fn send((mut to, mut from): (iroh::endpoint::SendStream, iroh::endpoint::R
 
 // A friend's PC
 
+/// Whether a mod is coming in too slowly from the host's PC: under 1 MB/s after 20 seconds, with
+/// more than a minute to go.
+pub fn too_slow(done: u64, size: u64, took: Duration) -> bool {
+    let speed = done as f64 / took.as_secs_f64().max(0.001);
+    took >= Duration::from_secs(20) && speed < 1_000_000.0 && size.saturating_sub(done) as f64 > speed * 60.0
+}
+
 /// A friend's side, for one sync.
 pub struct Friend {
     ep: Endpoint,
     conn: Option<Connection>,
+    /// Why the host's PC couldn't be reached, so a sync doesn't wait for it again with every mod.
+    unreachable: Option<String>,
 }
 
 impl Friend {
-    pub async fn new() -> Result<Friend, String> { Ok(Friend { ep: endpoint(false).await?, conn: None }) }
+    pub async fn new() -> Result<Friend, String> { Ok(Friend { ep: endpoint(false).await?, conn: None, unreachable: None }) }
 
     pub fn key(&self) -> String { self.ep.id().to_string() }
 
     async fn connect(&mut self, key: &str, relay: &str) -> Result<Connection, String> {
         if let Some(c) = self.conn.as_ref().filter(|c| c.close_reason().is_none()) { return Ok(c.clone()); }
+        if let Some(why) = &self.unreachable { return Err(why.clone()); }
+        let conn = self.reach(key, relay).await;
+        self.unreachable = conn.as_ref().err().cloned();
+        conn
+    }
+
+    async fn reach(&mut self, key: &str, relay: &str) -> Result<Connection, String> {
         let id = EndpointId::from_str(key).map_err(|_| "The host's PC can't be reached.")?;
         let mut ways: Vec<TransportAddr> = RelayUrl::from_str(relay).ok().map(TransportAddr::Relay).into_iter().collect();
         #[cfg(test)]
@@ -432,6 +453,16 @@ mod tests {
             all.push(0);
             assert!(long.add(&all).is_err());
         }
+    }
+
+    #[test]
+    fn slow_is_only_what_really_takes_long() {
+        const MB: u64 = 1_000_000;
+        let s = Duration::from_secs;
+        assert!(too_slow(5 * MB, 500 * MB, s(20)));
+        assert!(!too_slow(5 * MB, 500 * MB, s(19)), "it may still speed up");
+        assert!(!too_slow(5 * MB, 15 * MB, s(20)), "nearly there");
+        assert!(!too_slow(200 * MB, 9000 * MB, s(20)), "big, but quick");
     }
 
     #[test]

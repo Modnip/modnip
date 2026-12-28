@@ -1261,11 +1261,21 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
 
 /// Download a file to `dest`. Only https links are followed.
 pub async fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    download_with(url, dest, &|_, _| {}).await
+}
+
+/// Same, telling `progress` how many bytes have arrived and how many there are (0 when the site doesn't say).
+pub async fn download_with(url: &str, dest: &std::path::Path, progress: &(dyn Fn(u64, u64) + Sync)) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Refusing a download link that isn't https.".into());
     }
-    let resp = client().get(url).timeout(Duration::from_secs(600)).send().await.map_err(err)?;
-    let bytes = resp.error_for_status().map_err(err)?.bytes().await.map_err(err)?;
+    let mut resp = client().get(url).timeout(Duration::from_secs(600)).send().await.map_err(err)?.error_for_status().map_err(err)?;
+    let size = resp.content_length().unwrap_or(0);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(err)? {
+        bytes.extend_from_slice(&chunk);
+        progress(bytes.len() as u64, size);
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

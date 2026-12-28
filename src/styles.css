@@ -1396,6 +1396,15 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 .session-person { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border-radius: 999px; background: var(--hover); font-size: 13px; }
 .session-person-state { color: var(--muted); font-size: 12px; }
 .session-person.ready .session-person-state { color: var(--ok); }
+.session-progress { display: grid; gap: 6px; }
+.session-progress-text { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; }
+.session-progress-text span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.session-progress-text span:last-child { flex: none; font-variant-numeric: tabular-nums; }
+.session-bar { height: 8px; border-radius: 999px; background: var(--hover); overflow: hidden; }
+.session-bar > div { height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s linear; }
+@media (prefers-reduced-motion: reduce) { .session-bar > div { transition: none; } }
+.session-help { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.session-help > button { flex: none; }
 .session-details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 .session-steps { list-style: none; margin: 8px 0 0; padding: 0; max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
 .session-step { display: flex; align-items: center; gap: 12px; padding: 8px 12px; font-size: 13px; }

@@ -80,13 +80,22 @@ pub struct Share {
     pub files: Vec<String>,
 }
 
+/// A friend who has trouble getting mods from the host's PC.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trouble {
+    pub name: String,
+    /// "slow" or "failed".
+    pub why: String,
+}
+
 /// What the host lets friends get from them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sharing {
     /// Straight from this PC, while Modnip is running.
     pub direct: bool,
-    /// From a temporary copy on modnip.app.
+    /// Also from a temporary copy on modnip.app, once a friend had trouble getting them from this PC.
     pub online: bool,
     /// Also mods added from a zip or folder.
     pub by_hand: bool,
@@ -124,8 +133,12 @@ pub struct Remote {
     pub count: u32,
     pub members: Vec<Member>,
     pub share: Option<Share>,
-    /// modnip.app can keep temporary copies.
+    /// For the host: friends who have trouble getting mods from this PC.
+    pub trouble: Vec<Trouble>,
+    /// For the host: modnip.app can keep temporary copies to help them.
     pub space: bool,
+    /// The trouble you told the host about: "slow", "failed" or nothing.
+    pub asked: String,
     /// For the host: the keys of friends' PCs, which may ask for the shared mods.
     pub keys: Vec<String>,
 }
