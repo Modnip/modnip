@@ -37,6 +37,8 @@ tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "bzip2", "ppmd"] }
 sha2 = "0.11"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["fs", "io-util", "time", "sync"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

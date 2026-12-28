@@ -3,9 +3,10 @@
 //! The host's mods, with their exact versions, are kept on modnip.app for up to 24 hours under a
 //! short link (modnip.app/s/<id>). Joining compares them with what's installed here and makes a
 //! plan: what to install, what to change to the host's version, and which extras to turn off.
-//! Only each mod's site, id, version and a hash of its files travel, never files.
+//! Each mod's site, id, version and a hash of its files are listed there. When the host shares
+//! files too, they're sent by peer.rs.
 //!
-//! This file is the comparing and the talking to modnip.app; the commands are in lib.rs.
+//! This file is the comparing and the talking to modnip.app; the commands are in session_app.rs.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -63,6 +64,48 @@ pub struct Member {
     pub ready: bool,
 }
 
+/// The mods a host sends to friends, as modnip.app gives it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    /// The key of the host's PC, and the relay it can be reached through. Empty when it doesn't
+    /// send mods itself, or when you haven't joined.
+    pub k: String,
+    pub r: String,
+    /// Hashes of the mods that are shared.
+    pub o: Vec<String>,
+    /// The host's Modnip is running, so its PC can be asked.
+    pub online: bool,
+    /// Hashes of the mods modnip.app has a temporary copy of.
+    pub files: Vec<String>,
+}
+
+/// What the host lets friends get from them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sharing {
+    /// Straight from this PC, while Modnip is running.
+    pub direct: bool,
+    /// From a temporary copy on modnip.app.
+    pub online: bool,
+    /// Also mods added from a zip or folder.
+    pub by_hand: bool,
+    /// Nexus mods the host confirmed having permission to share, by their id. Others aren't sent.
+    pub nexus: Vec<String>,
+}
+
+impl Sharing {
+    pub fn on(&self) -> bool { self.direct || self.online }
+
+    pub fn allows(&self, m: &SessionMod) -> bool {
+        self.on() && !m.h.is_empty() && match m.s.as_str() {
+            "" => self.by_hand,
+            "nexus" => self.nexus.contains(&m.i),
+            _ => true,
+        }
+    }
+}
+
 /// A session as modnip.app gives it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,6 +123,18 @@ pub struct Remote {
     pub joined: bool,
     pub count: u32,
     pub members: Vec<Member>,
+    pub share: Option<Share>,
+    /// modnip.app can keep temporary copies.
+    pub space: bool,
+    /// For the host: the keys of friends' PCs, which may ask for the shared mods.
+    pub keys: Vec<String>,
+}
+
+impl Remote {
+    /// Whether this mod can be had from the host right now, from their PC or its temporary copy.
+    pub fn offers(&self, m: &SessionMod) -> bool {
+        self.share.as_ref().is_some_and(|s| !m.h.is_empty() && s.o.contains(&m.h) && (s.online || s.files.contains(&m.h)))
+    }
 }
 
 /// How a game was before a session's loadout was turned on, to put back when leaving.
@@ -110,6 +165,8 @@ pub struct Current {
     pub added: Vec<String>,
     /// Hosting: what the mods were when they were last sent.
     pub sent: String,
+    /// Hosting: which files friends can get.
+    pub sharing: Sharing,
 }
 
 /// Mods in this game that belong to the session rather than to you: they aren't backed up or updated.
@@ -144,6 +201,14 @@ fn walk(dir: &Path, base: &str, out: &mut Vec<(String, PathBuf)>) {
             out.push((format!("{base}{name}").to_lowercase(), e.path()));
         }
     }
+}
+
+/// The files that make a mod what it is: everything but settings.
+pub fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut list = Vec::new();
+    walk(dir, "", &mut list);
+    list.sort();
+    list.into_iter().map(|(_, p)| p).collect()
 }
 
 /// A mod's files as one hash, or None when it has none. The same download gives the same hash on
@@ -286,6 +351,8 @@ pub struct Step {
     pub installed: Option<String>,
     /// Modnip can download it. If not, `page` has the right version and `note` says why.
     pub auto: bool,
+    /// It comes from the host, not from its site.
+    pub via_host: bool,
     pub note: Option<String>,
     pub page: String,
     pub file_name: String,
@@ -358,6 +425,7 @@ pub fn plan(mods: &[SessionMod], have: &[Have], minecraft: bool, switch_to: Opti
             from: h.filter(|_| action == Action::Change).and_then(|h| h.origin.as_ref()).map(|o| version_of(o, "")).filter(|v| !v.is_empty()),
             installed: h.map(|h| h.name.clone()),
             auto: needs && problem.is_none(),
+            via_host: false,
             note: match action {
                 Action::Host if h.is_some() => Some("Yours has different files. Get the host's copy from them.".into()),
                 Action::Host => Some("The host added this from a file, so get it from them.".into()),
@@ -372,20 +440,31 @@ pub fn plan(mods: &[SessionMod], have: &[Have], minecraft: bool, switch_to: Opti
     Plan { ready: have_now == mods.len() && extras.is_empty(), have: have_now, steps, extras, switch_to, switch_problem: None }
 }
 
+/// Mods that can't be downloaded from their site here come from the host, when the host shares them.
+pub fn from_host(plan: &mut Plan, r: &Remote) {
+    for step in &mut plan.steps {
+        if !step.auto && matches!(step.action, Action::Install | Action::Change | Action::Host) && r.offers(&r.m[step.index]) {
+            (step.auto, step.via_host, step.note) = (true, true, None);
+        }
+    }
+}
+
 /// The folder a downloaded session mod goes in, and whether it's a copy beside your own version.
 /// `taken` is every installed mod's folder; `ours` the ones that already belong to the session.
 pub fn folder_for(m: &SessionMod, step: &Step, taken: &[String], ours: &BTreeSet<String>) -> (String, bool) {
+    // You have it with other files: another version, or your own mod with the same name.
+    let differs = step.action == Action::Change || (step.action == Action::Host && step.installed.is_some());
     // A session copy from before the host changed something is replaced where it is.
     if let Some(i) = step.installed.as_ref().filter(|i| ours.contains(*i)) {
-        return (i.clone(), step.action == Action::Change);
+        return (i.clone(), differs);
     }
     let clean: String = crate::clean_name(&m.n).trim_start_matches('.').trim_end_matches(['.', ' ']).chars().take(100).collect();
     let base = if clean.is_empty() { m.i.clone() } else { clean };
     let is_free = |n: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
-    if step.action != Action::Change && is_free(&base) { return (base, false); }
+    if !differs && is_free(&base) { return (base, false); }
     let first = format!("{base} (session)");
     let name = if is_free(&first) { first } else { (2..).map(|n| format!("{base} (session {n})")).find(|n| is_free(n)).unwrap() };
-    (name, step.action == Action::Change)
+    (name, differs)
 }
 
 // modnip.app
@@ -449,6 +528,16 @@ pub async fn ask(token: &str, path: &str, body: Option<serde_json::Value>) -> Re
     }
 }
 
+/// Send or get part of a mod's temporary copy. `path` is what follows /api/sessions.
+pub async fn file_request(token: &str, method: reqwest::Method, path: &str, body: Option<Vec<u8>>) -> Result<reqwest::Response, String> {
+    let mut req = crate::platforms::client().request(method, format!("{}/api/sessions{path}", site())).bearer_auth(token).timeout(Duration::from_secs(6 * 3600));
+    if let Some(b) = body { req = req.body(b); }
+    let res = req.send().await.map_err(|_| "Couldn't reach modnip.app.".to_string())?;
+    if res.status().is_success() { return Ok(res); }
+    let e = res.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string));
+    Err(e.unwrap_or_else(|| "modnip.app couldn't do that right now.".into()))
+}
+
 /// What came from modnip.app ends up in addresses and folder names, so anything odd is refused.
 fn checked(mut r: Remote) -> Result<Remote, Problem> {
     let safe = |s: &str| s.len() <= 120 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
@@ -458,6 +547,12 @@ fn checked(mut r: Remote) -> Result<Remote, Problem> {
             && !m.i.contains("..") && !m.sg.contains("..")
     });
     if !ok { return Err(Problem::Other("modnip.app sent something that isn't a session.".into())); }
+    if let Some(s) = &mut r.share {
+        let hash = |h: &String| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        s.o.retain(hash);
+        s.files.retain(hash);
+        if !s.r.starts_with("https://") { s.r.clear(); }
+    }
     let picture = |a: &mut String| if !a.starts_with("https://cdn.discordapp.com/") { a.clear(); };
     picture(&mut r.host.avatar);
     r.members.iter_mut().for_each(|m| picture(&mut m.avatar));

@@ -11,7 +11,8 @@ use sha2::{Digest, Sha512};
 use tauri::{Emitter, State as TauriState};
 
 use crate::games::Source;
-use crate::session::{self, Action, Before, Current, Have, Member, Person, Plan, Problem, Remote, SessionMod, Step};
+use crate::peer::{self, Files};
+use crate::session::{self, Action, Before, Current, Have, Member, Person, Plan, Problem, Remote, SessionMod, Share, Sharing, Step};
 use crate::state::{Origin, Preset, State};
 use crate::{AppState, Changed, CmdResult, applog, downloads, err, finish, game_or_err, key_info, mcinstances, minecraft, platforms, running, save, service, session_token, source_for_link};
 
@@ -21,6 +22,16 @@ static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
 static LOOKED: Mutex<String> = Mutex::new(String::new());
 /// One sync or leave at a time.
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Hosting: how the temporary copies are coming along.
+static COPIES: Mutex<Copies> = Mutex::new(Copies { running: false, doing: String::new(), failed: Vec::new() });
+
+struct Copies {
+    running: bool,
+    /// The mod being copied to modnip.app now.
+    doing: String,
+    /// Hash, name and reason of the ones that didn't work. Tried again when sharing is changed.
+    failed: Vec<(String, String, String)>,
+}
 
 struct Busy;
 impl Busy {
@@ -60,6 +71,28 @@ pub struct View {
     problem: Option<String>,
     /// Hosting: mods friends have to get from you, since they aren't from a mod site.
     by_hand: Vec<String>,
+    /// Hosting: what friends can get from you through Modnip.
+    sharing: Option<SharingView>,
+    /// The host sends mods to friends.
+    shares: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharingView {
+    direct: bool,
+    online: bool,
+    by_hand: bool,
+    /// Every Nexus mod in the session, and the ones not confirmed yet.
+    nexus: Vec<String>,
+    nexus_waiting: Vec<String>,
+    /// modnip.app can keep temporary copies.
+    space: bool,
+    /// How many mods are shared, and how many of them have a temporary copy.
+    shared: usize,
+    copied: usize,
+    doing: String,
+    problem: Option<String>,
 }
 
 fn is_mc(key: &str) -> bool { minecraft::is_minecraft(key) }
@@ -74,9 +107,6 @@ fn site_game(key: &str, source: &str) -> Option<String> {
         Source::BeatSaver => crate::beatsaver::KEY.into(),
     })
 }
-
-/// A mod's folder and, for Minecraft, its files for one version.
-type Files = (PathBuf, Option<Vec<PathBuf>>);
 
 /// The game's installed mods, and where each one's files are, so they can be hashed without
 /// holding on to the settings.
@@ -139,6 +169,7 @@ async fn plan_for(app: &AppState, key: &str, r: &Remote) -> CmdResult<Plan> {
     let keys = key_info(app);
     let mut plan = session::plan(&r.m, &have, is_mc(key), switch_to, |m| can_download(key, m, &keys));
     plan.switch_problem = switch_problem;
+    session::from_host(&mut plan, r);
     Ok(plan)
 }
 
@@ -249,9 +280,107 @@ fn view(cur: Option<&Current>, r: &Remote, key: &str, plan: Option<Plan>) -> Vie
         synced: cur.is_some_and(|c| !c.before.is_empty()),
         loadout: cur.map(|c| c.loadout.clone()).unwrap_or_default(),
         added: cur.map(|c| c.added.clone()).unwrap_or_default(),
+        sharing: cur.filter(|_| hosting).map(|c| sharing_view(c, r)),
+        shares: r.share.as_ref().is_some_and(|s| !s.o.is_empty()),
         by_hand: if hosting { r.m.iter().filter(|m| m.s.is_empty()).map(|m| m.n.clone()).collect() } else { Vec::new() },
         ..Default::default()
     }
+}
+
+/// Mods from other sites download for everyone, so the host's copy is only for when a site is down,
+/// and no temporary copy is made.
+fn needs_host(m: &SessionMod) -> bool { matches!(m.s.as_str(), "" | "nexus" | "curseforge") }
+
+fn sharing_view(cur: &Current, r: &Remote) -> SharingView {
+    let s = &cur.sharing;
+    let nexus = |waiting: bool| r.m.iter().filter(|m| m.s == "nexus" && !(waiting && s.nexus.contains(&m.i))).map(|m| m.n.clone()).collect();
+    let copies = COPIES.lock().unwrap();
+    SharingView {
+        direct: s.direct, online: s.online, by_hand: s.by_hand, nexus: nexus(false), nexus_waiting: nexus(true), space: r.space,
+        shared: r.m.iter().filter(|m| needs_host(m) && s.allows(m)).count(),
+        copied: r.share.as_ref().map_or(0, |x| r.m.iter().filter(|m| needs_host(m) && x.files.contains(&m.h)).count()),
+        doing: copies.doing.clone(),
+        problem: copies.failed.first().map(|(_, name, why)| match copies.failed.len() {
+            1 => format!("{name} has no copy on modnip.app: {why}"),
+            n => format!("{name} and {} more have no copy on modnip.app: {why}", n - 1),
+        }),
+    }
+}
+
+/// Choose which files friends can get from you, and how. `nexus_confirmed` is the host's own word
+/// that they have permission to share the Nexus mods in the session; without it none are sent.
+#[tauri::command]
+pub async fn share_session_files(direct: bool, online: bool, by_hand: bool, nexus_confirmed: bool, app: TauriState<'_, AppState>) -> CmdResult<Option<View>> {
+    share_files(&app, direct, online, by_hand, nexus_confirmed).await
+}
+
+async fn share_files(app: &AppState, direct: bool, online: bool, by_hand: bool, nexus_confirmed: bool) -> CmdResult<Option<View>> {
+    let cur = current(app).filter(|c| c.hosting).ok_or("You're not hosting a session.")?;
+    // Not looked at yet, right after Modnip starts.
+    if remembered(&cur.id).is_none() { check(app).await?; }
+    let r = remembered(&cur.id).ok_or("modnip.app can't be reached right now. Try again in a minute.")?;
+    let nexus = if nexus_confirmed { r.m.iter().filter(|m| m.s == "nexus").map(|m| m.i.clone()).collect() } else { Vec::new() };
+    {
+        let mut data = app.data.lock().unwrap();
+        if let Some(s) = data.session.as_mut() { s.sharing = Sharing { direct, online, by_hand, nexus }; }
+        save(app, &data)?;
+    }
+    COPIES.lock().unwrap().failed.clear();
+    check(app).await
+}
+
+/// Hosting: tell modnip.app what friends can get, let them in, and make the temporary copies.
+/// `files` are the session's mods as they are on this PC. Returns the session with that in it.
+async fn offer(app: &AppState, token: &str, r: Remote, mods: &[SessionMod], files: &[Files]) -> CmdResult<Remote> {
+    let Some(cur) = current(app).filter(|c| c.hosting && c.id == r.id) else { return Ok(r) };
+    let path = format!("/{}", r.id);
+    let shared: HashMap<String, Files> = mods.iter().zip(files)
+        .filter(|(m, _)| r.m.iter().any(|x| x.h == m.h && cur.sharing.allows(x))).map(|(m, f)| (m.h.clone(), f.clone())).collect();
+    if shared.is_empty() {
+        peer::close().await;
+        if r.share.is_none() { return Ok(r); }
+        return Ok(session::ask(token, &format!("{path}/net"), Some(serde_json::json!({ "o": [] }))).await?);
+    }
+    let mut want = Share { o: r.m.iter().filter(|m| shared.contains_key(&m.h)).map(|m| m.h.clone()).collect(), ..Default::default() };
+    want.o.sort();
+    want.o.dedup();
+    peer::share(&r.id, token, shared.clone(), &r.keys);
+    if cur.sharing.direct { (want.k, want.r) = peer::open().await?; }
+    let same = r.share.as_ref().is_some_and(|s| {
+        let mut o = s.o.clone();
+        o.sort();
+        (&s.k, &s.r, &o) == (&want.k, &want.r, &want.o)
+    });
+    let r = if same { r } else { session::ask(token, &format!("{path}/net"), Some(serde_json::json!({ "k": want.k, "r": want.r, "o": want.o }))).await? };
+    let has = r.share.as_ref().map(|s| s.files.clone()).unwrap_or_default();
+    let mut copies = COPIES.lock().unwrap();
+    if cur.sharing.online && r.space && !copies.running {
+        let todo: Vec<(String, String)> = r.m.iter()
+            .filter(|m| needs_host(m) && shared.contains_key(&m.h) && !has.contains(&m.h) && !copies.failed.iter().any(|(h, ..)| *h == m.h))
+            .map(|m| (m.h.clone(), m.n.clone())).collect();
+        if !todo.is_empty() {
+            copies.running = true;
+            tauri::async_runtime::spawn(copy_online(token.to_string(), r.id.clone(), todo));
+        }
+    }
+    Ok(r)
+}
+
+/// Copy mods to modnip.app, one after another, for as long as they're shared.
+async fn copy_online(token: String, id: String, todo: Vec<(String, String)>) {
+    for (hash, name) in todo {
+        let Some(files) = peer::shared_files(&hash) else { continue };
+        COPIES.lock().unwrap().doing = name.clone();
+        if let Err(why) = peer::keep_online(&token, &id, &hash, files).await {
+            // Not worth telling when it was stopped on purpose.
+            if peer::shared_files(&hash).is_none() { continue; }
+            applog::info("session", &format!("No temporary copy of {name}: {why}"));
+            COPIES.lock().unwrap().failed.push((hash, name, why));
+        }
+    }
+    let mut copies = COPIES.lock().unwrap();
+    copies.doing.clear();
+    copies.running = false;
 }
 
 /// Start a session with the mods that are on for this game.
@@ -363,8 +492,18 @@ async fn check(app: &AppState) -> CmdResult<Option<View>> {
         } else {
             session::ask(&token, &path, None).await
         };
+        // Files are only offered for the mods friends were told about.
+        let asked = match asked {
+            Ok(r) => offer(app, &token, r, &mods, &files).await.map_err(Problem::Other),
+            Err(p) => {
+                if p == Problem::Gone { peer::close().await; }
+                Err(p)
+            }
+        };
+        // Sharing may have been changed meanwhile.
+        let cur_now = current(app).unwrap_or_else(|| cur.clone());
         return Ok(Some(match asked {
-            Ok(r) => { remember(&r); view(Some(&cur), &r, &cur.key, None) }
+            Ok(r) => { remember(&r); view(Some(&cur_now), &r, &cur.key, None) }
             Err(p) => failed(p),
         }));
     }
@@ -477,6 +616,67 @@ async fn get_mod(app: &AppState, key: &str, target: &str, m: &SessionMod, step: 
     save(app, &data)
 }
 
+/// Get one of the host's mods from the host: from their PC, or else its temporary copy on modnip.app.
+async fn from_host(app: &AppState, key: &str, r: &Remote, m: &SessionMod, step: &Step, friend: &mut Option<peer::Friend>, progress: &(dyn Fn(u64, u64) + Sync)) -> CmdResult<()> {
+    let share = r.share.as_ref().ok_or("The host doesn't share this mod.")?;
+    let token = token(app)?;
+    // On the same drive as the mods, so it only has to be moved.
+    let temp = app.data.lock().unwrap().central_dir(key).join(format!(".incoming-{}", &m.h[..16]));
+    let mut got = Err("The host's PC can't be reached right now.".to_string());
+    if share.online && !share.k.is_empty() {
+        if friend.is_none() {
+            let f = peer::Friend::new().await?;
+            // So the host's PC knows this one when it asks.
+            session::ask(&token, &format!("/{}/net", r.id), Some(serde_json::json!({ "k": f.key() }))).await?;
+            *friend = Some(f);
+        }
+        got = friend.as_mut().unwrap().get(&share.k, &share.r, &m.h, &temp, progress).await;
+        if let Err(e) = &got { applog::info("session", &format!("{}: {e}", m.n)); }
+    }
+    if got.is_err() && share.files.contains(&m.h) {
+        got = peer::get_online(&token, &r.id, &m.h, &temp, progress).await;
+    }
+    let placed = match got {
+        Ok(()) => put_in_place(app, key, &r.t, m, step, &temp).await,
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_dir_all(&temp);
+    placed
+}
+
+/// Add a mod that came from the host, once it's sure to be the one the session names.
+async fn put_in_place(app: &AppState, key: &str, target: &str, m: &SessionMod, step: &Step, temp: &Path) -> CmdResult<()> {
+    let hash = tauri::async_runtime::spawn_blocking({
+        let (temp, mc) = (temp.to_path_buf(), is_mc(key));
+        move || session::hash_files(&temp, mc.then(|| minecraft::files_for(&temp, None)))
+    }).await.map_err(err)?;
+    if hash.as_deref() != Some(m.h.as_str()) { return Err("What arrived isn't the host's version of this mod, so it wasn't added.".into()); }
+    let mut data = app.data.lock().unwrap();
+    let (folder, copy) = place_for(&data, key, m, step);
+    if !is_mc(key) {
+        let added = service::install_folder(&data, key, temp, &folder).map_err(err)?;
+        if !m.s.is_empty() { data.game(key).origins.insert(added.clone(), origin_of(m, "", "mod")); }
+        note_mod(&mut data, &added, copy.unwrap_or(false));
+        return save(app, &data);
+    }
+    let kind = match minecraft::files_for(temp, None).as_slice() {
+        [file] => minecraft::detect_kind(file).filter(|k| *k != "datapack"),
+        _ => None,
+    }.ok_or("Its file isn't a type Minecraft expects, so it was skipped.")?;
+    let target = minecraft::Target::parse(target).ok_or("The session doesn't say which Minecraft version it's for.")?.id();
+    let keep = data.central_dir(key).join(&folder).join(&target);
+    let _ = std::fs::remove_dir_all(&keep);
+    std::fs::create_dir_all(keep.parent().unwrap()).and_then(|_| std::fs::rename(temp, &keep)).map_err(err)?;
+    match copy {
+        Some(c) => {
+            if !m.s.is_empty() || kind != "mod" { data.game(key).origins.insert(folder.clone(), origin_of(m, &target, kind)); }
+            note_mod(&mut data, &folder, c);
+        }
+        None => { if let Some(o) = data.game(key).origins.get_mut(&folder) { o.versions.insert(target, m.v.clone()); } }
+    }
+    save(app, &data)
+}
+
 /// Remember how the game was, once for each folder Minecraft is played from.
 fn remember_before(data: &mut State, key: &str) {
     let place = if is_mc(key) { mcinstances::current_place(data) } else { String::new() };
@@ -528,7 +728,7 @@ pub async fn sync_session(app_handle: tauri::AppHandle, app: TauriState<'_, AppS
     Ok(Synced { changed, view: check(&app).await? })
 }
 
-async fn sync(app: &AppState, progress: impl Fn(usize, usize, &str)) -> CmdResult<Changed> {
+async fn sync(app: &AppState, progress: impl Fn(usize, usize, &str) + Sync) -> CmdResult<Changed> {
     let _busy = Busy::start()?;
     let cur = current(app).filter(|c| !c.hosting).ok_or("You're not in a session.")?;
     let key = cur.key.clone();
@@ -547,13 +747,23 @@ async fn sync(app: &AppState, progress: impl Fn(usize, usize, &str)) -> CmdResul
     }
     let get: Vec<&Step> = plan.steps.iter().filter(|s| s.auto).collect();
     let mut warnings = Vec::new();
+    let mut friend = None;
     for (n, step) in get.iter().enumerate() {
         progress(n, get.len(), &step.name);
-        if let Err(e) = get_mod(app, &key, &r.t, &r.m[step.index], step).await {
+        let m = &r.m[step.index];
+        let mut got = if step.via_host { Err(String::new()) } else { get_mod(app, &key, &r.t, m, step).await };
+        // When its site doesn't work, the host's copy does as well.
+        if got.is_err() && r.offers(m) {
+            got = from_host(app, &key, &r, m, step, &mut friend, &|done, size| {
+                progress(n, get.len(), &format!("{} from {}, {}%", step.name, r.host.name, done * 100 / size.max(1)));
+            }).await;
+        }
+        if let Err(e) = got {
             applog::error("session", &format!("{}: {e}", step.name));
             warnings.push(format!("{}: {e}", step.name));
         }
     }
+    if let Some(f) = friend { f.close().await; }
     let plan = plan_for(app, &key, &r).await?;
     let mut data = app.data.lock().unwrap();
     use_loadout(&mut data, &key, &plan, &r.t);
@@ -582,6 +792,7 @@ async fn leave(app: &AppState, keep: bool) -> CmdResult<Changed> {
             Err(p) => applog::info("session", &format!("Couldn't tell modnip.app: {}", String::from(p))),
         }
     }
+    if cur.hosting { peer::close().await; }
     *REMOTE.lock().unwrap() = None;
     let mut data = app.data.lock().unwrap();
     let warnings = put_back(&mut data, keep);
@@ -855,5 +1066,132 @@ mod tests {
         assert!(check(&friend).await.unwrap().unwrap().ended);
         leave(&friend, true).await.unwrap();
         assert!(join(&friend, id).await.is_err_and(|e| e.contains("ended")));
+    }
+
+    #[tokio::test]
+    async fn a_mod_from_the_host_goes_beside_yours_and_must_be_the_right_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = state(&tmp.path().join("store"));
+        s.game("valheim").origins.remove("Shiny"); // your own, added from a zip
+        let app = AppState {
+            path: tmp.path().join("state.json"), keys_path: tmp.path().join("keys.dat"), data: Mutex::new(s), keys: Mutex::new(Default::default()),
+            nexus_premium: Mutex::new(false), syncing: AtomicBool::new(false), pending_link: Mutex::new(None), pending_update: Mutex::new(None),
+        };
+        let theirs = tmp.path().join("theirs");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("mod.dll"), "the host's Shiny").unwrap();
+        let hash = session::hash_files(&theirs, None).unwrap();
+        let m = |h: &str| SessionMod { n: "Shiny".into(), h: h.into(), ..Default::default() };
+        let share = |online, files: Vec<String>| Some(Share { o: vec![hash.clone()], online, files, ..Default::default() });
+        let mut r = Remote { id: "Ab3dEf6hIj".into(), g: "valheim".into(), m: vec![m(&hash)], ..Default::default() };
+        assert!(!plan_for(&app, "valheim", &r).await.unwrap().steps[0].auto);
+        r.share = share(false, Vec::new());
+        assert!(!plan_for(&app, "valheim", &r).await.unwrap().steps[0].auto, "the host is offline and there's no copy");
+        r.share = share(false, vec![hash.clone()]);
+        assert!(plan_for(&app, "valheim", &r).await.unwrap().steps[0].via_host);
+        r.share = share(true, Vec::new());
+        let step = plan_for(&app, "valheim", &r).await.unwrap().steps.remove(0);
+        assert!(step.auto && step.via_host && step.action == Action::Host);
+
+        assert!(put_in_place(&app, "valheim", "", &m(&"0".repeat(64)), &step, &theirs).await.is_err());
+        put_in_place(&app, "valheim", "", &r.m[0], &step, &theirs).await.unwrap();
+        let mut s = app.data.lock().unwrap();
+        assert_eq!(service::mod_names(&s, "valheim"), ["Jotunn", "Shiny", "Shiny (session)"]);
+        assert_eq!(std::fs::read_to_string(s.central_dir("valheim").join("Shiny/mod.dll")).unwrap(), "Shiny 1.0.0");
+        put_back(&mut s, true);
+        assert_eq!(service::mod_names(&s, "valheim"), ["Jotunn", "Shiny"]);
+    }
+
+    #[test]
+    fn nexus_mods_are_only_shared_once_confirmed() {
+        let m = |s: &str, i: &str| SessionMod { s: s.into(), i: i.into(), h: "a".repeat(64), ..Default::default() };
+        let on = Sharing { direct: true, by_hand: true, ..Default::default() };
+        assert!(on.allows(&m("thunderstore", "A-B")) && on.allows(&m("", "")));
+        assert!(!on.allows(&m("nexus", "7")));
+        let confirmed = Sharing { nexus: vec!["7".into()], ..on.clone() };
+        assert!(confirmed.allows(&m("nexus", "7")));
+        assert!(!confirmed.allows(&m("nexus", "8")), "one added later has to be confirmed too");
+        assert!(!Sharing { by_hand: false, ..on }.allows(&m("", "")));
+        assert!(!Sharing { nexus: vec!["7".into()], ..Default::default() }.allows(&m("nexus", "7")), "sharing is off");
+    }
+
+    /// Hand-added mods, from the host's PC and from the copy on modnip.app. Run by hand, like the one above.
+    #[tokio::test]
+    #[ignore]
+    async fn files_from_the_host_live() {
+        let tmp = tempfile::tempdir().unwrap();
+        let person = |who: &str, token: &str| {
+            let mc = tmp.path().join(who).join(".minecraft");
+            std::fs::create_dir_all(mc.join("mods")).unwrap();
+            std::fs::write(mc.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+            let mut data = State { central_root: tmp.path().join(who).join("store").to_string_lossy().into(), ..Default::default() };
+            let g = data.game(minecraft::KEY);
+            g.install_dir = mc.to_string_lossy().into();
+            g.mc_target = "1.21.1-fabric".into();
+            let keys = [(crate::account::SESSION_KEY.to_string(), std::env::var(token).unwrap())].into_iter().collect();
+            let app = AppState {
+                path: tmp.path().join(who).join("state.json"), keys_path: tmp.path().join(who).join("keys.dat"),
+                data: Mutex::new(data), keys: Mutex::new(keys), nexus_premium: Mutex::new(false),
+                syncing: AtomicBool::new(false), pending_link: Mutex::new(None), pending_update: Mutex::new(None),
+            };
+            (app, mc.join("mods"))
+        };
+        let mc = minecraft::KEY;
+        let (host, _) = person("host", "MODNIP_HOST");
+        let (friend, friend_mods) = person("friend", "MODNIP_FRIEND");
+        // Bigger than one part of a temporary copy, and different every time.
+        let seed = service::now();
+        let bytes = |n: u64, len: usize| -> Vec<u8> { (0..len as u64).map(|i| ((i * 31 + (i >> 9) * n) ^ seed) as u8).collect() };
+        let add = |name: &str, bytes: &[u8]| {
+            let mut data = host.data.lock().unwrap();
+            let keep = data.central_dir(mc).join(name).join("1.21.1-fabric");
+            std::fs::create_dir_all(&keep).unwrap();
+            std::fs::write(keep.join(format!("{name}.jar")), bytes).unwrap();
+            service::set_enabled(&mut data, mc, name, true);
+        };
+        add("Big one", &bytes(3, 70 << 20));
+        add("Small one", &bytes(5, 1000));
+        let v = start(&host, mc.into()).await.unwrap();
+        let id = v.id.clone();
+        let plan = join(&friend, id.clone()).await.unwrap().plan.unwrap();
+        assert!(plan.steps.iter().all(|s| s.action == Action::Host && !s.auto), "{plan:?}");
+
+        // Straight from the host's PC, which hasn't heard of the friend's yet.
+        let s = share_files(&host, true, false, true, false).await.unwrap().unwrap().sharing.unwrap();
+        assert_eq!((s.shared, s.copied), (2, 0));
+        let v = check(&friend).await.unwrap().unwrap();
+        assert!(v.plan.as_ref().unwrap().steps.iter().all(|s| s.via_host), "{v:?}");
+        let began = std::time::Instant::now();
+        let changed = sync(&friend, |_, _, _| {}).await.unwrap();
+        println!("direct: {:?}", began.elapsed());
+        assert!(changed.warnings.is_empty(), "{:?}", changed.warnings);
+        assert!(check(&friend).await.unwrap().unwrap().plan.unwrap().ready);
+        assert_eq!(std::fs::read(friend_mods.join("Big one.jar")).unwrap(), bytes(3, 70 << 20));
+        leave(&friend, false).await.unwrap();
+        assert!(!friend_mods.join("Big one.jar").exists());
+
+        // From modnip.app, with the host's PC off.
+        share_files(&host, false, true, true, false).await.unwrap();
+        let mut copied = 0;
+        for _ in 0..60 {
+            let s = check(&host).await.unwrap().unwrap().sharing.unwrap();
+            assert!(s.problem.is_none(), "{:?}", s.problem);
+            copied = s.copied;
+            if copied == 2 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert_eq!(copied, 2);
+        join(&friend, id.clone()).await.unwrap();
+        let changed = sync(&friend, |_, _, _| {}).await.unwrap();
+        assert!(changed.warnings.is_empty(), "{:?}", changed.warnings);
+        assert!(check(&friend).await.unwrap().unwrap().plan.unwrap().ready);
+        leave(&friend, false).await.unwrap();
+
+        // Not shared any more: the copies are gone and nothing can be had.
+        share_files(&host, false, false, true, false).await.unwrap();
+        let plan = join(&friend, id).await.unwrap().plan.unwrap();
+        assert!(plan.steps.iter().all(|s| !s.auto));
+        leave(&friend, false).await.unwrap();
+        leave(&host, true).await.unwrap();
     }
 }

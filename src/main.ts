@@ -3042,14 +3042,20 @@ async function openSiteLink(link: string) {
 
 type SessionStep = {
   index: number; name: string; action: "ready" | "on" | "install" | "change" | "host"; source: string; id: string; version: string;
-  from: string | null; installed: string | null; auto: boolean; note: string | null; page: string; fileName: string;
+  from: string | null; installed: string | null; auto: boolean; viaHost: boolean; note: string | null; page: string; fileName: string;
 };
 type SessionPlan = { steps: SessionStep[]; extras: string[]; switchTo: string | null; switchProblem: string | null; have: number; ready: boolean };
 type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean };
+/** Hosting: which files friends can get from you. */
+type SessionSharing = {
+  direct: boolean; online: boolean; byHand: boolean; nexus: string[]; nexusWaiting: string[]; space: boolean;
+  shared: number; copied: number; doing: string; problem: string | null;
+};
 type Session = {
   id: string; url: string; key: string; hosting: boolean; joined: boolean; host: { name: string; avatar: string }; expires: number;
   count: number; members: SessionMember[]; mods: number; plan: SessionPlan | null; synced: boolean; loadout: string;
   added: string[]; ended: boolean; problem: string | null; byHand: string[];
+  sharing: SessionSharing | null; shares: boolean;
 };
 /** The session you're in, on any game. */
 let session: Session | null = null;
@@ -3104,7 +3110,8 @@ listen<{ done: number; total: number; name: string }>("session-progress", (e) =>
 
 /** "3 to install, 1 to change to Ann's version, 2 to turn off" */
 function planSummary(p: SessionPlan, host: string): string {
-  const count = (a: SessionStep["action"]) => p.steps.filter((s) => s.action === a).length;
+  // One that's missing and comes from the host counts as that, not as an install.
+  const count = (a: SessionStep["action"]) => p.steps.filter((s) => (s.viaHost && s.action === "install" ? "host" : s.action) === a).length;
   const parts = [
     p.switchTo && `switch to ${p.switchTo}`,
     count("install") && `${count("install")} to install`,
@@ -3126,7 +3133,7 @@ function planRows(game: Game, s: Session, p: SessionPlan): HTMLElement {
   const row = (name: string, what: string, note?: string | null, action?: HTMLElement | null) => el("li", { class: "session-step" },
     el("div", { class: "session-step-main" }, el("strong", {}, name), note ? el("div", { class: "muted small" }, note) : null),
     el("span", { class: "muted small session-step-what" }, what), action ?? null);
-  const label = (x: SessionStep) => x.action === "install" ? `Install${x.version ? ` ${x.version}` : ""}`
+  const label = (x: SessionStep) => x.viaHost ? `Get from ${host}${x.version ? ` · ${x.version}` : ""}` : x.action === "install" ? `Install${x.version ? ` ${x.version}` : ""}`
     : x.action === "change" ? (x.from && x.version ? `${x.from} → ${x.version}` : `Change to ${host}'s version`)
     : x.action === "on" ? "Turn on" : `Get from ${host}`;
   const steps = p.steps.filter((x) => x.action !== "ready").map((x) => row(x.name, label(x), x.note,
@@ -3135,6 +3142,64 @@ function planRows(game: Game, s: Session, p: SessionPlan): HTMLElement {
     p.switchTo ? row("Minecraft", `Switch to ${p.switchTo}`, p.switchProblem) : null,
     ...steps,
     ...p.extras.map((n) => row(n, "Turn off", `Not in ${host}'s session. It comes back on when you leave.`)));
+}
+
+/** Said before getting files from the host rather than from a mod site. */
+function hostFilesNote(s: Session, p: SessionPlan): HTMLElement | null {
+  const n = p.steps.filter((x) => x.viaHost).length;
+  return n ? el("p", { class: "note small" }, `${plural(n, "mod")} ${n === 1 ? "comes" : "come"} from ${s.host.name} instead of a mod site, so only get ${n === 1 ? "it" : "them"} if you trust ${s.host.name}. Sent straight from PC to PC, the two of you can see each other's IP address.`) : null;
+}
+
+/** Which of your files friends can get, and how. Nexus mods wait for your word that you may share them. */
+function shareFilesDialog(s: Session) {
+  const now = s.sharing!;
+  const on = now.direct || now.online;
+  const check = (label: string, about: string, checked: boolean, disabled = false) => {
+    const input = el("input", { type: "checkbox", disabled }) as HTMLInputElement;
+    input.checked = checked && !disabled;
+    return { input, row: el("label", { class: "check-row session-check" }, input, el("span", {}, el("strong", {}, label), el("span", { class: "muted small" }, about))) };
+  };
+  const direct = check("Send from this PC", "Straight to your friends' PCs, encrypted, while Modnip is open. Your PCs can see each other's IP address.", !on || now.direct);
+  const online = check("Keep a temporary copy on modnip.app", now.space ? "So friends can get them while your PC is off. Up to 2 GB, and deleted when the session ends, within 24 hours." : "modnip.app doesn't have room for this yet.", now.online, !now.space);
+  const byHand = s.byHand.length ? check(`Mods you added yourself (${s.byHand.length})`, s.byHand.join(", "), !on || now.byHand) : null;
+  const nexus = now.nexus.length ? check("I have permission from the authors to share these Nexus mods", now.nexus.join(", "), !now.nexusWaiting.length) : null;
+  const status = el("p", { class: "muted small", role: "status" }, "");
+  const save = async (stop: boolean) => {
+    if (!stop && !direct.input.checked && !online.input.checked) { status.textContent = "Choose how to send them first."; return; }
+    buttons.forEach((b) => { b.disabled = true; });
+    status.textContent = stop ? "Stopping…" : "Getting ready…";
+    try {
+      setSession(await invoke<Session | null>("share_session_files", {
+        direct: !stop && direct.input.checked, online: !stop && online.input.checked,
+        byHand: byHand?.input.checked ?? true, nexusConfirmed: !stop && !!nexus?.input.checked,
+      }));
+      close();
+      checkSessionSoon();
+    } catch (e) { status.textContent = await logError("session", e); buttons.forEach((b) => { b.disabled = false; }); }
+  };
+  const buttons = [on ? button("Stop sharing", null, () => save(true), "button subtle") : null, button(on ? "Save" : "Share", null, () => save(false), "button primary")].filter(Boolean) as HTMLButtonElement[];
+  const close = modal("Share your mod files", [
+    el("p", {}, "Friends get mods from their sites when Modnip can download them there. The rest can come from you, so nobody has to download them by hand."),
+    el("h3", { class: "section-title" }, "How"), direct.row, online.row,
+    byHand || nexus ? el("h3", { class: "section-title" }, "What") : null, byHand?.row ?? null, nexus?.row ?? null,
+    nexus ? el("p", { class: "muted small" }, "Nexus asks you to get an author's permission before you share their files. Without this ticked, friends get these from Nexus.") : null,
+    el("p", { class: "muted small" }, "Only share files you're allowed to pass on. Settings files are never sent."),
+    status,
+  ], buttons);
+}
+
+/** What the host sees about sharing files. */
+function sharingLines(s: Session): (HTMLElement | null)[] {
+  const x = s.sharing;
+  if (!x) return [];
+  if (!x.direct && !x.online) return [s.byHand.length ? el("p", { class: "note small" }, `Friends can't download these, since they aren't from a mod site: ${s.byHand.join(", ")}. Share files to send them.`) : null];
+  const where = [x.direct && "from this PC", x.online && (x.copied < x.shared && x.doing ? `from modnip.app (copying ${x.doing}, ${x.copied} of ${x.shared} done)` : "from modnip.app")].filter(Boolean).join(" and ");
+  return [
+    el("p", { class: "small" }, x.shared ? `Friends can get ${plural(x.shared, "mod")} from you, ${where}.` : "Friends get every mod from its site. If a site doesn't work, they can get it from you."),
+    x.nexusWaiting.length ? el("p", { class: "note small" }, `Not shared until you confirm you have permission: ${x.nexusWaiting.join(", ")}.`) : null,
+    s.byHand.length && !x.byHand ? el("p", { class: "note small" }, `Send these to your friends yourself: ${s.byHand.join(", ")}.`) : null,
+    x.problem ? el("p", { class: "note small" }, x.problem) : null,
+  ];
 }
 
 /** A mod only its site can give: open the page on the host's version, and add that file when it arrives. */
@@ -3162,13 +3227,15 @@ function sessionPanel(game: Game, s: Session): HTMLElement {
     body.push(el("p", {}, !others.length ? "Send the link to your friends. They get the same mods and versions as you."
       : others.every((m) => m.ready) ? "Everyone's ready." : `${others.filter((m) => m.ready).length} of ${plural(others.length, "friend")} ready.`,
       " If you change your mods, they're asked to sync again."));
-    if (s.byHand.length) body.push(el("p", { class: "note small" }, `Send these to your friends yourself, since they aren't from a mod site: ${s.byHand.join(", ")}.`));
+    body.push(...sharingLines(s));
+    if (s.sharing) actions.push(button("Share files", ICONS.folder, () => shareFilesDialog(s), "button small"));
     if (s.url) actions.push(button("Copy link", ICONS.share, () => copySessionLink(game, s), "button small primary"));
   } else if (p?.ready) {
     body.push(el("p", { class: "session-status ok" }, `You're ready: same mods and versions as ${host}.`));
   } else if (p) {
     body.push(el("p", { class: "session-status" }, `${planSummary(p, host)}.`));
     if (p.switchProblem) body.push(el("p", { class: "note small" }, p.switchProblem));
+    body.push(hostFilesNote(s, p));
     body.push(el("details", { class: "session-details", open: s.synced }, el("summary", {}, "See the changes"), planRows(game, s, p)));
     if (canSync(p)) actions.push(button("Sync", ICONS.sync, () => syncSession(game), "button small primary", !game.found));
   }
@@ -3269,7 +3336,7 @@ function friendsDialog(game: Game) {
       el("h3", { class: "section-title" }, "Join a friend's"),
       el("p", {}, "Paste the link they sent you. You see what would change before anything does."),
       el("div", { class: "session-join" }, link, button("Look", null, join)),
-      el("p", { class: "muted small" }, "modnip.app keeps the session's mod list and who's in it for up to 24 hours. No mod files are sent."));
+      el("p", { class: "muted small" }, "modnip.app keeps the session's mod list and who's in it for up to 24 hours. Mod files are only sent if the host chooses to share them."));
   };
   draw();
   const redraw = () => { if (box.isConnected) draw(); };
@@ -3305,6 +3372,7 @@ async function openSession(link: string) {
   const close = modal(`Play ${game.name} with ${s.host.name}`, [
     el("p", {}, `${plural(s.mods, "mod")}, ${s.count === 1 ? `just ${s.host.name} so far` : `${s.count} people in it`}. `, p.ready ? "You already have the same mods and versions." : `To match: ${planSummary(p, s.host.name).replace(/^./, (c) => c.toLowerCase())}.`),
     p.ready ? null : planRows(game, s, p),
+    hostFilesNote(s, p),
     el("p", { class: "muted small" }, `This makes a separate loadout for the session. Your own versions and loadouts aren't changed, and come back when you leave. The others see your Discord name, picture and whether you're ready.`),
     game.found ? null : el("p", { class: "note" }, `${game.name} isn't installed on this PC.`),
     status,

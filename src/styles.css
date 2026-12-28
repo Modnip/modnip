@@ -1414,3 +1414,7 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 .shared-link-text { overflow-wrap: anywhere; }
 .shared-link-actions { display: flex; align-items: center; gap: 4px; }
 @media (max-width: 720px) { .shared-link { grid-template-columns: 32px minmax(0, 1fr); } .shared-link-actions { grid-column: 2; } }
+.session-check { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 12px; }
+.session-check > input { margin-top: 3px; flex: none; }
+.session-check > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.session-check strong { font-weight: 600; }

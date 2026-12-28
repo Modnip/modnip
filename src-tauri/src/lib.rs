@@ -41,6 +41,7 @@ mod modinfo;
 mod nxm;
 mod platforms;
 mod service;
+mod peer;
 mod session;
 mod session_app;
 mod state;
@@ -3930,6 +3931,7 @@ pub fn run() {
             session_app::check_session,
             session_app::sync_session,
             session_app::leave_session,
+            session_app::share_session_files,
             set_avatar_png,
             set_cover,
             profile_card,
