@@ -3554,9 +3554,9 @@ type SessionPlan = { steps: SessionStep[]; extras: string[]; switchTo: string | 
 type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean; p: string };
 /** Hosting: which files friends can get from you, and who has trouble getting them. */
 type SessionSharing = {
-  direct: boolean; online: boolean; byHand: boolean; nexus: string[]; nexusWaiting: string[];
+  direct: boolean; online: boolean; nexus: string[]; nexusWaiting: string[];
   trouble: { name: string; why: "slow" | "failed" }[]; space: boolean;
-  shared: number; copied: number; doing: string; problem: string | null;
+  shared: number; toCopy: number; copied: number; doing: string; problem: string | null;
 };
 type Session = {
   id: string; url: string; key: string; hosting: boolean; joined: boolean; host: { name: string; avatar: string }; expires: number;
@@ -3686,8 +3686,7 @@ function planRows(game: Game, s: Session, p: SessionPlan): HTMLElement {
 
 /** Said before getting files from the host rather than from a mod site. */
 function hostFilesNote(s: Session, p: SessionPlan): HTMLElement | null {
-  const n = p.steps.filter((x) => x.viaHost).length;
-  return n ? el("p", { class: "note small" }, `${plural(n, "mod")} ${n === 1 ? "comes" : "come"} straight from ${s.host.name}'s PC, not a mod site. Only sync if you trust ${s.host.name}. You'll see each other's IP address.`) : null;
+  return !s.synced && p.steps.some((x) => x.viaHost) ? el("p", { class: "note small" }, `Mods come straight from ${s.host.name}'s PC. Only sync if you trust ${s.host.name}. You'll see each other's IP address.`) : null;
 }
 
 /** After trouble getting mods from the host's PC: what happens now. */
@@ -3698,37 +3697,35 @@ function askedNote(s: Session): HTMLElement | null {
     : `${s.asked === "slow" ? `Getting mods from ${host}'s PC is slow` : `Modnip couldn't get mods from ${host}'s PC`}. ${host} can put a temporary copy on modnip.app for you, or you can sync again.`);
 }
 
-/** Which of your files friends can get from this PC. Nexus mods wait for your word that you may share them. */
-function shareFilesDialog(s: Session) {
+/** The host's word that they may send their Nexus mods. Without it, friends get those from Nexus. */
+function nexusCheck(names: string[], checked = false) {
+  const input = el("input", { type: "checkbox" }) as HTMLInputElement;
+  input.checked = checked;
+  return { input, row: el("label", { class: "check-row session-check" }, input, el("span", {},
+    el("strong", {}, "I have the authors' permission to share my Nexus mods"), el("span", { class: "muted small" }, names.join(", ")),
+    el("span", { class: "muted small" }, "Without it, friends get these from Nexus."))) };
+}
+
+/** Whether friends get mods from this PC, and which Nexus mods. */
+function sharingDialog(s: Session) {
   const now = s.sharing!;
   const on = now.direct;
-  const check = (label: string, about: string, checked: boolean) => {
-    const input = el("input", { type: "checkbox" }) as HTMLInputElement;
-    input.checked = checked;
-    return { input, row: el("label", { class: "check-row session-check" }, input, el("span", {}, el("strong", {}, label), el("span", { class: "muted small" }, about))) };
-  };
-  const byHand = s.byHand.length ? check(`Mods you added yourself (${s.byHand.length})`, s.byHand.join(", "), !on || now.byHand) : null;
-  const nexus = now.nexus.length ? check("I have the authors' permission to share these Nexus mods", now.nexus.join(", "), !now.nexusWaiting.length) : null;
+  const nexus = now.nexus.length ? nexusCheck(now.nexus, on && !now.nexusWaiting.length) : null;
   const status = el("p", { class: "muted small", role: "status" }, "");
-  const save = async (stop: boolean) => {
+  const save = async (next: boolean) => {
     buttons.forEach((b) => { b.disabled = true; });
-    status.textContent = stop ? "Stopping…" : "Getting ready…";
+    status.textContent = next ? "Getting ready…" : "Stopping…";
     try {
-      setSession(await invoke<Session | null>("share_session_files", {
-        on: !stop, byHand: byHand?.input.checked ?? true, nexusConfirmed: !stop && !!nexus?.input.checked,
-      }));
+      setSession(await invoke<Session | null>("share_session_files", { on: next, nexusConfirmed: next && !!nexus?.input.checked }));
       close();
       checkSessionSoon();
     } catch (e) { status.textContent = await logError("session", e); buttons.forEach((b) => { b.disabled = false; }); }
   };
-  const buttons = [on ? button("Stop sharing", null, () => save(true), "button subtle") : null, button(on ? "Save" : "Share", null, () => save(false), "button primary")].filter(Boolean) as HTMLButtonElement[];
-  const close = modal("Share your mod files", [
-    el("p", {}, "Send friends the mods Modnip can't download for them."),
-    el("p", {}, "They go straight from your PC to theirs, encrypted, while Modnip is open. You'll see each other's IP address."),
-    byHand?.row ?? null, nexus?.row ?? null,
-    nexus ? el("p", { class: "muted small" }, "Nexus requires the author's permission. If you don't tick this, friends get these from Nexus.") : null,
-    el("p", { class: "muted small" }, "Only share files you're allowed to. Settings files are never sent."),
-    status,
+  const buttons = [on ? button("Stop sending", null, () => save(false), "button subtle") : null,
+    !on || nexus ? button(on ? "Save" : "Send my mods", null, () => save(true), "button primary") : null].filter(Boolean) as HTMLButtonElement[];
+  const close = modal("Sending mods", [
+    el("p", {}, on ? "Friends get your mods straight from this PC while Modnip is open." : "Friends only get mods from mod sites now."),
+    nexus?.row ?? null, status,
   ], buttons);
 }
 
@@ -3736,7 +3733,7 @@ function shareFilesDialog(s: Session) {
 function sharingLines(s: Session): (HTMLElement | null)[] {
   const x = s.sharing;
   if (!x) return [];
-  if (!x.direct) return [s.byHand.length ? el("p", { class: "note small" }, `Friends can't download these: ${s.byHand.join(", ")}. Share files to send them.`) : null];
+  if (!x.direct) return [el("p", { class: "note small" }, `You're not sending mods.${s.byHand.length ? ` Friends can't get these: ${s.byHand.join(", ")}.` : ""}`)];
   const names = (why: string) => x.trouble.filter((t) => t.why === why).map((t) => t.name).join(", ");
   const trouble = [names("failed") && `Couldn't get mods from your PC: ${names("failed")}.`, names("slow") && `Getting mods from your PC slowly: ${names("slow")}.`].filter(Boolean).join(" ");
   const keep = (on: boolean) => async () => {
@@ -3744,14 +3741,12 @@ function sharingLines(s: Session): (HTMLElement | null)[] {
     if (next) { setSession(next); checkSessionSoon(); }
   };
   const copies = x.online
-    ? el("div", { class: "session-help" }, el("p", { class: "small" }, x.doing ? `Copying ${x.doing} to modnip.app (${x.copied} of ${x.shared} done).` : `${plural(x.copied, "mod")} on modnip.app, deleted when the session ends.`), button("Delete copies", null, keep(false), "button small subtle"))
-    : trouble && x.shared ? el("div", { class: "session-help" }, el("p", { class: "note small" }, `${trouble} ${x.space ? "A temporary copy on modnip.app can help. Up to 2 GB, only for this session, deleted when it ends." : "Ask them to try again."}`),
+    ? el("div", { class: "session-help" }, el("p", { class: "small" }, x.doing ? `Copying ${x.doing} to modnip.app (${x.copied} of ${x.toCopy} done).` : `${plural(x.copied, "mod")} on modnip.app, deleted when the session ends.`), button("Delete copies", null, keep(false), "button small subtle"))
+    : trouble && x.toCopy ? el("div", { class: "session-help" }, el("p", { class: "note small" }, `${trouble} ${x.space ? "A temporary copy on modnip.app can help. Up to 2 GB, only for this session, deleted when it ends." : "Ask them to try again."}`),
       x.space ? button("Keep a temporary copy", null, keep(true), "button small") : null)
     : null;
   return [
-    el("p", { class: "small" }, x.shared ? `Friends can get ${plural(x.shared, "mod")} from this PC.` : "Friends get mods from their sites, or from you if a site doesn't work."),
-    x.nexusWaiting.length ? el("p", { class: "note small" }, `Not shared until you confirm permission: ${x.nexusWaiting.join(", ")}.`) : null,
-    s.byHand.length && !x.byHand ? el("p", { class: "note small" }, `Send these to your friends yourself: ${s.byHand.join(", ")}.`) : null,
+    x.nexusWaiting.length ? el("div", { class: "session-help" }, el("p", { class: "note small" }, `Friends get these from Nexus: ${x.nexusWaiting.join(", ")}.`), button("Send them", null, () => sharingDialog(s), "button small")) : null,
     copies,
     x.problem ? el("p", { class: "note small" }, x.problem) : null,
   ];
@@ -3785,7 +3780,7 @@ function sessionPanel(game: Game, s: Session): HTMLElement {
       : others.every((m) => m.ready) ? "Everyone's ready." : `${others.filter((m) => m.ready).length} of ${plural(others.length, "friend")} ready.`,
       " If you change your mods, they're asked to sync again."));
     body.push(...sharingLines(s));
-    if (s.sharing) actions.push(button("Share files", ICONS.folder, () => shareFilesDialog(s), "button small"));
+    if (s.sharing) actions.push(button("Sending mods", ICONS.folder, () => sharingDialog(s), "button small"));
     if (s.url) actions.push(button("Copy link", ICONS.share, () => copySessionLink(game, s), "button small primary"));
   } else if (p?.ready) {
     body.push(el("p", { class: "session-status ok" }, `You're ready: same mods and versions as ${host}.`));
@@ -3885,12 +3880,14 @@ function friendsDialog(game: Game) {
       return;
     }
     const on = detail?.mods.filter((m) => m.enabled).length ?? 0;
+    const nexusMods = detail?.mods.filter((m) => m.enabled && m.origin?.source === "nexus").map((m) => m.name) ?? [];
+    const nexus = nexusMods.length ? nexusCheck(nexusMods) : null;
     const status = el("p", { class: "muted small", role: "status" }, "");
     const start = button("Start a session", ICONS.friends, async () => {
       start.disabled = true;
       status.textContent = "Checking your mods' versions. This can take a minute…";
       try {
-        session = await invoke<Session>("start_session", { key: game.key });
+        session = await invoke<Session>("start_session", { key: game.key, nexusConfirmed: !!nexus?.input.checked });
         close(); renderSidebar(); renderMain(); copySessionLink(game, session); checkSessionSoon();
       } catch (e) { status.textContent = await logError("session", e); start.disabled = false; }
     }, "button primary", !on || !game.found);
@@ -3899,12 +3896,13 @@ function friendsDialog(game: Game) {
     link.addEventListener("keydown", (e) => { if (e.key === "Enter") join(); });
     box.replaceChildren(
       el("h3", { class: "section-title" }, "Start one"),
-      el("p", {}, on ? `Friends get the same ${plural(on, "mod")} you have on now.` : `Turn on the mods you want to play with first.`),
+      el("p", {}, on ? `Friends get your ${plural(on, "mod")} straight from this PC while Modnip is open. You'll see each other's IP address.` : `Turn on the mods you want to play with first.`),
+      ...(nexus ? [nexus.row] : []),
       el("div", { class: "row-buttons" }, start), status,
       el("h3", { class: "section-title" }, "Join a friend's"),
       el("p", {}, "Paste their link. You can check what changes first."),
       el("div", { class: "session-join" }, link, button("Look", null, join)),
-      el("p", { class: "muted small" }, "modnip.app keeps the mod list and who's in for up to 24 hours. Mod files are only sent if the host shares them."));
+      el("p", { class: "muted small" }, "modnip.app keeps the mod list and who's in for up to 24 hours."));
   };
   draw();
   const redraw = () => { if (box.isConnected) draw(); };

@@ -88,7 +88,6 @@ pub struct View {
 struct SharingView {
     direct: bool,
     online: bool,
-    by_hand: bool,
     /// Every Nexus mod in the session, and the ones not confirmed yet.
     nexus: Vec<String>,
     nexus_waiting: Vec<String>,
@@ -96,8 +95,10 @@ struct SharingView {
     /// temporary copies to help them.
     trouble: Vec<Trouble>,
     space: bool,
-    /// How many mods are shared, and how many of them have a temporary copy.
+    /// How many mods friends can get from this PC, how many of them have no site Modnip can always
+    /// get them from, and how many of those have a temporary copy.
     shared: usize,
+    to_copy: usize,
     copied: usize,
     doing: String,
     problem: Option<String>,
@@ -282,7 +283,7 @@ fn current(app: &AppState) -> Option<Current> { app.data.lock().unwrap().session
 fn view(cur: Option<&Current>, r: &Remote, key: &str, plan: Option<Plan>) -> View {
     let hosting = cur.is_some_and(|c| c.hosting);
     let mut from_host = plan.iter().flat_map(|p| &p.steps).filter(|s| s.via_host).peekable();
-    let copy_ready = from_host.peek().is_some() && from_host.all(|s| r.share.as_ref().is_some_and(|x| x.files.contains(&r.m[s.index].h)));
+    let copy_ready = from_host.peek().is_some() && from_host.all(|s| s.from_site || r.share.as_ref().is_some_and(|x| x.files.contains(&r.m[s.index].h)));
     View {
         id: r.id.clone(), url: r.url.clone(), key: key.into(), hosting, joined: cur.is_some(), host: r.host.clone(), expires: r.expires,
         count: r.count, members: r.members.clone(), mods: r.m.len(), plan,
@@ -297,18 +298,24 @@ fn view(cur: Option<&Current>, r: &Remote, key: &str, plan: Option<Plan>) -> Vie
     }
 }
 
-/// Mods from other sites download for everyone, so the host's copy is only for when a site is down,
-/// and no temporary copy is made.
+/// Mods from other sites download for everyone when the host's PC can't send them, so the host isn't
+/// asked for a temporary copy of those.
 fn needs_host(m: &SessionMod) -> bool { matches!(m.s.as_str(), "" | "nexus" | "curseforge") }
+
+/// Settings files stay on this PC, so a mod that came with some is only whole from its site.
+fn better_from_site(m: &SessionMod, (dir, files): &Files) -> bool {
+    !matches!(m.s.as_str(), "" | "nexus") && files.is_none() && session::has_settings(dir)
+}
 
 fn sharing_view(cur: &Current, r: &Remote) -> SharingView {
     let s = &cur.sharing;
     let nexus = |waiting: bool| r.m.iter().filter(|m| m.s == "nexus" && !(waiting && s.nexus.contains(&m.i))).map(|m| m.n.clone()).collect();
     let copies = COPIES.lock().unwrap();
     SharingView {
-        direct: s.direct, online: s.online, by_hand: s.by_hand, nexus: nexus(false), nexus_waiting: nexus(true),
+        direct: s.direct, online: s.online, nexus: nexus(false), nexus_waiting: nexus(true),
         trouble: r.trouble.clone(), space: r.space,
-        shared: r.m.iter().filter(|m| needs_host(m) && s.allows(m)).count(),
+        shared: r.share.as_ref().map_or(0, |x| r.m.iter().filter(|m| x.o.contains(&m.h)).count()),
+        to_copy: r.m.iter().filter(|m| needs_host(m) && s.allows(m)).count(),
         copied: r.share.as_ref().map_or(0, |x| r.m.iter().filter(|m| needs_host(m) && x.files.contains(&m.h)).count()),
         doing: copies.doing.clone(),
         problem: copies.failed.first().map(|(_, name, why)| match copies.failed.len() {
@@ -321,8 +328,8 @@ fn sharing_view(cur: &Current, r: &Remote) -> SharingView {
 /// Let friends get your files from this PC, or stop (`on`: false). `nexus_confirmed` is the host's own
 /// word that they have permission to share the Nexus mods in the session; without it none are sent.
 #[tauri::command]
-pub async fn share_session_files(on: bool, by_hand: bool, nexus_confirmed: bool, app: TauriState<'_, AppState>) -> CmdResult<Option<View>> {
-    share_files(&app, on, by_hand, nexus_confirmed).await
+pub async fn share_session_files(on: bool, nexus_confirmed: bool, app: TauriState<'_, AppState>) -> CmdResult<Option<View>> {
+    share_files(&app, on, nexus_confirmed).await
 }
 
 /// Keep temporary copies on modnip.app too, for friends who have trouble getting them from this PC.
@@ -330,6 +337,8 @@ pub async fn share_session_files(on: bool, by_hand: bool, nexus_confirmed: bool,
 pub async fn keep_session_copies(on: bool, app: TauriState<'_, AppState>) -> CmdResult<Option<View>> {
     keep_copies(&app, on).await
 }
+
+fn nexus_ids(r: &Remote) -> Vec<String> { r.m.iter().filter(|m| m.s == "nexus").map(|m| m.i.clone()).collect() }
 
 async fn keep_copies(app: &AppState, on: bool) -> CmdResult<Option<View>> {
     {
@@ -342,15 +351,15 @@ async fn keep_copies(app: &AppState, on: bool) -> CmdResult<Option<View>> {
     check(app).await
 }
 
-async fn share_files(app: &AppState, on: bool, by_hand: bool, nexus_confirmed: bool) -> CmdResult<Option<View>> {
+async fn share_files(app: &AppState, on: bool, nexus_confirmed: bool) -> CmdResult<Option<View>> {
     let cur = current(app).filter(|c| c.hosting).ok_or("You're not hosting a session.")?;
     // Not looked at yet, right after Modnip starts.
     if remembered(&cur.id).is_none() { check(app).await?; }
     let r = remembered(&cur.id).ok_or("modnip.app can't be reached right now. Try again in a minute.")?;
-    let nexus = if nexus_confirmed { r.m.iter().filter(|m| m.s == "nexus").map(|m| m.i.clone()).collect() } else { Vec::new() };
+    let nexus = if nexus_confirmed { nexus_ids(&r) } else { Vec::new() };
     {
         let mut data = app.data.lock().unwrap();
-        if let Some(s) = data.session.as_mut() { s.sharing = Sharing { direct: on, online: on && s.sharing.online, by_hand, nexus }; }
+        if let Some(s) = data.session.as_mut() { s.sharing = Sharing { direct: on, online: on && s.sharing.online, nexus }; }
         save(app, &data)?;
     }
     COPIES.lock().unwrap().failed.clear();
@@ -363,7 +372,7 @@ async fn offer(app: &AppState, token: &str, r: Remote, mods: &[SessionMod], file
     let Some(cur) = current(app).filter(|c| c.hosting && c.id == r.id) else { return Ok(r) };
     let path = format!("/{}", r.id);
     let shared: HashMap<String, Files> = mods.iter().zip(files)
-        .filter(|(m, _)| r.m.iter().any(|x| x.h == m.h && cur.sharing.allows(x))).map(|(m, f)| (m.h.clone(), f.clone())).collect();
+        .filter(|(m, f)| r.m.iter().any(|x| x.h == m.h && cur.sharing.allows(x)) && !better_from_site(m, f)).map(|(m, f)| (m.h.clone(), f.clone())).collect();
     if shared.is_empty() {
         peer::close().await;
         if r.share.is_none() { return Ok(r); }
@@ -413,11 +422,11 @@ async fn copy_online(token: String, id: String, todo: Vec<(String, String)>) {
 
 /// Start a session with the mods that are on for this game.
 #[tauri::command]
-pub async fn start_session(key: String, app: TauriState<'_, AppState>) -> CmdResult<View> {
-    start(&app, key).await
+pub async fn start_session(key: String, nexus_confirmed: bool, app: TauriState<'_, AppState>) -> CmdResult<View> {
+    start(&app, key, nexus_confirmed).await
 }
 
-async fn start(app: &AppState, key: String) -> CmdResult<View> {
+async fn start(app: &AppState, key: String, nexus_confirmed: bool) -> CmdResult<View> {
     let game = game_or_err(&key)?;
     if key.starts_with("custom-") { return Err("Sessions only work for games Modnip knows, not ones you added by hand.".into()); }
     if current(app).is_some() { return Err("Leave the session you're in first.".into()); }
@@ -430,7 +439,9 @@ async fn start(app: &AppState, key: String) -> CmdResult<View> {
     name_files(app, &key, &target, &mut mods, &files).await;
     let r = session::ask(&token, "", Some(body(&key, &target, &mods))).await?;
     remember(&r);
-    let cur = Current { id: r.id.clone(), key: key.clone(), hosting: true, host_name: r.host.name.clone(), sent, ..Default::default() };
+    // Friends get the mods from this PC from the start. Nexus mods wait for the host's word.
+    let sharing = Sharing { direct: true, online: false, nexus: if nexus_confirmed { nexus_ids(&r) } else { Vec::new() } };
+    let cur = Current { id: r.id.clone(), key: key.clone(), hosting: true, host_name: r.host.name.clone(), sent, sharing, ..Default::default() };
     let mut data = app.data.lock().unwrap();
     data.session = Some(cur.clone());
     save(app, &data)?;
@@ -849,10 +860,10 @@ async fn sync(app: &AppState, progress: impl Fn(Progress) + Sync) -> CmdResult<C
             }
         }
         let m = &r.m[step.index];
-        let mut got = if step.via_host { Err(String::new()) } else { get_mod(app, &key, &r.t, m, step, &|got, size| tell("", got, size)).await };
-        // When its site doesn't work, the host's copy does as well.
-        if got.is_err() && r.offers(m) {
-            got = from_host(app, &key, &r, m, step, &mut friend, &|got, size| tell(&r.host.name, got, size)).await;
+        let mut got = if step.via_host { from_host(app, &key, &r, m, step, &mut friend, &|got, size| tell(&r.host.name, got, size)).await } else { Err(String::new()) };
+        if got.is_err() && step.from_site {
+            tell("", 0, 0);
+            got = get_mod(app, &key, &r.t, m, step, &|got, size| tell("", got, size)).await;
         }
         if let Err(e) = got {
             applog::error("session", &format!("{}: {e}", step.name));
@@ -1126,14 +1137,21 @@ mod tests {
             finish(&host, &mut data, mc, Vec::new()).unwrap();
         }
 
-        let v = start(&host, mc.into()).await.unwrap();
+        let v = start(&host, mc.into(), false).await.unwrap();
         assert!(v.hosting && v.by_hand.is_empty() && v.mods == 2, "{v:?}");
         assert!(remembered(&v.id).unwrap().m.iter().all(|m| !m.f.is_empty()), "every file was found on Modrinth");
+        // Sending is on from the start, and comes before Modrinth.
+        let s = check(&host).await.unwrap().unwrap().sharing.unwrap();
+        assert_eq!((s.direct, s.shared, s.to_copy), (true, 2, 0));
         let plan = join(&friend, v.id.clone()).await.unwrap().plan.unwrap();
         println!("{plan:#?}");
+        assert!(plan.steps.iter().all(|s| s.via_host && s.from_site));
         assert_eq!(plan.extras, ["Fabric API", "Mod Menu", "Text Placeholder API"], "with what Mod Menu needs");
-        sync(&friend, |p| println!("{p:?}")).await.unwrap();
+        let from = Mutex::new(BTreeSet::new());
+        let note = |p: Progress| { if p.got > 0 { from.lock().unwrap().insert(p.from.to_string()); } };
+        assert!(sync(&friend, note).await.unwrap().warnings.is_empty());
         assert_eq!(jars(&friend_mods), jars(&host_mods));
+        assert_eq!(std::mem::take(&mut *from.lock().unwrap()), BTreeSet::from(["Ann".to_string()]));
         assert_ne!(jars(&friend_mods), newest);
         let v = check(&friend).await.unwrap().unwrap();
         assert!(v.plan.as_ref().unwrap().ready && v.members.iter().all(|m| m.ready), "{v:?}");
@@ -1158,6 +1176,12 @@ mod tests {
         assert_eq!(jars(&friend_mods), newest);
         let id = current(&host).unwrap().id;
         join(&friend, id.clone()).await.unwrap();
+        // The host's PC can't be reached now, so it comes from Modrinth without bothering the host.
+        *peer::ADDRESSES.lock().unwrap() = vec![([127, 0, 0, 1], 9).into()];
+        assert!(sync(&friend, note).await.unwrap().warnings.is_empty());
+        assert_eq!(jars(&friend_mods), jars(&host_mods));
+        assert!(from.lock().unwrap().contains("") && !from.lock().unwrap().contains("Ann"));
+        assert!(check(&host).await.unwrap().unwrap().sharing.unwrap().trouble.is_empty());
         leave(&host, true).await.unwrap();
         assert!(check(&friend).await.unwrap().unwrap().ended);
         leave(&friend, true).await.unwrap();
@@ -1201,13 +1225,12 @@ mod tests {
     #[test]
     fn nexus_mods_are_only_shared_once_confirmed() {
         let m = |s: &str, i: &str| SessionMod { s: s.into(), i: i.into(), h: "a".repeat(64), ..Default::default() };
-        let on = Sharing { direct: true, by_hand: true, ..Default::default() };
+        let on = Sharing { direct: true, ..Default::default() };
         assert!(on.allows(&m("thunderstore", "A-B")) && on.allows(&m("", "")));
         assert!(!on.allows(&m("nexus", "7")));
         let confirmed = Sharing { nexus: vec!["7".into()], ..on.clone() };
         assert!(confirmed.allows(&m("nexus", "7")));
         assert!(!confirmed.allows(&m("nexus", "8")), "one added later has to be confirmed too");
-        assert!(!Sharing { by_hand: false, ..on }.allows(&m("", "")));
         assert!(!Sharing { nexus: vec!["7".into()], ..Default::default() }.allows(&m("nexus", "7")), "sharing is off");
     }
 
@@ -1247,13 +1270,13 @@ mod tests {
         };
         add("Big one", &bytes(3, 70 << 20));
         add("Small one", &bytes(5, 1000));
-        let v = start(&host, mc.into()).await.unwrap();
+        let v = start(&host, mc.into(), false).await.unwrap();
         let id = v.id.clone();
         let plan = join(&friend, id.clone()).await.unwrap().plan.unwrap();
         assert!(plan.steps.iter().all(|s| s.action == Action::Host && !s.auto), "{plan:?}");
 
         // Straight from the host's PC, which hasn't heard of the friend's yet.
-        let s = share_files(&host, true, true, false).await.unwrap().unwrap().sharing.unwrap();
+        let s = share_files(&host, true, false).await.unwrap().unwrap().sharing.unwrap();
         assert_eq!((s.shared, s.copied), (2, 0));
         let v = check(&friend).await.unwrap().unwrap();
         assert!(v.plan.as_ref().unwrap().steps.iter().all(|s| s.via_host), "{v:?}");
@@ -1315,12 +1338,12 @@ mod tests {
         leave(&friend, false).await.unwrap();
 
         // Not shared any more: the copies are gone and nothing can be had.
-        share_files(&host, false, true, false).await.unwrap();
+        share_files(&host, false, false).await.unwrap();
         let plan = join(&friend, id).await.unwrap().plan.unwrap();
         assert!(plan.steps.iter().all(|s| !s.auto));
 
         // Removed while a mod is on its way: it stops, and the link doesn't let them back in.
-        share_files(&host, true, true, false).await.unwrap();
+        share_files(&host, true, false).await.unwrap();
         check(&friend).await.unwrap();
         peer::SLOWLY.store(true, Ordering::SeqCst);
         let began = std::time::Instant::now();

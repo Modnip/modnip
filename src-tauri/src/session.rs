@@ -99,8 +99,6 @@ pub struct Sharing {
     pub direct: bool,
     /// Also from a temporary copy on modnip.app, once a friend had trouble getting them from this PC.
     pub online: bool,
-    /// Also mods added from a zip or folder.
-    pub by_hand: bool,
     /// Nexus mods the host confirmed having permission to share, by their id. Others aren't sent.
     pub nexus: Vec<String>,
 }
@@ -110,7 +108,6 @@ impl Sharing {
 
     pub fn allows(&self, m: &SessionMod) -> bool {
         self.on() && !m.h.is_empty() && match m.s.as_str() {
-            "" => self.by_hand,
             "nexus" => self.nexus.contains(&m.i),
             _ => true,
         }
@@ -198,6 +195,19 @@ fn is_setting(name: &str) -> bool {
     n.starts_with('.') || n.starts_with("__folder_managed_by_vortex")
         || matches!(n.as_str(), "config.json" | "desktop.ini" | "thumbs.db" | "meta.ini")
         || matches!(n.rsplit('.').next(), Some("cfg" | "ini" | "log" | "bak" | "tmp" | "old"))
+}
+
+/// Whether a mod has settings files that may have come with it. Those aren't sent, so it's better got
+/// from its site. SMAPI mods make their config.json themselves, so that one doesn't count.
+pub fn has_settings(dir: &Path) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => has_settings(&e.path()),
+            Ok(t) if t.is_file() => (name.ends_with(".ini") || name.ends_with(".cfg")) && !matches!(name.as_str(), "desktop.ini" | "meta.ini"),
+            _ => false,
+        }
+    })
 }
 
 /// Past this size only names and sizes are compared (Flight Simulator scenery can be many GB).
@@ -366,8 +376,10 @@ pub struct Step {
     pub installed: Option<String>,
     /// Modnip can download it. If not, `page` has the right version and `note` says why.
     pub auto: bool,
-    /// It comes from the host, not from its site.
+    /// It comes from the host's PC.
     pub via_host: bool,
+    /// Modnip can also download it from its site, for when the host's PC can't send it.
+    pub from_site: bool,
     pub note: Option<String>,
     pub page: String,
     pub file_name: String,
@@ -441,6 +453,7 @@ pub fn plan(mods: &[SessionMod], have: &[Have], minecraft: bool, switch_to: Opti
             installed: h.map(|h| h.name.clone()),
             auto: needs && problem.is_none(),
             via_host: false,
+            from_site: needs && problem.is_none(),
             note: match action {
                 Action::Host if h.is_some() => Some("Yours has different files. Get the host's copy from them.".into()),
                 Action::Host => Some("The host added this from a file, so get it from them.".into()),
@@ -455,10 +468,10 @@ pub fn plan(mods: &[SessionMod], have: &[Have], minecraft: bool, switch_to: Opti
     Plan { ready: have_now == mods.len() && extras.is_empty(), have: have_now, steps, extras, switch_to, switch_problem: None }
 }
 
-/// Mods that can't be downloaded from their site here come from the host, when the host shares them.
+/// Every mod the host shares comes from the host's PC. Its site is only for when that doesn't work.
 pub fn from_host(plan: &mut Plan, r: &Remote) {
     for step in &mut plan.steps {
-        if !step.auto && matches!(step.action, Action::Install | Action::Change | Action::Host) && r.offers(&r.m[step.index]) {
+        if matches!(step.action, Action::Install | Action::Change | Action::Host) && r.offers(&r.m[step.index]) {
             (step.auto, step.via_host, step.note) = (true, true, None);
         }
     }
@@ -609,6 +622,16 @@ mod tests {
         assert!(!p.steps[1].auto && p.steps[1].page.ends_with("/valheim/mods/42?tab=files&file_id=900"));
         assert_eq!(p.extras, ["Shiny"], "the other version of Jotunn isn't an extra, and mods that are off don't count");
         assert!(!p.ready && p.have == 0);
+    }
+
+    #[test]
+    fn settings_that_came_with_a_mod_are_noticed() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+        for plain in ["mod.dll", "config.json", "a/desktop.ini"] { fs::write(tmp.path().join(plain), "x").unwrap(); }
+        assert!(!has_settings(tmp.path()));
+        fs::write(tmp.path().join("a/b/Defaults.INI"), "x").unwrap();
+        assert!(has_settings(tmp.path()));
     }
 
     #[test]
