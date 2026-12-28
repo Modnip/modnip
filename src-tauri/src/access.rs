@@ -10,12 +10,24 @@ pub fn protected(dir: &Path) -> bool {
     lower.contains(":\\program files\\") || lower.contains(":\\program files (x86)\\") || lower.ends_with(":\\program files") || lower.ends_with(":\\program files (x86)")
 }
 
+/// `dir`, or the nearest folder above it that exists. Never Program Files itself.
+fn existing(dir: &Path) -> Option<&Path> {
+    let found = dir.ancestors().find(|d| d.is_dir())?;
+    let is_root = found.file_name().is_none_or(|n| {
+        let n = n.to_string_lossy().to_lowercase();
+        n == "program files" || n == "program files (x86)"
+    });
+    (!is_root).then_some(found)
+}
+
 /// Can this app create files in `dir`? Only actually tried for protected folders, so
 /// ordinary mods folders aren't touched on every refresh.
 pub fn writable(dir: &Path) -> bool {
     if !protected(dir) {
         return true;
     }
+    // A folder that isn't there yet can be made if the nearest one above it can be written to.
+    let Some(dir) = existing(dir) else { return false };
     let probe = dir.join(format!(".modnip-write-test-{}", std::process::id()));
     match fs::write(&probe, b"") {
         Ok(()) => {
@@ -31,9 +43,7 @@ pub fn writable(dir: &Path) -> bool {
 #[cfg(windows)]
 pub fn allow_writing(dir: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    if !dir.is_dir() {
-        return Err("That folder doesn't exist.".into());
-    }
+    let dir = existing(dir).ok_or("That folder doesn't exist.")?;
     // The folder goes in through an environment variable, never into the script text.
     let script = r#"$ErrorActionPreference = 'Stop'
 $who = "$env:USERDOMAIN\$env:USERNAME"
@@ -80,5 +90,15 @@ mod tests {
         assert!(!protected(Path::new(r"D:\Program Files Backup\Halo")));
         let tmp = tempfile::tempdir().unwrap();
         assert!(writable(tmp.path()));
+    }
+
+    #[test]
+    fn uses_the_nearest_folder_there_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("Program Files (x86)").join("Game");
+        fs::create_dir_all(&game).unwrap();
+        assert_eq!(existing(&game.join("Data").join("CustomLevels")), Some(game.as_path()), "a mods folder that isn't made yet");
+        assert_eq!(existing(&game), Some(game.as_path()));
+        assert_eq!(existing(&tmp.path().join("Program Files (x86)").join("Gone").join("Mods")), None, "never all of Program Files");
     }
 }

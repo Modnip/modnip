@@ -109,7 +109,15 @@ fn finish(app: &AppState, data: &mut State, key: &str, mut warnings: Vec<String>
     }
     let status = current_status(key, data)?;
     if status.found {
-        warnings.extend(service::apply(data, &status).map_err(err)?);
+        match service::apply(data, &status) {
+            Ok(more) => warnings.extend(more),
+            // Keep what was added or changed: it goes in the game once Windows allows it.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !status.target_writable => {
+                applog::error("mods folder", &e.to_string());
+                warnings.push("Windows doesn't let Modnip change this game's folder yet, so nothing changed in the game. Use \"Allow Modnip to write here\" on the Installed tab.".into());
+            }
+            Err(e) => return Err(err(e)),
+        }
     }
     save(app, data)?;
     Ok(Changed { detail: service::detail(data, key), warnings, notes: Vec::new() })
@@ -2784,8 +2792,11 @@ async fn creator_entry_mods(key: String, id: String, app: TauriState<'_, AppStat
 }
 
 #[tauri::command]
-async fn search_mods(key: String, source: String, query: String, kind: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
+async fn search_mods(key: String, source: String, query: String, kind: Option<String>, levels: Option<Vec<String>>, app: TauriState<'_, AppState>) -> CmdResult<Vec<platforms::SearchResult>> {
     let source = source_for(&key, &source)?;
+    if source == Source::BeatSaver {
+        return beatsaver::search(&query, &levels.unwrap_or_default()).await;
+    }
     // Minecraft: mods, resource packs or shaders.
     let keys = platforms::KeyInfo { mc_kind: kind.unwrap_or_default(), ..key_info(&app) };
     platforms::search(source, query.trim(), &keys).await

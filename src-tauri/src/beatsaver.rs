@@ -12,6 +12,8 @@ use crate::platforms::{SearchResult, client, err, s, url_encode};
 
 pub const KEY: &str = "beat-saber";
 const API: &str = "https://api.beatsaver.com";
+/// The most songs BeatSaver gives at once.
+const PAGE: usize = 100;
 
 async fn get(path: &str) -> Result<Value, String> {
     let resp = client().get(format!("{API}{path}")).send().await.map_err(err)?;
@@ -59,6 +61,24 @@ fn needs_note(map: &Value) -> Option<String> {
     Some(format!("Some or all of its difficulties need {list}, which Modnip doesn't install yet."))
 }
 
+/// Difficulties, as BeatSaver and the game call them.
+const LEVELS: [(&str, &str); 5] = [("Easy", "Easy"), ("Normal", "Normal"), ("Hard", "Hard"), ("Expert", "Expert"), ("ExpertPlus", "Expert+")];
+
+fn has_level(map: &Value, id: &str) -> bool {
+    published(map).and_then(|v| v["diffs"].as_array()).is_some_and(|diffs| diffs.iter().any(|d| d["difficulty"].as_str() == Some(id)))
+}
+
+/// Whether a map has any of these difficulties; none chosen means any will do.
+fn fits(map: &Value, levels: &[String]) -> bool {
+    levels.is_empty() || levels.iter().any(|l| has_level(map, l))
+}
+
+/// On BeatSaver's own servers (r2cdn.beatsaver.com and the like).
+fn on_beatsaver(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("");
+    host == "beatsaver.com" || host.ends_with(".beatsaver.com")
+}
+
 /// "Artist · 3:25 · 128 BPM · Easy to Expert+"
 fn about(map: &Value) -> String {
     let meta = &map["metadata"];
@@ -69,9 +89,7 @@ fn about(map: &Value) -> String {
     if let Some(bpm) = meta["bpm"].as_f64().filter(|b| *b > 0.0) {
         parts.push(format!("{} BPM", bpm.round()));
     }
-    const LEVELS: [(&str, &str); 5] = [("Easy", "Easy"), ("Normal", "Normal"), ("Hard", "Hard"), ("Expert", "Expert"), ("ExpertPlus", "Expert+")];
-    let diffs = published(map).and_then(|v| v["diffs"].as_array()).cloned().unwrap_or_default();
-    let has: Vec<&str> = LEVELS.iter().filter(|(id, _)| diffs.iter().any(|d| d["difficulty"].as_str() == Some(id))).map(|(_, n)| *n).collect();
+    let has: Vec<&str> = LEVELS.iter().filter(|(id, _)| has_level(map, id)).map(|(_, n)| *n).collect();
     match has.as_slice() {
         [] => {}
         [one] => parts.push((*one).to_string()),
@@ -115,11 +133,13 @@ fn result(map: &Value) -> SearchResult {
         likes: map["stats"]["upvotes"].as_u64().filter(|n| *n > 0),
         updated: Some(version_of(map)).filter(|v| !v.is_empty()),
         tags: map["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(6).collect(),
+        preview: version.and_then(|v| v["previewURL"].as_str()).filter(|u| on_beatsaver(u)).map(str::to_string),
     }
 }
 
-/// Songs matching a search, or the best rated ones that need no mods when it's empty.
-pub async fn search(query: &str) -> Result<Vec<SearchResult>, String> {
+/// Songs matching a search, or the best rated ones that need no mods when it's empty, with any
+/// of the difficulties in `levels` (all songs when there are none).
+pub async fn search(query: &str, levels: &[String]) -> Result<Vec<SearchResult>, String> {
     let query = query.trim();
     // A song's address, or its code as shared in chat ("!bsr 25f").
     let code = crate::creator::parse_url(query).filter(|l| l.site == "beatsaver").map(|l| l.id)
@@ -127,17 +147,20 @@ pub async fn search(query: &str) -> Result<Vec<SearchResult>, String> {
     if let Some(id) = code {
         return Ok(maps(&[id]).await?.values().map(result).collect());
     }
-    if query.is_empty() {
-        // BeatSaver can only list maps that do need these mods, not leave them out, so that's done here.
-        let mut top = Vec::new();
-        for page in 0..3 {
-            top.extend(page_of(&format!("/search/text/{page}?sortOrder=Rating")).await?.iter().filter(|m| needs(m).is_empty()).map(result));
-            if top.len() >= 25 { break; }
-        }
-        top.truncate(25);
-        return Ok(top);
+    if !query.is_empty() && levels.is_empty() {
+        return Ok(page_of(&format!("/search/text/0?sortOrder=Relevance&q={}", url_encode(query))).await?.iter().map(result).collect());
     }
-    Ok(page_of(&format!("/search/text/0?sortOrder=Relevance&q={}", url_encode(query))).await?.iter().map(result).collect())
+    // BeatSaver can't search by difficulty, and can only list maps that do need mods, not leave
+    // them out, so both are done here, over a few bigger pages.
+    let order = if query.is_empty() { "sortOrder=Rating".to_string() } else { format!("sortOrder=Relevance&q={}", url_encode(query)) };
+    let mut found = Vec::new();
+    for page in 0..3 {
+        let maps = page_of(&format!("/search/text/{page}?pageSize={PAGE}&{order}")).await?;
+        found.extend(maps.iter().filter(|m| fits(m, levels) && (!query.is_empty() || needs(m).is_empty())).map(result));
+        if found.len() >= 25 || maps.len() < PAGE { break; }
+    }
+    found.truncate(25);
+    Ok(found)
 }
 
 async fn page_of(path: &str) -> Result<Vec<Value>, String> {
@@ -181,9 +204,7 @@ pub async fn song(id: &str) -> Result<Song, String> {
 
 fn song_of(map: &Value) -> Result<Song, String> {
     let url = published(map).and_then(|v| v["downloadURL"].as_str()).ok_or("BeatSaver has no download for this song.")?;
-    // Songs come from BeatSaver's own servers (r2cdn.beatsaver.com and the like).
-    let host = url.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("");
-    if host != "beatsaver.com" && !host.ends_with(".beatsaver.com") {
+    if !on_beatsaver(url) {
         return Err("BeatSaver gave a download link that isn't on BeatSaver.".into());
     }
     Ok(Song { url: url.to_string(), folder: folder_name(map), version: version_of(map) })
@@ -254,7 +275,7 @@ mod tests {
             "tags": ["pop"],
             "versions": [
                 { "state": "Testplay", "createdAt": "2026-03-01T00:00:00Z", "downloadURL": "https://r2cdn.beatsaver.com/test.zip", "diffs": [] },
-                { "state": "Published", "createdAt": "2026-01-02T03:04:05Z", "downloadURL": "https://r2cdn.beatsaver.com/abc.zip", "coverURL": "https://cdn.beatsaver.com/abc.jpg",
+                { "state": "Published", "createdAt": "2026-01-02T03:04:05Z", "downloadURL": "https://r2cdn.beatsaver.com/abc.zip", "coverURL": "https://cdn.beatsaver.com/abc.jpg", "previewURL": "https://cdn.beatsaver.com/abc.mp3",
                   "diffs": [{ "difficulty": "ExpertPlus", "ne": true, "me": false }, { "difficulty": "Hard", "ne": false, "me": false, "chroma": true }] }
             ]
         })
@@ -267,12 +288,23 @@ mod tests {
         assert_eq!(r.summary, "Artist · 3:25 · 128 BPM · Hard to Expert+");
         assert!(r.can_install && r.install_note.unwrap().contains("the Noodle Extensions mod"), "installs, but says what it needs");
         assert_eq!((r.likes, r.page_url.as_str()), (Some(12), "https://beatsaver.com/maps/25f"));
+        assert_eq!(r.preview.as_deref(), Some("https://cdn.beatsaver.com/abc.mp3"));
         let mut plain = map();
+        plain["versions"][1]["previewURL"] = json!("https://example.org/abc.mp3");
+        assert!(result(&plain).preview.is_none(), "only clips from BeatSaver");
         plain["versions"][1]["diffs"][0]["ne"] = json!(false);
         assert!(result(&plain).install_note.is_none(), "Chroma is only looks");
         plain["versions"][1]["diffs"][0]["me"] = json!(true);
         plain["versions"][1]["diffs"][0]["vivify"] = json!(true);
         assert!(result(&plain).install_note.unwrap().contains("the Mapping Extensions and Vivify mods"));
+    }
+
+    #[test]
+    fn filters_by_difficulty() {
+        let levels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(fits(&map(), &[]));
+        assert!(fits(&map(), &levels(&["Easy", "Hard"])), "any of them is enough");
+        assert!(!fits(&map(), &levels(&["Expert"])), "Expert+ isn't Expert");
     }
 
     #[test]
@@ -317,12 +349,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "reaches BeatSaver"]
     async fn beatsaver_live() {
-        let top = search("").await.unwrap();
+        let top = search("", &[]).await.unwrap();
         assert!(top.len() >= 10 && top.iter().all(|r| r.can_install && r.install_note.is_none()), "best rated, no mods needed");
-        let found = search("camellia").await.unwrap();
+        let found = search("camellia", &[]).await.unwrap();
         assert!(!found.is_empty());
+        let easy = vec!["Easy".to_string()];
+        for q in ["", "camellia"] {
+            let some = search(q, &easy).await.unwrap();
+            println!("{} easy songs for {q:?}", some.len());
+            assert!(!some.is_empty() && some.iter().all(|r| r.summary.contains(" · Easy")), "{q:?}");
+        }
         let id = top[0].id.clone();
-        assert_eq!(search(&page_url(&id)).await.unwrap()[0].id, id);
+        assert_eq!(search(&page_url(&id), &[]).await.unwrap()[0].id, id);
         let song = song(&id).await.unwrap();
         println!("{} {} {}", song.folder, song.version, song.url);
         let tmp = tempfile::tempdir().unwrap();
