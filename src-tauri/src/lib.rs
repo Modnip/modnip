@@ -1160,6 +1160,28 @@ fn set_preset_description(key: String, name: String, description: String, app: T
     finish(&app, &mut data, &key, Vec::new())
 }
 
+/// A loadout's own icon: a picture from this PC, made into pixel art like the game icons, or one
+/// of Modnip's avatars (a PNG the window sends). Neither goes back to the game's icon.
+#[tauri::command]
+fn set_preset_icon(key: String, name: String, path: Option<String>, data: Option<Vec<u8>>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let png = match (path, data) {
+        (Some(path), _) => {
+            let bytes = read_picture_file(&path, 5 * 1024 * 1024)?;
+            Some(pixel::pixelate(&bytes).ok_or("That isn't a picture Modnip can use. Choose a PNG, JPG or ICO.")?)
+        }
+        (None, Some(bytes)) => {
+            if bytes.len() > 64 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Err("That picture can't be used as an icon.".into()); }
+            Some(bytes)
+        }
+        (None, None) => None,
+    };
+    let mut data = app.data.lock().unwrap();
+    let p = data.game(&key).presets.iter_mut().find(|p| p.name == name).ok_or("That loadout wasn't found.")?;
+    p.icon = png.map(|b| format!("{}{}", state::ICON_PREFIX, base64_std(&b))).unwrap_or_default();
+    p.updated = service::now();
+    finish(&app, &mut data, &key, Vec::new())
+}
+
 #[tauri::command]
 fn use_preset(key: String, name: String, app: TauriState<AppState>) -> CmdResult<Changed> {
     let mut data = app.data.lock().unwrap();
@@ -2110,8 +2132,10 @@ struct Profile {
     /// The profile card's cover; None for Modnip's grass field.
     cover: Option<String>,
     bio: String,
-    /// The experimental sidebar profile card is turned on.
+    /// The profile card was turned on by hand, so it shows without a Discord sign-in too.
     card: bool,
+    /// The profile card was turned off. Otherwise it shows whenever you're signed in with Discord.
+    card_hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -2225,14 +2249,15 @@ fn square(img: image::DynamicImage, side: u32, filter: image::imageops::FilterTy
 
 #[tauri::command]
 fn get_profile(app: TauriState<AppState>) -> Profile {
-    let (name, bio, card) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone(), d.profile_card) };
-    Profile { name, avatar: picture_url("avatar"), cover: picture_url("cover"), bio, card }
+    let (name, bio, card, card_hidden) = { let d = app.data.lock().unwrap(); (d.display_name.clone(), d.profile_bio.clone(), d.profile_card, d.profile_card_hidden) };
+    Profile { name, avatar: picture_url("avatar"), cover: picture_url("cover"), bio, card, card_hidden }
 }
 
 #[tauri::command]
 fn set_profile_card(on: bool, app: TauriState<AppState>) -> CmdResult<()> {
     let mut data = app.data.lock().unwrap();
     data.profile_card = on;
+    data.profile_card_hidden = !on;
     state::save(&data, &app.path).map_err(err)
 }
 
@@ -3809,17 +3834,18 @@ async fn sync_check(app: TauriState<'_, AppState>) -> CmdResult<Option<sync::Che
 
 /// Copy mods and artwork both ways and merge presets.
 #[tauri::command]
-async fn sync_now(app: TauriState<'_, AppState>) -> CmdResult<sync::Report> {
+async fn sync_now(app_handle: tauri::AppHandle, app: TauriState<'_, AppState>) -> CmdResult<sync::Report> {
     use std::sync::atomic::Ordering;
     if app.syncing.swap(true, Ordering::SeqCst) {
         return Err("A sync is already running.".into());
     }
-    let result = run_sync(&app).await;
+    let result = run_sync(&app, app_handle).await;
     app.syncing.store(false, Ordering::SeqCst);
     result
 }
 
-async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
+async fn run_sync(app: &AppState, app_handle: tauri::AppHandle) -> CmdResult<sync::Report> {
+    use tauri::Emitter;
     let snapshot = app.data.lock().unwrap().clone();
     if snapshot.sync_dir.is_empty() {
         return Err("Choose a backup folder in Settings first.".into());
@@ -3828,7 +3854,13 @@ async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
     let files_root = root.clone();
     let mut report = tauri::async_runtime::spawn_blocking(move || {
         netshare::ensure(&snapshot.sync_dir)?;
-        sync::sync_files(&snapshot, &files_root, &sync::art_dir())
+        let mut last: Option<(bool, std::time::Instant)> = None;
+        sync::sync_files(&snapshot, &files_root, &sync::art_dir(), |p| {
+            // A few times a second is enough to look smooth; small mods go by faster than that.
+            if last.is_some_and(|(copying, at)| copying == p.copying && at.elapsed().as_millis() < 100) { return; }
+            last = Some((p.copying, std::time::Instant::now()));
+            let _ = app_handle.emit("sync-progress", p);
+        })
     })
         .await
         .map_err(err)??;
@@ -3992,6 +4024,7 @@ pub fn run() {
             profile_card,
             set_profile_bio,
             set_preset_description,
+            set_preset_icon,
             get_profile,
             set_display_name,
             set_avatar,

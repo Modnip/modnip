@@ -426,6 +426,11 @@ button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
 .sync-pill > svg { flex: none; width: 16px; height: 16px; color: var(--accent); }
 .sync-pill span { flex: 1; min-width: 0; }
 .sync-pill .button { flex: none; }
+.sync-pill .sync-progress { width: 420px; max-width: 60vw; padding: 3px 8px 5px 0; }
+.sync-pill .session-progress-text span:last-child { flex: none; }
+.settings-pane .sync-progress { margin: 10px 0; }
+/* Comparing isn't copying yet, so it's drawn fainter. */
+.session-bar.comparing > div { opacity: 0.45; }
 .sync-pill.warn { background: color-mix(in srgb, #d4a017 12%, var(--surface)); }
 .sync-pill.warn > svg { color: #b8860b; }
 body:has(.sync-pill:not([hidden])) .toasts { bottom: 76px; }
@@ -632,6 +637,28 @@ body:has(.overlay) .kofi-link { display: none; }
 }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
 
+/* Right-click menus */
+.context-menu { position: fixed; z-index: 60; right: auto; display: flex; max-width: 320px; max-height: calc(100vh - 12px); overflow-y: auto; outline: none; }
+.context-menu .menu-item { display: flex; align-items: center; gap: 9px; flex: none; }
+.context-menu .menu-item > span:not(.menu-gap, .menu-more) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-menu .menu-item svg, .menu-gap { width: 15px; height: 15px; flex: none; }
+.context-menu .menu-item > svg { color: var(--muted); }
+.context-menu .menu-item:disabled { opacity: 0.45; }
+.context-menu .menu-item.danger, .context-menu .menu-item.danger > svg { color: var(--danger); }
+.menu-more { display: inline-flex; }
+.menu-more svg { transform: rotate(-90deg); }
+.menu-line { height: 1px; margin: 4px 6px; background: var(--border); flex: none; }
+
+/* A loadout's own icon */
+.loadout-icon-button { position: relative; flex: none; padding: 0; border: 0; border-radius: 10px; background: none; line-height: 0; cursor: pointer; }
+.loadout-icon-button .avatar-edit { border-radius: 10px; }
+.loadout-icon-button:hover .avatar-edit, .loadout-icon-button:focus-visible .avatar-edit { opacity: 1; }
+.loadout-icon-now { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.loadout-icon-now p { margin: 0; }
+.loader-note { margin-bottom: 14px; }
+.loader-note p { margin: 0 0 8px; }
+.update-all-now { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Bigger game settings button, to match the buttons next to it */
 .gear-button { width: 36px; height: 36px; }
 .gear-button svg { width: 19px; height: 19px; }
@@ -820,6 +847,15 @@ body:has(.overlay) .kofi-link { display: none; }
 .setup-summary { display: flex; align-items: center; gap: 10px; padding: 12px 16px; cursor: pointer; list-style: none; }
 .setup-summary::-webkit-details-marker { display: none; }
 .setup-summary .muted { margin-left: auto; font-size: 12px; }
+/* An arrow on everything that folds: pointing right when closed, down when open. */
+.session-details summary { display: inline-flex; align-items: center; gap: 6px; list-style: none; }
+.session-details summary::-webkit-details-marker { display: none; }
+.setup-summary::after, .session-details summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: 0 3px; border: solid currentColor; border-width: 0 1.75px 1.75px 0; transform: rotate(-45deg); transition: transform 0.15s; opacity: 0.7; }
+details[open] > .setup-summary::after, .session-details[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
+.setup-summary:hover::after { opacity: 1; }
+/* Still being checked, so there's nothing to open yet. */
+.setup-summary:only-child::after { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { .setup-summary::after, .session-details summary::after { transition: none; } }
 .setup-steps { list-style: none; margin: 0; padding: 0 16px 4px; }
 .setup-step { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .setup-text { flex: 1; min-width: 0; }
@@ -1418,6 +1454,8 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 .session-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .session-title strong { font-size: 16px; }
 .session-actions { display: flex; gap: 6px; flex: none; }
+/* Leaving stands out from Sync, which is orange in some themes. */
+.session-actions .button.danger, .session-actions .button.danger:hover:not(:disabled) { background: #c62f2f; color: #fff; }
 .session-status.ok { color: var(--ok); font-weight: 600; }
 .session-people { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .session-person { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border-radius: 999px; background: var(--hover); font-size: 13px; }

@@ -104,6 +104,8 @@ pub struct PresetInfo {
     pub session: bool,
     /// The address of their public profile, if it was on.
     pub by_url: String,
+    /// Your own icon for it, as a data URL.
+    pub icon: Option<String>,
 }
 
 /// Everything the game page shows below the header.
@@ -312,6 +314,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
             by: (!p.by.is_empty()).then(|| p.by.clone()),
             session: p.session,
             by_url: crate::share::profile_page(&p.by_profile),
+            icon: p.icon.starts_with(crate::state::ICON_PREFIX).then(|| p.icon.clone()),
         }).collect(),
         active_preset: active.map(|p| p.name.clone()),
         preset_changed: active.is_some_and(|p| !same_set(&p.mods, &game.enabled)),

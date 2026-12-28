@@ -75,15 +75,15 @@ fn fingerprint(dir: &Path) -> io::Result<Fingerprint> {
     Ok(fp)
 }
 
-fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
+fn copy_dir(source: &Path, dest: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let to = dest.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &to)?;
+            copy_dir(&entry.path(), &to, copied)?;
         } else {
-            patiently(|| fs::copy(entry.path(), &to))?; // keeps the file's change time on Windows
+            copied(patiently(|| fs::copy(entry.path(), &to))?); // keeps the file's change time on Windows
         }
     }
     Ok(())
@@ -113,12 +113,13 @@ fn remove(dir: &Path) -> io::Result<()> {
 }
 
 /// Copy a mod folder into `dest_parent\name`, replacing an older copy only once the new one is complete.
-/// If the new one can't be put in place, the older copy stays.
-fn copy_mod(source: &Path, dest_parent: &Path, name: &str) -> io::Result<()> {
+/// If the new one can't be put in place, the older copy stays. `copied` hears the size of each file
+/// as it's done.
+fn copy_mod(source: &Path, dest_parent: &Path, name: &str, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
     fs::create_dir_all(dest_parent)?;
     let staging = dest_parent.join(format!(".incoming-{name}"));
     remove(&staging)?;
-    if let Err(e) = copy_dir(source, &staging) {
+    if let Err(e) = copy_dir(source, &staging, copied) {
         let _ = remove(&staging);
         return Err(e);
     }
@@ -238,32 +239,89 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
+/// How far a sync is: first every mod is compared, then the ones that differ are copied.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub copying: bool,
+    /// Mods compared or copied so far, out of how many.
+    pub done: usize,
+    pub total: usize,
+    /// The mod being copied, and its game.
+    pub name: String,
+    pub game: String,
+    /// Whether it goes to the backup folder (or comes from it).
+    pub up: bool,
+    /// Bytes copied so far, of everything there is to copy.
+    pub got: u64,
+    pub size: u64,
+}
+
+/// A mod to copy: from its folder into `to`.
+struct Job {
+    game: &'static str,
+    name: String,
+    from: PathBuf,
+    to: PathBuf,
+    size: u64,
+    up: bool,
+    /// It's on both sides, and this copy is the newer one.
+    update: bool,
+}
+
 /// Copy mods and artwork both ways. Presets are merged separately with `merge_presets`, and
 /// artwork choices that came in with `artwork::adopt`, since that needs to change the saved settings.
-pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, String> {
+pub fn sync_files(state: &State, root: &Path, art_dir: &Path, mut progress: impl FnMut(Progress)) -> Result<Report, String> {
     reachable(root)?;
     let mut report = Report::default();
-    for game in crate::games::all() {
-        let local = state.central_dir(game.key);
-        let remote = root.join(game_folder(game));
-        let here = mods_here(state, game.key);
-        let there = mods_in(&remote);
-        for name in here.union(&there) {
-            let (l, r) = (local.join(name), remote.join(name));
-            let result = match (here.contains(name), there.contains(name)) {
-                (true, false) => copy_mod(&l, &remote, name).map(|_| report.pushed += 1),
-                (false, true) => copy_mod(&r, &local, name).map(|_| report.pulled += 1),
-                _ => match (fingerprint(&l), fingerprint(&r)) {
-                    (Ok(a), Ok(b)) if a.files == b.files && a.bytes == b.bytes => Ok(()),
-                    (Ok(a), Ok(b)) if a.newest >= b.newest => copy_mod(&l, &remote, name).map(|_| report.updated += 1),
-                    (Ok(_), Ok(_)) => copy_mod(&r, &local, name).map(|_| report.updated += 1),
-                    (Err(e), _) | (_, Err(e)) => Err(e),
-                },
-            };
-            if let Err(e) = result {
+    let mods: Vec<_> = crate::games::all()
+        .into_iter()
+        .flat_map(|game| {
+            let (here, there) = (mods_here(state, game.key), mods_in(&root.join(game_folder(game))));
+            here.union(&there).map(|n| (game, n.clone(), here.contains(n), there.contains(n))).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut at = Progress { copying: false, done: 0, total: mods.len(), name: String::new(), game: String::new(), up: false, got: 0, size: 0 };
+    let mut jobs = Vec::new();
+    for (game, name, here, there) in mods {
+        progress(at.clone());
+        let (local, remote) = (state.central_dir(game.key), root.join(game_folder(game)));
+        let (l, r) = (local.join(&name), remote.join(&name));
+        let print = |on: bool, dir: &Path| if on { fingerprint(dir).map(Some) } else { Ok(None) };
+        let up = match (print(here, &l), print(there, &r)) {
+            (Ok(Some(a)), Ok(Some(b))) if a.files == b.files && a.bytes == b.bytes => None,
+            (Ok(Some(a)), Ok(Some(b))) => Some(if a.newest >= b.newest { (true, a.bytes) } else { (false, b.bytes) }),
+            (Ok(Some(a)), Ok(None)) => Some((true, a.bytes)),
+            (Ok(None), Ok(Some(b))) => Some((false, b.bytes)),
+            (Ok(None), Ok(None)) => None,
+            (Err(e), _) | (_, Err(e)) => {
                 report.errors.push(format!("{} / {name} couldn't be synced: {e}. Sync again to retry it.", game.name));
+                None
             }
+        };
+        if let Some((up, size)) = up {
+            let (from, to) = if up { (l, remote) } else { (r, local) };
+            jobs.push(Job { game: game.name, name, from, to, size, up, update: here && there });
         }
+        at.done += 1;
+    }
+    at = Progress { copying: true, done: 0, total: jobs.len(), size: jobs.iter().map(|j| j.size).sum(), ..at };
+    let mut before = 0;
+    for job in jobs {
+        at = Progress { name: job.name.clone(), game: job.game.into(), up: job.up, got: before, ..at };
+        progress(at.clone());
+        let result = copy_mod(&job.from, &job.to, &job.name, &mut |bytes| {
+            at.got += bytes;
+            progress(at.clone());
+        });
+        match result {
+            Ok(()) if job.update => report.updated += 1,
+            Ok(()) if job.up => report.pushed += 1,
+            Ok(()) => report.pulled += 1,
+            Err(e) => report.errors.push(format!("{} / {} couldn't be synced: {e}. Sync again to retry it.", job.game, job.name)),
+        }
+        at.done += 1;
+        before += job.size;
     }
     let art = artwork::sync(state, art_dir, &meta_dir(root));
     report.art = art.copied;
@@ -349,15 +407,37 @@ mod tests {
         assert_eq!(c.games[0].to_pull, vec!["Remote Mod"]);
         assert_eq!(c.games[0].to_push, vec!["Local Mod"]);
 
-        let r = sync_files(&state, &root, &art).unwrap();
+        let r = sync_files(&state, &root, &art, |_| {}).unwrap();
         assert_eq!((r.pulled, r.pushed, r.updated), (1, 1, 0));
         assert!(state.central_dir("stardew").join("Remote Mod").join("b.txt").exists());
         assert!(root.join("Stardew Valley").join("Local Mod").join("a.txt").exists());
         assert!(check(&state, &root).games.is_empty());
 
         // A second run changes nothing.
-        let r = sync_files(&state, &root, &art).unwrap();
+        let r = sync_files(&state, &root, &art, |_| {}).unwrap();
         assert_eq!((r.pulled, r.pushed, r.updated), (0, 0, 0));
+    }
+
+    #[test]
+    fn progress_counts_mods_then_bytes() {
+        let (_tmp, state, root, art) = setup();
+        write(&state.central_dir("stardew").join("One").join("a.txt"), "12345");
+        write(&state.central_dir("stardew").join("One").join("deep/b.txt"), "123");
+        write(&root.join("Stardew Valley").join("Two").join("c.txt"), "12");
+        let mut seen = Vec::new();
+        sync_files(&state, &root, &art, |p| seen.push(p)).unwrap();
+        assert_eq!(seen.iter().filter(|p| !p.copying).map(|p| (p.done, p.total)).collect::<Vec<_>>(), vec![(0, 2), (1, 2)]);
+        let copying: Vec<_> = seen.iter().filter(|p| p.copying).collect();
+        assert!(copying.iter().all(|p| p.total == 2 && p.size == 10));
+        assert!(copying.windows(2).all(|w| w[0].got <= w[1].got));
+        assert_eq!((copying[0].name.as_str(), copying[0].up, copying[0].got), ("One", true, 0));
+        let last = copying.last().unwrap();
+        assert_eq!((last.name.as_str(), last.up, last.got, last.done), ("Two", false, 10, 1));
+
+        // Nothing to copy: only the comparing shows.
+        let mut seen = Vec::new();
+        sync_files(&state, &root, &art, |p| seen.push(p)).unwrap();
+        assert!(seen.iter().all(|p| !p.copying));
     }
 
     #[test]
@@ -370,7 +450,7 @@ mod tests {
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fs::File::options().write(true).open(local.join("a.txt")).unwrap().set_modified(past).unwrap();
 
-        let r = sync_files(&state, &root, &art).unwrap();
+        let r = sync_files(&state, &root, &art, |_| {}).unwrap();
         assert_eq!(r.updated, 1);
         assert_eq!(fs::read_to_string(local.join("a.txt")).unwrap(), "newer and longer");
         assert!(!state.central_dir("stardew").join(".incoming-Mod").exists());
@@ -394,7 +474,7 @@ mod tests {
         write(&source.join("a.txt"), "new");
         write(&parent.join("Mod/a.txt"), "old");
         write(&parent.join("Mod/gone.txt"), "old");
-        copy_mod(&source, &parent, "Mod").unwrap();
+        copy_mod(&source, &parent, "Mod", &mut |_| {}).unwrap();
         assert_eq!(fs::read_to_string(parent.join("Mod/a.txt")).unwrap(), "new");
         assert!(!parent.join("Mod/gone.txt").exists());
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);

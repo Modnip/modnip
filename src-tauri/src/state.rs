@@ -40,7 +40,14 @@ pub struct Preset {
     /// Their public profile on modnip.app, if it was on: the name in modnip.app/u/<name>.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by_profile: String,
+    /// Your own icon for it, as a PNG data URL; empty for the game's icon. Backed up with the
+    /// loadout, but not sent when it's shared.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
+
+/// How a loadout's icon starts. Anything else (from an edited backup folder, say) isn't shown.
+pub const ICON_PREFIX: &str = "data:image/png;base64,";
 
 /// Where an installed mod came from, so the app can tell which version you have.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,8 +163,11 @@ pub struct State {
     pub shares_made: u32,
     /// Signed in with Discord: who as (the session itself is kept with the API keys).
     pub discord: Option<crate::account::Account>,
-    /// Settings → Profile (experimental): show your profile in the sidebar. Off by default.
+    /// Settings → Profile: the sidebar profile card, turned on by hand. It also shows whenever
+    /// you're signed in with Discord, unless `profile_card_hidden`.
     pub profile_card: bool,
+    /// The profile card was turned off by hand.
+    pub profile_card_hidden: bool,
     /// The mod session you're in, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<crate::session::Current>,
@@ -181,7 +191,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false, session: None }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false, profile_card_hidden: false, session: None }
     }
 }
 

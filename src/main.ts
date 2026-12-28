@@ -47,7 +47,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string; session?: boolean }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string; session?: boolean; icon?: string | null }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -79,6 +79,7 @@ type LocalMod = { path: string; added: number | null; files: number; bytes: numb
 type KeyStatus = { id: string; hint: string | null; note: string | null };
 type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number; openAtLogin: boolean; closeToTray: boolean };
 type SyncCheck = { available: boolean; error: string | null; games: { key: string; toPull: string[]; toPush: string[] }[]; presetsToPull: number; artToPull: number; artToPush: number };
+type SyncProgress = { copying: boolean; done: number; total: number; name: string; game: string; up: boolean; got: number; size: number };
 type SyncReport = { pulled: number; pushed: number; updated: number; presetsIn: number; art: number; errors: string[] };
 type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
@@ -118,8 +119,8 @@ const MC_KIND_ONE: Record<string, string> = { resourcepack: "Resource pack", sha
 /** What Browse and Top mods look for on Minecraft. */
 let mcKind = "mod";
 /** Settings → Profile: your display name and picture. */
-type Profile = { name: string; avatar: string | null; cover: string | null; bio: string; card: boolean };
-let profile: Profile = { name: "", avatar: null, cover: null, bio: "", card: false };
+type Profile = { name: string; avatar: string | null; cover: string | null; bio: string; card: boolean; cardHidden: boolean };
+let profile: Profile = { name: "", avatar: null, cover: null, bio: "", card: false, cardHidden: false };
 invoke<Profile>("get_profile").then((p) => { profile = p; renderProfileChip(); }).catch(() => {});
 type Account = { id: string; name: string; username: string; avatar: string };
 /** Signed in with Discord: who as. */
@@ -264,6 +265,7 @@ let hidden = new Set<string>();
 let gameIcons: Record<string, string> = {};
 let syncInfo: SyncCheck | null = null;
 let syncing = false;
+let syncProgress: SyncProgress | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -324,6 +326,7 @@ const ICONS = {
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
   key: "M7.5 12.5a4 4 0 1 1 2.8-1.2L17 18M14 15l1.5-1.5M12 13l1.5-1.5",
   close: "M5 5l10 10M15 5L5 15",
+  check: "M4 10.5l4 4 8-9",
   sync: "M4 8a6 6 0 0 1 10.5-3M16 4v3.5h-3.5M16 12a6 6 0 0 1-10.5 3M4 16v-3.5h3.5",
 };
 
@@ -468,8 +471,16 @@ function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
     const r = await call<Changed>("set_preset_description", { key: game.key, name: p.name, description: text });
     if (r) { applyChange(r); toast(text ? "Description saved" : "Description removed"); }
   };
-  return el("div", { class: "loadout-panel" },
-    thumb(game, "loadout-panel-img"),
+  const menu = (e: Event) => contextMenu(e as MouseEvent, p.name, [
+    { label: "Share", icon: ICONS.share, run: () => shareLoadoutDialog(game, p.name) },
+    { label: "Edit loadout", icon: ICONS.pencil, run: () => editPresetDialog(game, detail!, p.name) },
+    { label: "Change icon", icon: ICONS.eye, run: () => loadoutIconDialog(game, p) },
+    "line",
+    { label: "Delete loadout", icon: ICONS.trash, danger: true, run: () => deleteLoadout(game, p.name) },
+  ]);
+  return el("div", { class: "loadout-panel", onContextmenu: menu },
+    el("button", { class: "loadout-icon-button", type: "button", title: "Change icon", "aria-label": `Change the icon of ${p.name}`, onClick: () => loadoutIconDialog(game, p) },
+      loadoutIcon(game, p, "loadout-panel-img"), el("span", { class: "avatar-edit" }, icon(ICONS.pencil))),
     el("div", { class: "loadout-panel-text" },
       el("div", { class: "loadout-panel-title" }, p.name),
       el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : modWord(game)), p.target ? ` · ${p.target}` : "",
@@ -482,6 +493,193 @@ function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
       p.description ? iconButton("Edit the description", ICONS.pencil, editDescription, "icon-button subtle") : null,
       button("Share", ICONS.share, () => shareLoadoutDialog(game, p.name), "button small")),
   );
+}
+
+// Right-click menus
+
+type MenuItem = { label: string; icon?: string; danger?: boolean; disabled?: boolean; run?: () => void; more?: MenuItem[] } | "line" | null | false | undefined;
+let closeContextMenu = () => {};
+
+/** A menu where the mouse is (or under the row, from the keyboard's menu key). */
+function contextMenu(e: MouseEvent, label: string, items: MenuItem[]) {
+  // Text boxes and selects keep their own menu.
+  if ((e.target as HTMLElement).closest("input:not([type=checkbox]), textarea, select")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeContextMenu();
+  const from = document.activeElement as HTMLElement | null;
+  const menu = el("div", { class: "menu context-menu", role: "menu", "aria-label": label });
+  const buttons = () => [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const fill = (list: MenuItem[], back?: MenuItem[]) => {
+    const shown = list.filter(Boolean) as (Exclude<MenuItem, null | false | undefined>)[];
+    // No line at the top, at the bottom, or twice in a row.
+    const tidy = shown.filter((x, i) => x !== "line" || (i > 0 && shown[i - 1] !== "line" && shown.slice(i).some((y) => y !== "line")));
+    menu.replaceChildren(
+      ...(back ? [el("button", { class: "menu-item", type: "button", role: "menuitem", onClick: () => { fill(back); buttons()[0]?.focus(); } }, icon(ICONS.back), el("span", {}, "Back")), el("div", { class: "menu-line", role: "separator" })] : []),
+      ...tidy.map((x) => x === "line" ? el("div", { class: "menu-line", role: "separator" })
+        : el("button", {
+          class: `menu-item${x.danger ? " danger" : ""}`, type: "button", role: "menuitem", disabled: x.disabled, "aria-haspopup": x.more ? "menu" : undefined,
+          onClick: () => { if (x.more) { fill(x.more, list); buttons()[1]?.focus(); } else { close(); x.run?.(); } },
+        }, x.icon ? icon(x.icon) : el("span", { class: "menu-gap" }), el("span", {}, x.label), x.more ? el("span", { class: "menu-more", "aria-hidden": "true" }, icon(ICONS.chevron)) : null)));
+    place();
+  };
+  const row = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const keyboard = !e.clientX && !e.clientY || e.button !== 2;
+  const place = () => {
+    const x = keyboard ? row.left + 24 : e.clientX, y = keyboard ? row.bottom - 6 : e.clientY;
+    const { offsetWidth: w, offsetHeight: h } = menu;
+    menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 6))}px`;
+    menu.style.top = `${Math.max(6, y + h + 6 > window.innerHeight ? Math.min(y - h, window.innerHeight - h - 6) : y)}px`;
+  };
+  const outside = (ev: Event) => { if (!menu.contains(ev.target as Node)) close(); };
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); ev.stopPropagation(); close(); from?.focus?.(); return; }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
+    ev.preventDefault();
+    const all = buttons(), at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const to = ev.key === "Home" ? 0 : ev.key === "End" ? all.length - 1 : ev.key === "ArrowDown" ? (at + 1) % all.length : (at <= 0 ? all.length : at) - 1;
+    all[to]?.focus();
+  };
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("wheel", outside, true); window.removeEventListener("blur", close); window.removeEventListener("resize", close);
+    closeContextMenu = () => {};
+  };
+  closeContextMenu = close;
+  document.body.append(menu);
+  fill(items);
+  document.addEventListener("pointerdown", outside, true); document.addEventListener("keydown", onKey, true);
+  document.addEventListener("wheel", outside, true); window.addEventListener("blur", close); window.addEventListener("resize", close);
+  menu.tabIndex = -1;
+  (keyboard ? buttons()[0] : menu)?.focus({ preventScroll: true });
+}
+
+/** Do something that needs a game's page open first. */
+async function withGame(key: string, then: (game: Game) => void) {
+  if (key !== currentKey || !detail) await selectGame(key);
+  const game = games.find((g) => g.key === key);
+  if (game && detail && currentKey === key) then(game);
+}
+
+function gameMenu(e: MouseEvent, game: Game) {
+  const updates = updateCounts[game.key] ?? 0;
+  const vr = game.key === "halo-ce" && !!game.loader?.version || game.key === currentKey && (game.key === MINECRAFT && minecraftVrOn() || game.key === HOGWARTS && hogwartsVrOn());
+  const play = (kind: string) => call("open_link", { key: game.key, kind });
+  const canPlay = game.found && (!!game.steamAppid || game.canPlay);
+  contextMenu(e, game.name, [
+    ...(vr ? [{ label: "Play in VR", icon: ICONS.play, disabled: !canPlay, run: () => playInVr(game) }, { label: "Play on monitor", icon: ICONS.play, disabled: !canPlay, run: () => play("play-flat") }]
+      : game.key === BEAT_SABER ? [canPlay && { label: "Play in VR", icon: ICONS.play, run: async () => { stopClip(); if (await headsetReady(game)) play("play"); } }]
+      : [canPlay && { label: "Play", icon: ICONS.play, run: () => play("play") }]),
+    !!updates && { label: `Update ${plural(updates, modWord(game))}`, icon: ICONS.download, run: () => withGame(game.key, updateAllMods) },
+    "line",
+    favorites.has(game.key) ? { label: "Remove from favorites", icon: ICONS.star, run: () => toggleFavorite(game.key) } : { label: "Add to favorites", icon: ICONS.star, run: () => toggleFavorite(game.key) },
+    { label: "Game settings", icon: ICONS.gear, run: () => withGame(game.key, gameSettings) },
+    "line",
+    { label: "Open mods folder", icon: ICONS.folder, run: () => call("open_mods_folder", { key: game.key }) },
+    game.found && { label: "Open game folder", icon: ICONS.folder, run: () => call("open_game_folder", { key: game.key }) },
+    !["Other", "Disc"].includes(game.store) && { label: `Open on ${game.store}`, icon: ICONS.store, run: () => call("open_link", { key: game.key, kind: "store" }) },
+    !game.found && "line",
+    !game.found && { label: "Remove from sidebar", icon: ICONS.close, run: () => removeFromSidebar(game) },
+  ]);
+}
+
+function modMenu(e: MouseEvent, game: Game, mod: Mod) {
+  const d = detail!;
+  // On one of several selected mods, the menu is for all of them.
+  if (selected.size > 1 && selected.has(mod.name)) {
+    const chosen = d.mods.filter((m) => selected.has(m.name));
+    const turn = async (on: boolean) => {
+      let last: Changed | undefined;
+      const warnings: string[] = [];
+      for (const m of chosen.filter((m) => m.enabled !== on)) {
+        const r = await call<Changed>("set_mod_enabled", { key: game.key, name: m.name, enabled: on });
+        if (r) { last = r; warnings.push(...r.warnings); }
+      }
+      if (last && currentKey === game.key) applyChange({ ...last, warnings: [...new Set(warnings)] });
+    };
+    contextMenu(e, `${chosen.length} mods`, [
+      { label: `Turn ${chosen.length} ${modWord(game)}s on`, disabled: !game.found || chosen.every((m) => m.enabled), run: () => turn(true) },
+      { label: `Turn ${chosen.length} ${modWord(game)}s off`, disabled: !game.found || chosen.every((m) => !m.enabled), run: () => turn(false) },
+      "line",
+      { label: `Remove ${chosen.length} ${modWord(game)}s`, icon: ICONS.trash, danger: true, run: () => removeSelected(game) },
+    ]);
+    return;
+  }
+  const info = siteInfo(game.key, mod.name);
+  const loadouts = d.presets.filter((p) => !p.session && !p.mods.includes(mod.name));
+  contextMenu(e, mod.name, [
+    { label: mod.enabled ? "Turn off" : "Turn on", icon: mod.enabled ? ICONS.close : ICONS.check, disabled: !game.found || busy.has(mod.name), run: async () => {
+      busy.add(mod.name); renderMain();
+      const r = await call<Changed>("set_mod_enabled", { key: game.key, name: mod.name, enabled: !mod.enabled });
+      busy.delete(mod.name);
+      if (r && currentKey === game.key) applyChange(r); else renderMain();
+    } },
+    info?.update && { label: info.updateId ? `Update to ${info.latestVersion}` : `Get ${info.latestVersion} from its page`, icon: ICONS.download, run: () => info.updateId ? updateMod(game, mod.name) : call("open_page", { url: info.filesUrl }) },
+    !!loadouts.length && { label: "Add to loadout", icon: ICONS.plus, more: loadouts.map((p) => ({ label: p.name, run: async () => {
+      const r = await call<Changed>("add_mod_to_loadout", { key: game.key, loadout: p.name, name: mod.name });
+      if (r) { if (currentKey === game.key) applyChange(r); toast(`${mod.name} added to “${p.name}”`); }
+    } })) },
+    "line",
+    { label: "Details", icon: ICONS.eye, run: () => modDetails(game, mod) },
+    { label: "Open folder", icon: ICONS.folder, run: () => call("open_mod_folder", { key: game.key, name: mod.name }) },
+    !!info?.pageUrl && { label: `Open on ${SOURCE_NAMES[info.source] ?? "its site"}`, icon: ICONS.arrow, run: () => call("open_page", { url: info.pageUrl }) },
+    "line",
+    { label: "Remove", icon: ICONS.trash, danger: true, run: () => removeMod(game, mod) },
+  ]);
+}
+
+/** A loadout's own icon, or its game's. */
+function loadoutIcon(game: Game, p: Detail["presets"][number], cls: string): HTMLElement {
+  return p.icon ? el("img", { class: `${cls} pixel`, src: p.icon, alt: "" }) : thumb(game, cls);
+}
+
+/** Pick a loadout's icon: one of Modnip's avatars, your own picture, or the game's icon. */
+function loadoutIconDialog(game: Game, p: Detail["presets"][number]) {
+  let saving = false;
+  const set = async (args: { path?: string; data?: number[] }, done: string) => {
+    if (saving) return;
+    saving = true;
+    const r = await call<Changed>("set_preset_icon", { key: game.key, name: p.name, path: args.path ?? null, data: args.data ?? null });
+    saving = false;
+    if (!r) return;
+    close();
+    if (currentKey === game.key) applyChange(r);
+    toast(done);
+  };
+  const pickFile = async () => {
+    const path = await open({ multiple: false, title: "Choose an icon", filters: [{ name: "Pictures (.png, .jpg, .ico)", extensions: ["png", "jpg", "jpeg", "ico"] }] });
+    if (typeof path === "string") await set({ path }, "Icon changed");
+  };
+  const close = modal(`Icon for “${p.name}”`, [
+    el("div", { class: "loadout-icon-now" }, loadoutIcon(game, p, "loadout-panel-img"),
+      el("p", { class: "muted small" }, "Your own picture is made into pixel art, like the game icons. The icon is only for you: loadouts you share carry the game's icon.")),
+    el("div", { class: "row-buttons" },
+      button("Choose your own…", ICONS.folder, pickFile, "button small"),
+      p.icon ? button("Use the game's icon", null, () => set({}, "Back to the game's icon"), "button small subtle") : null as unknown as HTMLElement),
+    el("h3", { class: "section-title" }, "Or pick one of Modnip's"),
+    avatarSets((data) => set({ data }, "Icon changed")),
+  ], []);
+}
+
+/** Modnip's own avatars, one row per character, in every theme's colours. */
+function avatarSets(pick: (png: number[], label: string) => void): HTMLElement {
+  const sets = el("div", { class: "avatar-sets" });
+  fetch("/avatars/index.json").then((r) => r.json() as Promise<AvatarList>).then((list) => {
+    sets.replaceChildren(...list.characters.map((c) => el("div", { class: "avatar-set" },
+      el("span", { class: "muted small avatar-set-name" }, c.name),
+      el("div", { class: "avatar-grid" }, ...list.avatars.filter((a) => a.character === c.id).map((a) => el("button", {
+        class: "avatar-choice", type: "button", title: a.label, "aria-label": `Use ${a.label}`,
+        onClick: async () => pick(Array.from(new Uint8Array(await (await fetch(`/avatars/${a.id}.png`)).arrayBuffer())), a.label),
+      }, el("img", { src: `/avatars/${a.id}.png`, alt: "" })))))));
+  }).catch(() => {});
+  return sets;
+}
+
+async function deleteLoadout(game: Game, name: string) {
+  if (!(await confirmDialog("Delete loadout?", `“${name}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
+  const r = await call<Changed>("delete_preset", { key: game.key, name });
+  if (r) applyChange(r);
 }
 
 // Artwork
@@ -555,17 +753,50 @@ function toggleFavorite(key: string) {
   renderSidebar();
 }
 
+// Games that aren't installed are listed under Not installed once they've been opened, favorited or
+// played here, until they're removed. Both lists are kept on this PC.
+const listedGames = new Set<string>(JSON.parse(localStorage.getItem("listedGames") ?? "[]"));
+const removedGames = new Set<string>(JSON.parse(localStorage.getItem("removedGames") ?? "[]"));
+function saveListed() {
+  localStorage.setItem("listedGames", JSON.stringify([...listedGames]));
+  localStorage.setItem("removedGames", JSON.stringify([...removedGames]));
+}
+
+/** An installed game stays listed if it's uninstalled later, and one that's back is no longer removed. */
+function noteInstalled() {
+  let changed = false;
+  for (const g of games.filter((x) => x.found)) {
+    if (!listedGames.has(g.key)) { listedGames.add(g.key); changed = true; }
+    if (removedGames.delete(g.key)) changed = true;
+  }
+  if (changed) saveListed();
+}
+
+const inNotInstalled = (g: Game) => !g.found && !removedGames.has(g.key) && (g.custom || favorites.has(g.key) || listedGames.has(g.key));
+
+/** Take a game that isn't installed out of the sidebar. Its mods and loadouts stay. */
+async function removeFromSidebar(game: Game) {
+  removedGames.add(game.key);
+  listedGames.delete(game.key);
+  if (favorites.delete(game.key)) localStorage.setItem("favorites", JSON.stringify([...favorites]));
+  saveListed();
+  const next = game.key === currentKey ? sorted(games.filter((g) => g.found))[0] : undefined;
+  if (next) await selectGame(next.key); else renderSidebar();
+  toast(`${game.name} removed. Its mods are kept, and it's still in Add a game.`);
+}
+
 function renderSidebar() {
-  // Games that aren't installed live in Add a game, so the sidebar only lists what you can play (and favorites).
+  noteInstalled();
   for (const [id, list] of [
-    ["favorites", games.filter((g) => favorites.has(g.key))],
-    ["installed", games.filter((g) => (g.found || g.custom) && !favorites.has(g.key))],
+    ["favorites", games.filter((g) => favorites.has(g.key) && g.found)],
+    ["installed", games.filter((g) => g.found && !favorites.has(g.key))],
+    ["missing", games.filter(inNotInstalled)],
   ] as const) {
     const ul = $(id);
     ul.replaceChildren(
       ...sorted(list).map((game) => {
         const fav = favorites.has(game.key);
-        return el("li", { class: "game-row" },
+        return el("li", { class: "game-row", onContextmenu: (e) => gameMenu(e as MouseEvent, game) },
           el("button", {
             class: `game-item${game.key === currentKey ? " selected" : ""}${game.found ? "" : " not-found"}`,
             type: "button",
@@ -575,14 +806,18 @@ function renderSidebar() {
           }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null,
             session?.key === game.key ? el("span", { class: "session-tag", title: session.hosting ? "Your mod session" : `In ${session.host.name}'s mod session` }, icon(ICONS.friends)) : null,
             updateCounts[game.key] ? el("span", { class: "update-count", title: `${plural(updateCounts[game.key], "mod update")} available` }, String(updateCounts[game.key])) : null),
-          el("button", {
+          game.found ? el("button", {
             class: `star-button${fav ? " on" : ""}`,
             type: "button",
             "aria-label": fav ? `Remove ${game.name} from favorites` : `Add ${game.name} to favorites`,
             "aria-pressed": fav ? "true" : "false",
             title: fav ? "Remove from favorites" : "Add to favorites",
             onClick: () => toggleFavorite(game.key),
-          }, icon(fav ? ICONS.starOn : ICONS.star)),
+          }, icon(fav ? ICONS.starOn : ICONS.star))
+            : el("button", {
+              class: "star-button", type: "button", "aria-label": `Remove ${game.name} from the sidebar`, title: "Remove from sidebar",
+              onClick: () => removeFromSidebar(game),
+            }, icon(ICONS.close)),
         );
       }),
     );
@@ -680,7 +915,7 @@ function loaderPill(game: Game): HTMLElement | null {
   return el("div", { class: "pill pill-warn" },
     el("span", { class: "dot" }),
     `${loader.name} undetected`,
-    el("button", { class: "pill-link", type: "button", onClick: () => game.key === RAILROADER && game.found ? ummDialog(game) : loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
+    el("button", { class: "pill-link", type: "button", onClick: () => game.key === RAILROADER && game.found ? ummDialog(game) : loader.installable && (game.found || loaderHost(loader) === "Thunderstore") ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
       `Get ${loader.name}`, icon(ICONS.arrow)),
   );
 }
@@ -744,14 +979,16 @@ function loaderDialog(game: Game, loader: Loader) {
     close();
     if (r) { toast(`${loader.name} installed. Start the game once to finish setting it up.`); await refresh(true); refreshLoaderUpdate(game.key, true); }
   }, "button primary");
+  if (!game.found) auto.setAttribute("disabled", "");
   close = modal(`Install ${loader.name}`, [
+    game.found ? null : el("p", { class: "note" }, `Install ${game.name} first. Then Modnip can add ${loader.name} to it for you.`),
     el("p", {}, `${game.name} needs ${loader.name} to load mods. Unlike mods, it has to be real files in the game's own folder, next to the .exe.`),
     el("p", { class: "note warn-note" }, `If Modnip installs it, the files go straight into the game's folder and stay there when Modnip is uninstalled. To remove ${loader.name} later, delete the BepInEx folder, winhttp.dll and doorstop_config.ini from the game's folder, or use Steam's "Verify integrity of game files".`),
     el("h3", { class: "section-title" }, "Or install it yourself"),
     steps,
     el("div", { class: "row-buttons" },
       button(`${loader.name} on Thunderstore`, ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
-      button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small"),
+      ...(game.found ? [button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small")] : []),
     ),
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
@@ -1512,19 +1749,19 @@ function addGameDialog() {
   let close = () => {};
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const shown = [...games].filter((g) => !g.custom && g.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    const shown = [...games].filter((g) => (!g.custom || removedGames.has(g.key)) && g.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
     const rows: HTMLElement[] = shown.map((g) => el("button", {
       class: "add-game-row", type: "button", title: g.found ? `Open ${g.name}` : `See what ${g.name} needs`,
       onClick: async () => { close(); await selectGame(g.key); },
     }, thumb(g, "game-thumb"), el("span", { class: "add-game-name" }, g.name), g.beta ? betaTag() : null,
-      el("span", { class: "muted small" }, g.found ? "In your sidebar" : g.store === "Disc" ? "Not installed · PC disc" : `Not installed · ${g.store}`)));
+      el("span", { class: "muted small" }, g.found ? "In your sidebar" : g.custom ? "Not installed · Added by hand" : g.store === "Disc" ? "Not installed · PC disc" : `Not installed · ${g.store}`)));
     if (!rows.length) rows.push(el("p", { class: "muted small" }, "No games match. You can still add it by hand below."));
     list.replaceChildren(...rows);
   };
   search.addEventListener("input", draw);
   draw();
   close = modal("Add a game", [
-    el("p", { class: "muted small" }, "Games Modnip supports. Installed games show up in the sidebar by themselves; pick one that isn't installed to see what it needs, or to point Modnip at its folder."),
+    el("p", { class: "muted small" }, "Games Modnip supports. Installed games show up in the sidebar by themselves. Pick one that isn't installed to see what it needs, or to point Modnip at its folder; it's listed under Not installed until you remove it."),
     search,
     list,
   ], [
@@ -1943,6 +2180,13 @@ async function headsetReady(game: Game): Promise<boolean> {
   return !problem || confirmDialog("Headset not ready?", problem, "Start anyway");
 }
 
+/** Start a game in VR, asking first when the headset doesn't look ready. */
+async function playInVr(game: Game) {
+  if (!(await headsetReady(game))) return;
+  const r = await call("open_link", { key: game.key, kind: "play-vr" });
+  if (r !== undefined) await refresh(true);
+}
+
 /** Play with a menu beside it (like Steam's) for games that can start in VR or on the monitor.
  *  The choice is remembered per game; picking one only changes the button, like Steam. */
 function vrPlayButton(game: Game): HTMLElement {
@@ -1962,7 +2206,7 @@ function vrPlayButton(game: Game): HTMLElement {
   let mode: Mode = localStorage.getItem(saved) === "monitor" ? "monitor" : "vr";
   const wrap = el("div", { class: "menu-wrap split-play" });
   const main = button(modes[mode].label, ICONS.play, async () => {
-    if (mode === "vr" && !(await headsetReady(game))) return;
+    if (mode === "vr") return playInVr(game);
     const r = await call("open_link", { key: game.key, kind: modes[mode].kind });
     if (r !== undefined) await refresh(true);
   }, "button primary play split-main", !game.found);
@@ -2162,6 +2406,10 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   if (d.mods.length && game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce" && game.key !== RAILROADER) parts.push(el("div", { class: "note warn-note access-note" },
     el("p", {}, `Windows doesn't let Modnip add ${modWord(game)}s to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
+  const loader = game.loader;
+  if (game.found && loader && !loader.version && loader.installable && loaderHost(loader) === "Thunderstore") parts.push(el("div", { class: "note warn-note loader-note" },
+    el("p", {}, `${game.name} needs `, el("strong", {}, loader.name), " to load mods, and it isn't installed yet. Modnip can add it for you."),
+    el("div", { class: "row-buttons" }, button(`Install ${loader.name}`, ICONS.download, () => loaderDialog(game, loader), "button small primary"))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
   if (game.key === RAILROADER && game.found) parts.push(railroaderSetupCard(game));
   if (game.key === HOGWARTS && game.found) parts.push(hogwartsVrCard());
@@ -2216,9 +2464,13 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     all.checked = selected.size > 0 && selected.size === shownMods.length;
     all.indeterminate = selected.size > 0 && selected.size < shownMods.length;
     all.addEventListener("change", () => { selected = all.checked ? new Set(shownMods.map((m) => m.name)) : new Set(); renderMain(); });
+    const updatable = modChecks[game.key]?.check.mods.filter((m) => m.update && m.updateId && d.mods.some((x) => x.name === m.modName)).length ?? 0;
     const head = el("li", { class: "mod-row mod-head" },
       el("label", { class: "select-all" }, all, el("span", {}, selected.size ? `${selected.size} selected` : "Select all")),
       el("div", { class: "toolbar-spacer" }),
+      updatingAll?.key === game.key
+        ? el("span", { class: "muted small update-all-now", role: "status" }, `Updating ${updatingAll.name} (${updatingAll.done + 1} of ${updatingAll.total})…`)
+        : !selected.size && updatable > 1 ? button(`Update all · ${updatable}`, ICONS.download, () => updateAllMods(game), "button small primary", !!updatingAll) : null,
       canImport(game) ? importButton(game) : null,
       !selected.size && game.found ? (() => {
         const anyOn = d.mods.some((m) => m.enabled);
@@ -2256,13 +2508,14 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
           ? el("button", {
             class: "update-tag", type: "button",
             title: info.updateId ? `Update ${mod.name} to ${info.latestVersion}` : (info.updateNote ?? "Open the mod's files page"),
+            disabled: updatingAll?.key === game.key && !!info.updateId,
             onClick: () => info.updateId ? updateMod(game, mod.name) : call("open_page", { url: info.filesUrl }),
           }, icon(ICONS.download), `Update ${info.latestVersion}`)
           : null;
         const missing = info?.dependencies.filter((x) => x.required && !x.installed && !x.loader).length ?? 0;
         const pic = info?.image ? el("img", { class: "mod-img", src: info.image, alt: "", loading: "lazy" }) : null;
         pic?.addEventListener("error", () => pic.remove());
-        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}${info?.summary ? " rich" : ""}${unfit.includes(mod) ? " unfit" : ""}` },
+        return el("li", { class: `mod-row${selected.has(mod.name) ? " selected" : ""}${info?.summary ? " rich" : ""}${unfit.includes(mod) ? " unfit" : ""}`, onContextmenu: (e) => modMenu(e as MouseEvent, game, mod) },
           box,
           pic,
           el("div", { class: "mod-main" },
@@ -2300,6 +2553,13 @@ let syncDismissed = "";
 function renderSyncPill(game: Game | undefined) {
   const pill = $("sync-pill");
   const hide = () => { pill.hidden = true; pill.replaceChildren(); };
+  if (syncing) {
+    pill.className = "sync-pill";
+    pill.title = "";
+    pill.replaceChildren(icon(ICONS.sync), syncBar());
+    pill.hidden = false;
+    return;
+  }
   if (!syncInfo || !game) return hide();
   const g = syncInfo.games.find((x) => x.key === game.key);
   const pieces: string[] = [];
@@ -2313,15 +2573,44 @@ function renderSyncPill(game: Game | undefined) {
   }
   const names = [...(g?.toPull ?? []).map((n) => `↓ ${n}`), ...(g?.toPush ?? []).map((n) => `↑ ${n}`)].join("\n");
   const state = JSON.stringify([game.key, pieces, names]);
-  if (!pieces.length || (state === syncDismissed && !syncing)) return hide();
+  if (!pieces.length || state === syncDismissed) return hide();
   pill.className = `sync-pill${syncInfo.available ? "" : " warn"}`;
   pill.title = names;
   pill.replaceChildren(icon(ICONS.sync),
     el("span", {}, pieces.join(" · ")),
-    ...(syncInfo.available ? [button(syncing ? "Syncing…" : "Sync now", null, () => runSync(), "button small primary", syncing)] : []),
+    ...(syncInfo.available ? [button("Sync now", null, () => runSync(), "button small primary")] : []),
     iconButton("Hide until something changes", ICONS.close, () => { syncDismissed = state; hide(); }, "icon-button"));
   pill.hidden = false;
 }
+
+/** The bar of a running sync, in the pill and in Settings → Folders. */
+function syncBar(): HTMLElement {
+  const bar = el("div", { class: "session-progress sync-progress" },
+    el("div", { class: "session-progress-text" }, el("span", {}), el("span", { class: "muted small" })),
+    el("div", { class: "session-bar", role: "progressbar", "aria-label": "Backup progress", "aria-valuemin": "0", "aria-valuemax": "100" }, el("div", {})));
+  fillSyncBar(bar);
+  return bar;
+}
+
+function fillSyncBar(bar: HTMLElement) {
+  const p = syncProgress;
+  const [what, amount] = bar.querySelectorAll("span");
+  // Comparing first, then copying: the bar is about the copying, which is what takes the time.
+  what.textContent = !p ? "Syncing with your backup folder…"
+    : p.copying ? `${p.up ? "Backing up" : "Bringing in"} ${p.name} (${p.done + 1} of ${p.total})`
+    : `Comparing your mods (${p.done + 1} of ${p.total})`;
+  amount.textContent = p?.copying && p.size ? `${formatBytes(p.got)} of ${formatBytes(p.size)}` : "";
+  const percent = !p ? 0 : Math.min(100, Math.floor((p.copying ? (p.size ? p.got / p.size : p.done / p.total) : p.done / Math.max(1, p.total)) * 100));
+  const track = bar.querySelector<HTMLElement>(".session-bar")!;
+  track.classList.toggle("comparing", !p?.copying);
+  track.setAttribute("aria-valuenow", String(percent));
+  (track.firstElementChild as HTMLElement).style.width = `${percent}%`;
+}
+listen<SyncProgress>("sync-progress", (e) => {
+  if (!syncing) return;
+  syncProgress = e.payload;
+  document.querySelectorAll<HTMLElement>(".sync-progress").forEach(fillSyncBar);
+}).catch(() => {});
 
 /** Network share: sign in to an SMB share with a username and password, without mapping a drive.
  *  The sign-in is kept in Windows Credential Manager. Resolves with the new settings, or nothing if cancelled. */
@@ -2372,10 +2661,13 @@ async function checkSync() {
 async function runSync(): Promise<boolean> {
   if (syncing) return false;
   syncing = true;
+  syncProgress = null;
   renderMain();
-  toast("Syncing with your backup folder…");
+  document.dispatchEvent(new Event("sync-running"));
   const r = await call<SyncReport>("sync_now");
   syncing = false;
+  syncProgress = null;
+  document.dispatchEvent(new Event("sync-running"));
   if (r) {
     const done = [
       r.pulled && `${plural(r.pulled, "mod")} brought in`,
@@ -2475,11 +2767,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
   }, "button small"));
   if (active) {
     actions.push(iconButton(`Edit loadout ${active}`, ICONS.pencil, () => editPresetDialog(game, d, active), "icon-button subtle"));
-    actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, async () => {
-      if (!(await confirmDialog("Delete loadout?", `“${active}” will be deleted. Your mods stay as they are.`, "Delete", true))) return;
-      const r = await call<Changed>("delete_preset", { key: game.key, name: active });
-      if (r) applyChange(r);
-    }, "icon-button subtle"));
+    actions.push(iconButton(`Delete loadout ${active}`, ICONS.trash, () => deleteLoadout(game, active), "icon-button subtle"));
   }
   return el("div", { class: "preset-bar" },
     select,
@@ -2551,6 +2839,41 @@ async function updateMod(game: Game, name: string) {
   toast(`Updating ${name}…`);
   const r = await call<Changed>("update_mod", { key: game.key, name });
   if (r) { applyChange(r); toast(`${name} updated`); }
+}
+
+/** Updates being installed with Update all: the game, how many are done, and the one at work. */
+let updatingAll: { key: string; done: number; total: number; name: string } | null = null;
+
+/** Update every mod of a game that Modnip can download a newer version of. */
+async function updateAllMods(game: Game) {
+  if (updatingAll) return;
+  await refreshModCheck(game.key);
+  for (let i = 0; i < 120 && checking.has(game.key); i++) await new Promise((r) => setTimeout(r, 250));
+  const due = modChecks[game.key]?.check.mods.filter((m) => m.update) ?? [];
+  const names = due.filter((m) => m.updateId).map((m) => m.modName);
+  const byHand = due.filter((m) => !m.updateId).length;
+  if (!names.length) {
+    toast(byHand ? `${plural(byHand, "update")} can only be downloaded on the mod's page. Click Update next to it.` : "Every mod is up to date", byHand ? "warn" : "info");
+    return;
+  }
+  const failed: string[] = [];
+  const warnings: string[] = [];
+  let last: Changed | undefined;
+  for (const [i, name] of names.entries()) {
+    updatingAll = { key: game.key, done: i, total: names.length, name };
+    if (currentKey === game.key) renderMain();
+    try {
+      last = await invoke<Changed>("update_mod", { key: game.key, name });
+      warnings.push(...last.warnings);
+      if (currentKey === game.key) detail = last.detail;
+    } catch (e) { failed.push(`${name}: ${await logError("update_mod", e)}`); }
+  }
+  updatingAll = null;
+  if (last && currentKey === game.key) applyChange({ ...last, warnings: [...new Set(warnings)] });
+  else { renderMain(); refreshModCheck(game.key, true); }
+  if (names.length > failed.length) toast(`${plural(names.length - failed.length, modWord(game))} updated`);
+  for (const f of failed) toast(f, "error");
+  if (byHand) toast(`${plural(byHand, "update")} left, to download on the mod's page`, "warn");
 }
 
 function formatBytes(n: number) {
@@ -3426,7 +3749,7 @@ function sessionPanel(game: Game, s: Session): HTMLElement {
     if (canSync(p)) actions.push(button("Sync", ICONS.sync, () => syncSession(game), "button small primary", !game.found));
   }
   if (s.problem) body.push(el("p", { class: "note small" }, s.problem));
-  actions.push(button(s.ended && (s.hosting || !s.synced) ? "Close" : s.hosting ? "End session" : "Leave", null, () => leaveSession(s), "button small subtle", !!sessionBusy));
+  actions.push(button(s.ended && (s.hosting || !s.synced) ? "Close" : s.hosting ? "End session" : "Leave", null, () => leaveSession(s), s.ended && (s.hosting || !s.synced) ? "button small subtle" : "button small danger", !!sessionBusy));
   return el("section", { id: "session-panel", class: "card session-panel", "aria-label": "Mod session" },
     el("div", { class: "session-head" }, icon(ICONS.friends),
       el("div", { class: "session-title" }, el("strong", {}, s.hosting ? "Your mod session" : `Session with ${host}`), el("span", { class: "muted small" }, meta)),
@@ -4054,6 +4377,12 @@ function resultCard(game: Game, r: Result): HTMLElement {
     title: r.canInstall ? "Show details" : `Open on ${SOURCE_NAMES[r.source] ?? "the site"}`,
     onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
     onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
+    onContextmenu: (e: Event) => contextMenu(e as MouseEvent, r.name, [
+      r.canInstall && { label: installed ? "Reinstall" : "Install", icon: ICONS.download, disabled: busy.has(installKey), run: () => installResult(game, r) },
+      r.canInstall && { label: "Details", icon: ICONS.eye, run: open },
+      { label: `Open on ${SOURCE_NAMES[r.source] ?? "the site"}`, icon: ICONS.arrow, run: () => call("open_page", { url: r.pageUrl }) },
+      { label: "Copy link", icon: ICONS.share, run: async () => { await navigator.clipboard.writeText(r.pageUrl); toast("Link copied"); } },
+    ]),
   },
     withClip(r, img),
     el("div", { class: "result-text" },
@@ -4100,12 +4429,14 @@ function profilePic(cls: string): HTMLElement {
   return el("div", { class: `${cls} lv-initial` }, (myName() || "?").slice(0, 1).toUpperCase());
 }
 
-/** Bottom of the sidebar: you and the settings cog, once you've set a name or picture. Until then, Settings as usual. */
+/** Shown when you're signed in with Discord, unless turned off; otherwise only if it was turned on by hand. */
+const cardOn = () => !profile.cardHidden && (!!discord || profile.card);
+
+/** Bottom of the sidebar: you and the settings cog, with the profile card on. Otherwise, Settings as usual. */
 function renderProfileChip() {
   const settingsButton = $("settings");
   document.querySelector(".profile-chip")?.remove();
-  // Experimental and off by default: only with the switch on in Settings → Profile, and a profile set up.
-  const has = profile.card && !!(discord || profile.name || profile.avatar);
+  const has = cardOn() && !!(discord || profile.name || profile.avatar);
   settingsButton.hidden = has;
   if (!has) return;
   settingsButton.after(el("div", { class: "profile-chip" },
@@ -4383,20 +4714,10 @@ function profilePane(): HTMLElement {
     if (await call("set_avatar", { path: null }) === undefined) return;
     profile.avatar = null; closePop(); drawPreview(); renderProfileChip(); toast("Picture removed");
   }, "button small subtle");
-  // Modnip's own avatars, one row per character, in every theme's colours.
-  const builtIns = el("div", { class: "avatar-sets" });
-  fetch("/avatars/index.json").then((r) => r.json() as Promise<AvatarList>).then((list) => {
-    builtIns.replaceChildren(...list.characters.map((c) => el("div", { class: "avatar-set" },
-      el("span", { class: "muted small avatar-set-name" }, c.name),
-      el("div", { class: "avatar-grid" }, ...list.avatars.filter((a) => a.character === c.id).map((a) => el("button", {
-        class: "avatar-choice", type: "button", title: a.label, "aria-label": `Use ${a.label}`,
-        onClick: async () => {
-          const bytes = new Uint8Array(await (await fetch(`/avatars/${a.id}.png`)).arrayBuffer());
-          if (await call("set_avatar_png", { data: Array.from(bytes) }) === undefined) return;
-          await picked(`Picture set: ${a.label}`);
-        },
-      }, el("img", { src: `/avatars/${a.id}.png`, alt: "" })))))));
-  }).catch(() => {});
+  const builtIns = avatarSets(async (data, label) => {
+    if (await call("set_avatar_png", { data }) === undefined) return;
+    await picked(`Picture set: ${label}`);
+  });
   pop.append(
     el("div", { class: "row-buttons" }, button("Choose your own…", ICONS.folder, pickFile, "button small"), removeButton),
     el("p", { class: "muted small" }, "Or pick a Modnip avatar. These are tiny, so they're shared along with your name; your own picture stays on this PC."),
@@ -4426,8 +4747,14 @@ function profilePane(): HTMLElement {
       el("div", { class: "profile-identity" }, preview,
         el("label", { class: "form-field" }, el("span", { class: "field-label" }, "Display name"), nameInput)));
   };
+  const cardSwitch = el("div", {});
+  const drawCardSwitch = () => cardSwitch.replaceChildren(switchRow("Show my profile card in the sidebar", cardOn(), async (on) => {
+    if (await call("set_profile_card", { on }) === undefined) return false;
+    profile.card = on; profile.cardHidden = !on; renderProfileChip(); return true;
+  }, discord ? "Your name and picture at the bottom of the sidebar. Click them for your profile card." : "Your name and picture at the bottom of the sidebar, once you've set one above. Click them for your profile card."));
   drawIdentity();
-  const redraw = () => { if (!identity.isConnected) document.removeEventListener("account-changed", redraw); else drawIdentity(); };
+  drawCardSwitch();
+  const redraw = () => { if (!identity.isConnected) document.removeEventListener("account-changed", redraw); else { drawIdentity(); drawCardSwitch(); } };
   document.addEventListener("account-changed", redraw);
 
   // The profile card's cover: yours, or Modnip's grass field. Yours to change, signed in or not.
@@ -4467,11 +4794,7 @@ function profilePane(): HTMLElement {
     el("p", { class: "muted small" }, "Cover: the top of your profile card. Pictures can be animated (GIF, animated PNG or WebP)."),
     coverPreview,
     coverButtons,
-    el("h3", { class: "section-title" }, "Experimental"),
-    switchRow("Profile card in the sidebar", profile.card, async (on) => {
-      if (await call("set_profile_card", { on }) === undefined) return false;
-      profile.card = on; renderProfileChip(); return true;
-    }, "Shows your name and picture at the bottom of the sidebar, with a profile card when clicked. Needs a display name, picture or Discord sign-in."),
+    cardSwitch,
   );
 }
 
@@ -4554,6 +4877,15 @@ async function openSettings(start = "themes") {
     const after = await call<Settings>("get_settings");
     if (after) renderSync(after);
   }, "button small");
+  const syncBarHolder = el("div", {});
+  const drawSyncing = () => {
+    if (!syncBarHolder.isConnected && syncBarHolder.dataset.shown && !document.querySelector(".settings-layout")) { document.removeEventListener("sync-running", drawSyncing); return; }
+    syncBarHolder.dataset.shown = "1";
+    syncBarHolder.replaceChildren(...(syncing ? [syncBar()] : []));
+    syncNow.toggleAttribute("disabled", syncing);
+  };
+  document.addEventListener("sync-running", drawSyncing);
+  drawSyncing();
   const render = (ks: KeyStatus[]) => list.replaceChildren(...ks.map((k) => keyCard(k, render)), thunderstoreCard());
   render(keys);
   const panes: Record<string, [string, HTMLElement]> = {
@@ -4596,6 +4928,7 @@ async function openSettings(start = "themes") {
     el("h3", { class: "section-title" }, "Backup folder"),
     syncPath,
     el("div", { class: "row-buttons" }, chooseSync, shareSync, removeSync, syncNow),
+    syncBarHolder,
     syncNote,
     el("p", { class: "muted small" }, "Choose a folder on this PC, or a network share (a NAS or home server): Modnip signs in to the share with its username and password, without mapping a drive. Mods, loadouts and custom artwork are copied both ways, so another PC pointed at the same folder (a network share works) gets everything. Nothing is ever deleted from either side; when a mod is in both places, the more recently changed copy wins."),
     importBackupSection(),
@@ -5214,6 +5547,8 @@ async function refresh(quiet = false) {
 }
 
 async function selectGame(key: string) {
+  // One that isn't installed joins the sidebar under Not installed.
+  if (!listedGames.has(key) || removedGames.has(key)) { listedGames.add(key); removedGames.delete(key); saveListed(); }
   if (key !== currentKey) { tab = "installed"; selected.clear(); }
   currentKey = key;
   localStorage.setItem("lastGame", key);
@@ -5448,9 +5783,10 @@ function showUpdateReady(u: AppUpdate) {
   const b = $("update");
   b.hidden = false;
   b.title = `Modnip ${u.version} is ready. Restart to finish updating.`;
+  document.dispatchEvent(new Event("update-ready"));
 }
 
-const readyNote = (u: AppUpdate) => `Modnip ${u.version} is ready. Click Update ready · Restart in the sidebar.`;
+const readyNote = (u: AppUpdate) => `Modnip ${u.version} is ready to install.`;
 
 /** Looks for a new version and downloads it. Returns what happened, for Settings → About. */
 async function checkForUpdate(): Promise<string> {
@@ -5500,6 +5836,10 @@ function channelPicker(): HTMLElement {
     seg.replaceChildren(...(["stable", "nightly"] as Channel[]).map((c) =>
       el("button", { type: "button", role: "radio", "aria-checked": String(follows(c)), class: follows(c) ? "active" : "", disabled: working, onClick: () => pick(c) }, CHANNEL_NAMES[c])));
     check.disabled = working;
+    check.hidden = !!pendingUpdate;
+    install.hidden = !pendingUpdate;
+    install.disabled = working;
+    if (pendingUpdate) install.lastChild!.textContent = `Restart and update to ${pendingUpdate.version}`;
     now.textContent = `You're running ${appVersion}, a ${buildKind} build. ` + (
       buildKind === "test" ? "It was built by hand, so it isn't on a channel and doesn't update by itself."
         : channel === "nightly" ? "On Nightly, you get each new nightly, and the stable version when it's newer."
@@ -5541,8 +5881,21 @@ function channelPicker(): HTMLElement {
     return `${got.version} didn't install, so nothing changed.`;
   });
   const check = button("Check for updates", ICONS.sync, () => work(checkForUpdate), "button small") as HTMLButtonElement;
+  const install = button("Restart and update", ICONS.download, () => work(async () => {
+    const version = pendingUpdate?.version;
+    result.textContent = `Installing ${version}…`;
+    return await installUpdate() ? `Restarting into ${version}…` : `${version} didn't install. Check for updates to try again.`;
+  }), "button small primary") as HTMLButtonElement;
   draw();
-  return el("div", {}, now, el("div", { class: "row-buttons" }, seg, check), result);
+  if (pendingUpdate) result.textContent = readyNote(pendingUpdate);
+  const box = el("div", {}, now, el("div", { class: "row-buttons" }, seg, check, install), result);
+  // One found by the timer while Settings is open.
+  const found = () => {
+    if (!document.querySelector(".settings-layout")) { document.removeEventListener("update-ready", found); return; }
+    if (!working) { draw(); if (pendingUpdate) result.textContent = readyNote(pendingUpdate); }
+  };
+  document.addEventListener("update-ready", found);
+  return box;
 }
 
 $("update").addEventListener("click", () => installUpdate());
