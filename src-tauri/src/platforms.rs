@@ -44,6 +44,9 @@ pub struct SearchResult {
     /// The site's categories, and Minecraft loaders.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Beat Saber: a short clip of the song.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// A date the site gave, if it looks like one.
@@ -158,6 +161,7 @@ fn nexus_result(domain: &str, m: &Value, premium: bool) -> SearchResult {
         likes: m["endorsements"].as_u64(),
         updated: date_of(&m["updatedAt"]),
         tags: m["category"].as_str().map(|c| vec![c.to_string()]).unwrap_or_default(),
+        preview: None,
     }
 }
 
@@ -403,6 +407,7 @@ fn curseforge_result(m: &Value, version_type: u32) -> SearchResult {
         likes: m["thumbsUpCount"].as_u64().filter(|n| *n > 0),
         updated: date_of(&m["dateModified"]),
         tags: names_of(&m["categories"], Some("name")),
+        preview: None,
     }
 }
 
@@ -518,6 +523,7 @@ fn curseforge_mc_result(m: &Value, target: &crate::minecraft::Target) -> SearchR
         likes: m["thumbsUpCount"].as_u64().filter(|n| *n > 0),
         updated: date_of(&m["dateModified"]),
         tags: names_of(&m["categories"], Some("name")),
+        preview: None,
     }
 }
 
@@ -648,6 +654,7 @@ fn thunderstore_result(p: &Value) -> Option<SearchResult> {
         likes: p["rating_score"].as_u64(),
         updated: date_of(&p["date_updated"]),
         tags: names_of(&p["categories"], None),
+        preview: None,
     })
 }
 
@@ -904,6 +911,7 @@ fn modrinth_hit(h: &Value) -> SearchResult {
         likes: h["follows"].as_u64(),
         updated: date_of(&h["date_modified"]),
         tags: names_of(&h["display_categories"], None),
+        preview: None,
     }
 }
 
@@ -958,6 +966,7 @@ fn modrinth_project_result(p: &Value) -> SearchResult {
         likes: p["followers"].as_u64(),
         updated: date_of(&p["updated"]),
         tags: { let mut t = names_of(&p["categories"], None); t.extend(names_of(&p["loaders"], None)); t.dedup(); t },
+        preview: None,
     }
 }
 
@@ -1155,7 +1164,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
         Source::Modrinth => modrinth_search(query, need_target(keys)?, mc_kind(keys)).await,
-        Source::BeatSaver => crate::beatsaver::search(query).await,
+        Source::BeatSaver => crate::beatsaver::search(query, &[]).await,
     }
 }
 

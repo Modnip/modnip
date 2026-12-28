@@ -82,6 +82,8 @@ type Result = {
   source: string; id: string; name: string; author: string; summary: string; downloads: number;
   image: string | null; pageUrl: string; version: string; canInstall: boolean; installNote: string | null;
   side?: string; kind?: string; likes?: number; updated?: string; tags?: string[];
+  /** Beat Saber: a short clip of the song. */
+  preview?: string;
 };
 type ServerPlan = {
   title: string; label: string; server: [string, string][]; clientOnly: string[]; playersToo: string[];
@@ -164,6 +166,76 @@ function kindSwitch(game: Game, pick: () => void): HTMLElement | null {
     }, label)));
 }
 
+/** Beat Saber: only show songs with any of these difficulties (none picked shows them all). */
+const songLevels = new Set<string>();
+const SONG_LEVELS: [string, string][] = [["Easy", "Easy"], ["Normal", "Normal"], ["Hard", "Hard"], ["Expert", "Expert"], ["ExpertPlus", "Expert+"]];
+
+function levelFilter(game: Game, pick: () => void | Promise<void>): HTMLElement | null {
+  if (game.key !== BEAT_SABER) return null;
+  return el("div", { class: "level-filter", role: "group", "aria-label": "Difficulty" },
+    el("span", { class: "muted small" }, "Difficulty"),
+    ...SONG_LEVELS.map(([id, label]) => el("button", {
+      id: `level-${id}`, class: `level-chip${songLevels.has(id) ? " active" : ""}`, type: "button", "aria-pressed": String(songLevels.has(id)),
+      onClick: async () => {
+        if (!songLevels.delete(id)) songLevels.add(id);
+        await pick();
+        // The page was drawn again: keep the keyboard where it was.
+        if (document.activeElement === document.body) document.getElementById(`level-${id}`)?.focus();
+      },
+    }, label)));
+}
+
+/** The song clip being played, if any. */
+let clip: { url: string; audio: HTMLAudioElement } | null = null;
+
+function drawClips() {
+  document.querySelectorAll<HTMLElement>(".clip-button").forEach((b) => {
+    const on = b.dataset.clip === clip?.url;
+    const label = `${on ? "Stop" : "Preview"} ${b.dataset.song}`;
+    b.classList.toggle("playing", on);
+    b.setAttribute("aria-label", label);
+    b.title = on ? "Stop" : "Preview";
+    b.replaceChildren(icon(on ? ICONS.stop : ICONS.play));
+  });
+}
+
+function stopClip() {
+  if (!clip) return;
+  const { audio } = clip;
+  clip = null;
+  audio.pause();
+  drawClips();
+}
+
+function playClip(url: string) {
+  stopClip();
+  const audio = new Audio(url);
+  audio.volume = 0.5;
+  const mine = { url, audio };
+  clip = mine;
+  audio.addEventListener("ended", () => { if (clip === mine) stopClip(); });
+  audio.play().catch((e) => {
+    if (clip !== mine) return; // stopped before it began
+    stopClip();
+    logError("song preview", e);
+    toast("Couldn't play this song's preview", "warn");
+  });
+  drawClips();
+}
+
+/** A song's cover with a button on it that plays a short clip. Anything else's picture as it is. */
+function withClip(r: Result, img: HTMLElement): HTMLElement {
+  const url = r.preview;
+  if (!url) return img;
+  const on = clip?.url === url;
+  const b = el("button", { class: `clip-button${on ? " playing" : ""}`, type: "button", title: on ? "Stop" : "Preview", "aria-label": `${on ? "Stop" : "Preview"} ${r.name}`,
+    // The icon pressed is swapped, so the card couldn't tell the press was on this button: it must not hear it.
+    onClick: (e: Event) => { e.stopPropagation(); if (clip?.url === url) stopClip(); else playClip(url); } }, icon(on ? ICONS.stop : ICONS.play));
+  b.dataset.clip = url;
+  b.dataset.song = r.name;
+  return el("div", { class: "cover" }, img, b);
+}
+
 function sideTag(side?: string | null) {
   const s = side ? MC_SIDES[side] : undefined;
   return s ? el("span", { class: `side-tag side-${side}`, title: s[1] }, s[0]) : null;
@@ -231,6 +303,7 @@ const ICONS = {
   store: "M3 8l1.6-4.5h10.8L17 8|M3 8a2.33 2.33 0 0 0 4.67 0a2.33 2.33 0 0 0 4.66 0A2.33 2.33 0 0 0 17 8|M4.5 9.8v6.7h11V9.8|M8.5 16.5v-3.5h3v3.5",
   pencil: "M12.5 4.5l3 3L7.5 15.5h-3v-3l8-8|M11 6l3 3",
   play: "M7 4.5v11l9-5.5z",
+  stop: "M6 6h8v8H6z",
   plus: "M10 4v12M4 10h12",
   globe: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z",
   chevron: "M6 8l4 4 4-4",
@@ -1735,6 +1808,7 @@ function renderMain() {
   const main = $("main");
   const game = games.find((g) => g.key === currentKey);
   renderSyncPill(detail ? game : undefined);
+  if (game?.key !== BEAT_SABER || (tab !== "browse" && tab !== "top")) stopClip();
   if (!game || !detail) {
     main.replaceChildren(el("div", { class: "empty-main" }, el("p", {}, "Choose a game on the left.")));
     return;
@@ -1763,6 +1837,12 @@ function renderMain() {
   if (game.steamAppid || (game.canPlay && game.found)) {
     if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn()) || (game.key === HOGWARTS && hogwartsVrOn())) {
       toolbar.append(vrPlayButton(game));
+    } else if (game.key === BEAT_SABER) {
+      // The game is VR only, so there's nothing to choose.
+      toolbar.append(button("Play in VR", ICONS.play, async () => {
+        stopClip();
+        if (await headsetReady(game)) await call("open_link", { key: game.key, kind: "play" });
+      }, "button primary play", !game.found));
     } else {
       toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
     }
@@ -1801,6 +1881,20 @@ function renderMain() {
   main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, tabs, ...body);
 }
 
+/** Check for a VR headset before starting; when there's a problem, ask whether to start anyway. */
+async function headsetReady(game: Game): Promise<boolean> {
+  const [name, without] = game.key === MINECRAFT ? ["Minecraft", "Vivecraft can't start VR"]
+    : game.key === HOGWARTS ? ["Hogwarts Legacy", "the game can't start in VR"]
+    : game.key === BEAT_SABER ? ["Beat Saber", "Beat Saber can't start in VR"]
+    : ["Halo", "Halo will stop with \"Hmd Not Found\""];
+  const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
+  const problem = !h ? null
+    : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${without}.`
+    : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${name} can't find the headset.`
+    : null;
+  return !problem || confirmDialog("Headset not ready?", problem, "Start anyway");
+}
+
 /** Play with a menu beside it (like Steam's) for games that can start in VR or on the monitor.
  *  The choice is remembered per game; picking one only changes the button, like Steam. */
 function vrPlayButton(game: Game): HTMLElement {
@@ -1820,14 +1914,7 @@ function vrPlayButton(game: Game): HTMLElement {
   let mode: Mode = localStorage.getItem(saved) === "monitor" ? "monitor" : "vr";
   const wrap = el("div", { class: "menu-wrap split-play" });
   const main = button(modes[mode].label, ICONS.play, async () => {
-    if (mode === "vr") {
-      const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
-      const problem = !h ? null
-        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : game.key === HOGWARTS ? "the game can't start in VR" : "Halo will stop with \"Hmd Not Found\""}.`
-        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : game.key === HOGWARTS ? "Hogwarts Legacy" : "Halo"} can't find the headset.`
-        : null;
-      if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
-    }
+    if (mode === "vr" && !(await headsetReady(game))) return;
     const r = await call("open_link", { key: game.key, kind: modes[mode].kind });
     if (r !== undefined) await refresh(true);
   }, "button primary play split-main", !game.found);
@@ -2024,8 +2111,8 @@ let showUnfit = false;
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that ${modWord(game)}s work in the game before relying on it.`));
-  if (game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce" && game.key !== RAILROADER) parts.push(el("div", { class: "note warn-note access-note" },
-    el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
+  if (d.mods.length && game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce" && game.key !== RAILROADER) parts.push(el("div", { class: "note warn-note access-note" },
+    el("p", {}, `Windows doesn't let Modnip add ${modWord(game)}s to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
   if (game.key === RAILROADER && game.found) parts.push(railroaderSetupCard(game));
@@ -2526,9 +2613,10 @@ function renderBrowse(game: Game): HTMLElement[] {
   else if (!search.searched) content = el("div", { class: "card empty-list" },
     el("p", { class: "empty-title" }, `Search ${SOURCE_NAMES[search.source]}`),
     el("p", { class: "empty-body" }, search.source === "thunderstore" ? "Leave it empty and press Search to see the most popular." : search.source === "beatsaver" ? "Type a song, artist or mapper and press Enter. A BeatSaver link or a !bsr code works too." : "Type a mod's name and press Enter."));
-  else if (!search.results.length) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, "Nothing found. Try fewer words."));
+  else if (!search.results.length) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, game.key === BEAT_SABER && songLevels.size ? "Nothing found with that difficulty. Try fewer words, or pick more difficulties." : "Nothing found. Try fewer words."));
   else content = el("ul", { class: "results" }, ...search.results.map((r) => resultCard(game, r)));
-  return [bar, content];
+  const levels = levelFilter(game, () => { if (search.searched || search.loading) return runSearch(game, input.value); });
+  return levels ? [bar, levels, content] : [bar, content];
 }
 
 function sourceSwitch(sources: string[], current: string, pick: (s: string) => void): HTMLElement | null {
@@ -2561,14 +2649,24 @@ function renderTop(game: Game): HTMLElement[] {
   else if (top.error) content = message(top.error, settingsLink(top.error));
   else if (!top.results.length) content = message("Nothing here yet.");
   else content = el("ul", { class: "results" }, ...top.results.map((r) => resultCard(game, r)));
-  return [bar, content];
+  const levels = levelFilter(game, () => { top.results = []; return loadTop(game); });
+  return levels ? [bar, levels, content] : [bar, content];
 }
 
+/** Counts searches, so a slow answer can't replace a newer one's. */
+let topAsked = 0;
+let searchAsked = 0;
+
 async function loadTop(game: Game) {
+  const mine = ++topAsked;
+  stopClip();
   top.loading = true; top.error = "";
   if (currentKey === game.key && tab === "top") renderMain();
-  try { top.results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "", kind: game.key === MINECRAFT ? mcKind : null }); }
-  catch (e) { top.error = await logError("top mods", e); top.results = []; }
+  let results: Result[] = [], error = "";
+  try { results = await invoke<Result[]>("search_mods", { key: game.key, source: top.source, query: "", kind: game.key === MINECRAFT ? mcKind : null, levels: game.key === BEAT_SABER ? [...songLevels] : null }); }
+  catch (e) { error = await logError("top mods", e); }
+  if (mine !== topAsked) return;
+  top.results = results; top.error = error;
   top.loading = false;
   if (currentKey === game.key && tab === "top") renderMain();
 }
@@ -3806,16 +3904,21 @@ async function openCollection(game: Game, c: Collection, canInstall: boolean, pr
 }
 
 async function runSearch(game: Game, query: string) {
+  const mine = ++searchAsked;
+  stopClip();
   search.query = query;
   search.loading = true;
   search.error = "";
   renderMain();
+  let results: Result[] = [], error = "";
   try {
-    search.results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query, kind: game.key === MINECRAFT ? mcKind : null });
+    results = await invoke<Result[]>("search_mods", { key: game.key, source: search.source, query, kind: game.key === MINECRAFT ? mcKind : null, levels: game.key === BEAT_SABER ? [...songLevels] : null });
   } catch (e) {
-    search.error = await logError("search", e);
-    search.results = [];
+    error = await logError("search", e);
   }
+  if (mine !== searchAsked || search.key !== game.key) return;
+  search.results = results;
+  search.error = error;
   search.loading = false;
   search.searched = true;
   if (currentKey === game.key && tab === "browse") renderMain();
@@ -3843,7 +3946,7 @@ async function resultDetails(game: Game, r: Result) {
   let close = () => {};
   const body = [
     el("div", { class: "details-head" },
-      r.image ? el("img", { class: "details-image", src: r.image, alt: "" }) : null,
+      r.image ? withClip(r, el("img", { class: "details-image", src: r.image, alt: "" })) : null,
       el("div", {},
         el("strong", { class: "details-title" }, r.name),
         r.author ? el("p", { class: "muted small" }, `by ${r.author}`) : null,
@@ -3912,7 +4015,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
     onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
     onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
   },
-    img,
+    withClip(r, img),
     el("div", { class: "result-text" },
       el("div", { class: "result-name" }, r.name, kindTag(r.kind), sideTag(r.side), installed ? el("span", { class: "installed-badge" }, "Installed") : null),
       el("div", { class: "result-meta" }, meta),

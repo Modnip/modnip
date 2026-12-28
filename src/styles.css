@@ -314,6 +314,19 @@ button.nav-label[aria-expanded="false"]::before { transform: rotate(-90deg); }
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .result-img { width: 72px; height: 72px; border-radius: 10px; object-fit: cover; background: var(--selected); }
+.cover { position: relative; width: 72px; height: 72px; flex: none; }
+.clip-button {
+  position: absolute; right: 4px; bottom: 4px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: rgba(20, 20, 19, 0.72); color: #fff; cursor: default;
+}
+.clip-button:hover { background: rgba(20, 20, 19, 0.9); }
+.clip-button.playing { background: var(--accent); color: var(--accent-text); }
+.clip-button svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.level-filter { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: -4px 0 14px; }
+.level-filter > span { margin-right: 4px; }
+.level-chip { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: default; }
+.level-chip:hover { background: var(--hover); color: var(--text); }
+.level-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--text); }
 .result-text { min-width: 0; }
 .result-name { font-weight: 650; display: flex; align-items: center; gap: 8px; }
 .result-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
