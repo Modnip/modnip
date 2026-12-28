@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::games::{Game, Source};
-use crate::state::Origin;
+use crate::mcinstances::Instance;
+use crate::minecraft::Target;
+use crate::state::{Origin, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,84 @@ pub struct ImportScan {
     pub game_folder: Vec<ImportItem>,
     /// Folder those were found in.
     pub game_dir: Option<String>,
+    /// Minecraft: the CurseForge app's profiles that have mods, each in a folder of its own.
+    pub curseforge: Vec<Profile>,
+}
+
+/// One of the CurseForge app's Minecraft profiles.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub name: String,
+    pub dir: String,
+    /// "1.21.4 · Fabric"
+    pub label: String,
+    #[serde(skip)]
+    pub target: Target,
+    /// Its mods. `folders` holds each one's file name.
+    pub mods: Vec<ImportItem>,
+}
+
+/// The CurseForge app's Minecraft profiles with mods in them. Which mod a file is comes from the
+/// app's own list, minecraftinstance.json; one that isn't in it goes by its file name.
+pub fn curseforge_profiles(instances: &[Instance], central: &Path, origins: &BTreeMap<String, Origin>) -> Vec<Profile> {
+    let mut out = Vec::new();
+    for i in instances.iter().filter(|i| i.launcher == "curseforge") {
+        let Some(target) = i.target() else { continue };
+        let dir = Path::new(&i.dir);
+        let doc: serde_json::Value = fs::read_to_string(dir.join("minecraftinstance.json")).ok()
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()).unwrap_or_default();
+        let mut mods: Vec<ImportItem> = Vec::new();
+        for e in fs::read_dir(dir.join("mods")).into_iter().flatten().flatten() {
+            let file = e.file_name().to_string_lossy().to_string();
+            let Some(stem) = file.strip_suffix(".jar").filter(|_| e.path().is_file()) else { continue };
+            let addon = doc["installedAddons"].as_array().into_iter().flatten()
+                .find(|a| [&a["fileNameOnDisk"], &a["installedFile"]["fileNameOnDisk"], &a["installedFile"]["fileName"]].iter().any(|n| n.as_str() == Some(&file)));
+            let id = addon.and_then(|a| a["addonID"].as_u64()).map(|id| id.to_string());
+            // A mod that's already here keeps its folder, so this version's file joins the others.
+            let known = id.as_ref().and_then(|id| origins.iter().find(|(_, o)| o.source == "curseforge" && crate::modinfo::base_id(&o.source, &o.id) == id.as_str()).map(|(n, _)| n.clone()));
+            let taken = |n: &str| mods.iter().any(|m| m.name.eq_ignore_ascii_case(n));
+            let title = addon.and_then(|a| a["name"].as_str()).map(crate::clean_name).filter(|n| !n.is_empty() && !n.starts_with('.') && !taken(n));
+            let name = known.clone().filter(|n| !taken(n)).or(title).unwrap_or_else(|| stem.to_string());
+            let at = central.join(&name);
+            mods.push(ImportItem {
+                exists: if known.as_ref() == Some(&name) { at.join(target.id()).exists() } else { at.exists() },
+                name,
+                folders: vec![file.clone()],
+                origin: id.map(|id| Origin { source: "curseforge".into(), id, version: stem.to_string(), ..Default::default() }),
+            });
+        }
+        if !mods.is_empty() {
+            mods.sort_by_key(|m| m.name.to_lowercase());
+            out.push(Profile { name: i.name.clone(), dir: i.dir.clone(), label: target.label(), target, mods });
+        }
+    }
+    out
+}
+
+/// Copy the named mods of a profile into Modnip, kept for the version the profile plays.
+/// Returns how many came in, and what went wrong with the others.
+pub fn import_profile(state: &mut State, key: &str, profile: &Profile, names: &[String]) -> (usize, Vec<String>) {
+    let (mut count, mut warnings) = (0, Vec::new());
+    for m in profile.mods.iter().filter(|m| !m.exists && names.contains(&m.name)) {
+        let keep = state.central_dir(key).join(&m.name).join(profile.target.id());
+        let file = &m.folders[0];
+        if let Err(e) = fs::create_dir_all(&keep).and_then(|_| fs::copy(Path::new(&profile.dir).join("mods").join(file), keep.join(file))) {
+            let _ = fs::remove_dir_all(&keep);
+            let _ = fs::remove_dir(state.central_dir(key).join(&m.name)); // only when nothing else is in it
+            warnings.push(format!("Couldn't import {}: {e}", m.name));
+            continue;
+        }
+        let version = file.trim_end_matches(".jar").to_string();
+        let origin = state.game(key).origins.entry(m.name.clone()).or_default();
+        if let Some(o) = &m.origin {
+            (origin.source, origin.id) = (o.source.clone(), o.id.clone());
+        }
+        origin.version = version.clone();
+        origin.versions.insert(profile.target.id(), version);
+        count += 1;
+    }
+    (count, warnings)
 }
 
 // Vortex
@@ -409,6 +489,34 @@ pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_from_curseforge_profiles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("curseforge/minecraft");
+        let dir = root.join("Instances/My Pack");
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("minecraftinstance.json"), r#"{"name":"My Pack","gameVersion":"1.21.1","baseModLoader":{"name":"neoforge-21.1.77"},
+            "installedAddons":[{"addonID":238222,"name":"Just Enough Items (JEI)","installedFile":{"id":1,"fileName":"jei-1.jar"}}]}"#).unwrap();
+        for f in ["jei-1.jar", "by-hand.jar", "off.jar.disabled"] {
+            fs::write(dir.join("mods").join(f), f).unwrap();
+        }
+        let found = crate::mcinstances::find(&crate::mcinstances::Roots { curseforge: vec![root], ..Default::default() });
+        let key = crate::minecraft::KEY;
+        let mut state = State { central_root: tmp.path().join("mods").to_string_lossy().into(), ..Default::default() };
+        let scan = |s: &State| curseforge_profiles(&found, &s.central_dir(key), &s.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default());
+
+        let p = scan(&state);
+        assert_eq!((p.len(), p[0].label.as_str()), (1, "1.21.1 · NeoForge"));
+        assert_eq!(p[0].mods.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["by-hand", "Just Enough Items (JEI)"]);
+        let (count, warnings) = import_profile(&mut state, key, &p[0], &["by-hand".into(), "Just Enough Items (JEI)".into()]);
+        assert_eq!((count, warnings.len()), (2, 0));
+        assert!(state.central_dir(key).join("Just Enough Items (JEI)/1.21.1-neoforge/jei-1.jar").is_file());
+        assert_eq!(state.game(key).origins["Just Enough Items (JEI)"].id, "238222");
+        assert!(state.game(key).enabled.is_empty(), "left off");
+        assert!(dir.join("mods/jei-1.jar").is_file(), "the profile keeps its own");
+        assert!(scan(&state)[0].mods.iter().all(|m| m.exists));
+    }
 
     #[test]
     fn reads_collection_recipes() {

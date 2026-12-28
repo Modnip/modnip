@@ -915,6 +915,10 @@ fn scan_imports(key: String, app: TauriState<AppState>) -> CmdResult<import::Imp
         scan.vortex = import::scan_vortex(&dir, &existing);
         scan.vortex_dir = Some(dir.to_string_lossy().into());
     }
+    if minecraft::is_minecraft(&key) {
+        let origins = data.game_ref(&key).map(|g| g.origins.clone()).unwrap_or_default();
+        scan.curseforge = import::curseforge_profiles(&mcinstances::find(&mcinstances::Roots::here()), &data.central_dir(&key), &origins);
+    }
     if service::freelancer_direct(&data, &key) {
         // Nothing to find in the game's own folder, but there may be mods in Freelancer Mod Manager.
         if let Some(dir) = status.install_dir.as_deref().and_then(|d| games::find_flmm_mods(Path::new(d))) {
@@ -932,6 +936,21 @@ fn scan_imports(key: String, app: TauriState<AppState>) -> CmdResult<import::Imp
         }
     }
     Ok(scan)
+}
+
+/// Copy mods from one of the CurseForge app's Minecraft profiles. The profile isn't changed, and
+/// the mods start turned off, since they may be for another version than the one being played.
+#[tauri::command]
+fn import_curseforge_profile(key: String, dir: String, names: Vec<String>, app: TauriState<AppState>) -> CmdResult<Imported> {
+    if !minecraft::is_minecraft(&key) { return Err("Only for Minecraft.".into()); }
+    let mut data = app.data.lock().unwrap();
+    let origins = data.game_ref(&key).map(|g| g.origins.clone()).unwrap_or_default();
+    // Read again here, so only files that are in the profile can be copied.
+    let profile = import::curseforge_profiles(&mcinstances::find(&mcinstances::Roots::here()), &data.central_dir(&key), &origins)
+        .into_iter().find(|p| p.dir == dir).ok_or("That CurseForge profile isn't there any more.")?;
+    let (count, warnings) = import::import_profile(&mut data, &key, &profile, &names);
+    let changed = finish(&app, &mut data, &key, warnings)?;
+    Ok(Imported { detail: changed.detail, warnings: changed.warnings, count, backup: None })
 }
 
 /// List the mods in a Vortex staging folder chosen by hand.
@@ -1048,15 +1067,32 @@ fn open_discord(app_handle: tauri::AppHandle) -> bool {
     installed && app_handle.opener().open_url("discord://-/channels/@me", None::<&str>).is_ok()
 }
 
-/// Open a web page from a search result. Only https pages on the mod sites are allowed.
+/// Pages Modnip opens in the browser.
+const KNOWN_PAGES: &[&str] = &[
+    "https://www.nexusmods.com/", "https://next.nexusmods.com/", "https://www.curseforge.com/", "https://console.curseforge.com/",
+    "https://thunderstore.io/", "https://modrinth.com/", "https://beatsaver.com/", "https://www.steamgriddb.com/",
+    "https://ko-fi.com/", "https://modnip.app/", "https://github.com/Modnip/",
+    // Creators' videos and channels.
+    "https://www.youtube.com/", "https://youtu.be/",
+    // Minecraft's mod loaders, to install by hand.
+    "https://fabricmc.net/", "https://quiltmc.org/", "https://neoforged.net/", "https://files.minecraftforge.net/", "https://www.minecraft.net/",
+    // Halo: Combat Evolved's and Hogwarts Legacy's VR setup, and Freelancer's mod sites.
+    "https://archive.org/details/halopc-patch-1.0.10", "https://store.steampowered.com/app/250820/", "https://github.com/SnowyMouse/chimera",
+    "https://github.com/LivingFray/HaloCEVR", "https://github.com/jbusfield/HL_UEVR", "https://the-starport.com/", "https://www.moddb.com/games/freelancer/",
+];
+
+/// Whether a page is on one of those sites. A site's own address counts with or without its last slash.
+fn known_page(url: &str) -> bool {
+    KNOWN_PAGES.iter().any(|p| url.starts_with(p) || p.strip_suffix('/') == Some(url))
+}
+
+/// Open a web page. Only https pages on known sites, or ones in the Creator Loadouts list, are allowed.
 #[tauri::command]
-fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
-    let allowed = ["https://www.nexusmods.com/", "https://www.curseforge.com/", "https://thunderstore.io/",
-        "https://next.nexusmods.com/", "https://www.steamgriddb.com/", "https://console.curseforge.com/", "https://ko-fi.com/", "https://modnip.app/", "https://github.com/Modnip/",
-        // Halo: Combat Evolved's VR setup, and Freelancer's mod sites.
-        "https://archive.org/details/halopc-patch-1.0.10", "https://store.steampowered.com/app/250820/", "https://github.com/SnowyMouse/chimera",
-        "https://github.com/LivingFray/HaloCEVR", "https://the-starport.com/", "https://www.moddb.com/games/freelancer/"];
-    if !allowed.iter().any(|p| url.starts_with(p)) {
+async fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
+    let allowed = known_page(&url) || url.starts_with("https://") && creator::catalogue(false).await.is_ok_and(|c| {
+        c.creators.iter().any(|c| c.url == url || c.links.iter().any(|l| l.url == url))
+    });
+    if !allowed {
         return Err("That link isn't on a known mod site.".into());
     }
     app_handle.opener().open_url(url, None::<&str>).map_err(err)
@@ -3791,6 +3827,9 @@ async fn run_sync(app: &AppState) -> CmdResult<sync::Report> {
         Err(e) => report.errors.push(format!("Loadouts: {e}")),
     }
     artwork::adopt(&mut data, &sync::art_dir(), std::mem::take(&mut report.art_in));
+    for e in &report.errors {
+        applog::error("sync", e);
+    }
     data.last_sync = service::now();
     save(app, &data)?;
     Ok(report)
@@ -3985,6 +4024,7 @@ pub fn run() {
             add_freelancer_copy,
             scan_imports,
             scan_vortex_folder,
+            import_curseforge_profile,
             import_mods,
             get_detail,
             set_mod_enabled,
@@ -4215,6 +4255,21 @@ mod tests {
         assert_eq!(picture_kind(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(("jpg", "image/jpeg", false)));
         assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some(("webp", "image/webp", true)));
         assert_eq!(picture_kind(b"<svg"), None);
+    }
+
+    #[test]
+    fn opens_only_known_pages() {
+        for ok in ["https://modnip.app", "https://modnip.app/u/ann", "https://modrinth.com/mod/sodium", "https://beatsaver.com/maps/abc",
+            "https://www.youtube.com/watch?v=1GEmk7Fci2E", "https://github.com/jbusfield/HL_UEVR#readme"] {
+            assert!(known_page(ok), "{ok}");
+        }
+        for loader in ["fabric", "quilt", "neoforge", "forge", "vanilla"] {
+            assert!(known_page(minecraft::loader_page(loader)), "{loader}");
+        }
+        assert!(known_page(&beatsaver::page_url("abc")));
+        for no in ["https://modnip.app.example.com/", "http://modnip.app/", "https://example.com/", "file:///C:/x.exe", ""] {
+            assert!(!known_page(no), "{no}");
+        }
     }
 
     fn jars(dir: &Path) -> Vec<String> {

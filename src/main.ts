@@ -37,7 +37,9 @@ type Game = {
   art: Partial<Record<ArtSlot, string>>;
 };
 type ImportItem = { name: string; folders: string[]; origin: Origin | null; exists: boolean };
-type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null };
+type ImportScan = { vortexDir: string | null; vortex: ImportItem[]; vortexDeployed: boolean; gameFolder: ImportItem[]; gameDir: string | null; curseforge: CurseForgeProfile[] };
+/** One of the CurseForge app's Minecraft profiles, with the mods in it. */
+type CurseForgeProfile = { name: string; dir: string; label: string; mods: ImportItem[] };
 type Origin = { source: string; id: string; version: string; side?: string; versions?: Record<string, string>; kind?: string; world?: string };
 type Mod = { name: string; enabled: boolean; origin: Origin | null; unavailable: boolean };
 type Collection = { source: string; id: string; name: string; author: string; summary: string; image: string | null; modCount: number; downloads: number; pageUrl: string };
@@ -1483,7 +1485,7 @@ function canImport(game: Game) {
 }
 
 function importButton(game: Game): HTMLElement {
-  return button(isFreelancer(game) ? "Import from Freelancer Mod Manager" : game.key === BEAT_SABER ? "Import songs from the game" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
+  return button(isFreelancer(game) ? "Import from Freelancer Mod Manager" : game.key === BEAT_SABER ? "Import songs from the game" : game.sources.includes("curseforge") ? "Import from CurseForge or Vortex" : "Import from Vortex or the game's folder", ICONS.download, () => importDialog(game), "button small");
 }
 
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
@@ -1643,12 +1645,34 @@ async function importDialog(game: Game) {
         button("Open", null, () => openRecipe(game, c), "button small subtle")))));
   }).catch(() => {});
 
-  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, fromFlmm ? "From Freelancer Mod Manager" : "Already in the game's folder"));
+  // The CurseForge app keeps Minecraft mods in its own profiles; other games' go straight in the game's folder.
+  const minecraft = game.key === MINECRAFT;
+  const profileBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, "From the CurseForge app"));
+  if (!scan.curseforge.length) profileBox.append(el("p", { class: "muted" }, "No CurseForge profiles with mods were found on this PC. If the app is installed, its profiles show here once they have mods in them."));
+  else profileBox.append(el("p", { class: "muted small" }, "Modnip copies these mods and leaves them off until you turn them on. CurseForge and its profiles aren't changed."));
+  for (const p of scan.curseforge) {
+    const l = list(p.mods);
+    const go = button(`Import from ${p.name}`, ICONS.download, async () => {
+      const names = l.chosen().map((i) => i.name);
+      if (!names.length) { toast("Tick the mods to import."); return; }
+      const r = await call<Changed & { count: number }>("import_curseforge_profile", { key: game.key, dir: p.dir, names });
+      if (!r) return;
+      close();
+      applyChange(r);
+      toast(`Imported ${plural(r.count, "mod")} for ${p.label}`);
+      refreshModCheck(game.key, true);
+    }, "button small primary");
+    profileBox.append(el("h4", {}, p.name, el("span", { class: "muted small" }, ` · ${p.label}`)), l.rows, el("div", { class: "row-buttons" }, go));
+  }
+
+  const curse = game.sources.includes("curseforge");
+  const gameBox = el("div", { class: "import-section" }, el("h3", { class: "section-title" }, fromFlmm ? "From Freelancer Mod Manager" : curse ? "From CurseForge or the game's folder" : "Already in the game's folder"));
   if (!game.found || !scan.gameDir) {
     gameBox.append(el("p", { class: "muted" }, game.found && fromFlmm ? "Freelancer Mod Manager wasn't found on this PC." : game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
   } else if (!scan.gameFolder.length) {
     gameBox.append(el("p", { class: "muted" }, game.key === BG3
       ? `Mods the game's own mod manager or another one put in ${scan.gameDir} stay there and keep working. To have Modnip look after one, take its .pak file out of that folder and add it here with Add file.`
+      : curse ? `The CurseForge app puts ${modWord(game)}s straight in the game's folder. There are none in ${scan.gameDir} that Modnip doesn't already have.`
       : `No other ${modWord(game)}s in ${scan.gameDir}.`));
   } else {
     const l = list(scan.gameFolder);
@@ -1668,7 +1692,7 @@ async function importDialog(game: Game) {
         : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
   }
-  close = modal(`Import ${modWord(game)}s into ${game.name}`, game.key === BEAT_SABER ? [gameBox] : [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
+  close = modal(`Import ${modWord(game)}s into ${game.name}`, game.key === BEAT_SABER ? [gameBox] : minecraft ? [profileBox, vortexBox] : curse ? [gameBox, vortexBox] : [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
 }
 
 /** Report a problem: opens a new issue on GitHub with the app's details filled in. */
@@ -4482,7 +4506,7 @@ async function openSettings(start = "themes") {
       el("p", { class: "muted small" }, "If Modnip saves you time, you can buy Parsnip a treat. Donations are optional."),
       el("div", { class: "row-buttons" },
         button("Support on Ko-fi", ICONS.heart, () => call("open_page", { url: "https://ko-fi.com/modnip" }), "button small primary"),
-        button("modnip.app", ICONS.globe, () => call("open_page", { url: "https://modnip.app" }), "button small"),
+        button("modnip.app", ICONS.globe, () => call("open_page", { url: "https://modnip.app/" }), "button small"),
       ),
     el("h3", { class: "section-title" }, "Welcome screen"),
     el("p", { class: "muted small" }, "See the first-launch screen again, with Parsnip, the theme and the folder choices."),

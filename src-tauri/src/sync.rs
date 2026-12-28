@@ -83,28 +83,63 @@ fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &to)?;
         } else {
-            fs::copy(entry.path(), to)?; // keeps the file's change time on Windows
+            patiently(|| fs::copy(entry.path(), &to))?; // keeps the file's change time on Windows
         }
     }
     Ok(())
 }
 
+/// Try again for a few seconds when Windows says no. Virus scanners, search indexing and network
+/// shares hold on to files for a moment after they're written or deleted, and a folder can't be
+/// renamed or removed until they let go.
+fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    // Denied, in use, locked, and "not empty" for files that are still being deleted.
+    let busy = |e: &io::Error| e.kind() == io::ErrorKind::PermissionDenied || cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33 | 145));
+    for wait in [100, 250, 500, 1000, 2000] {
+        match action() {
+            Err(e) if busy(&e) => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            done => return done,
+        }
+    }
+    action()
+}
+
+/// Remove a folder if it's there.
+fn remove(dir: &Path) -> io::Result<()> {
+    patiently(|| match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    })
+}
+
 /// Copy a mod folder into `dest_parent\name`, replacing an older copy only once the new one is complete.
+/// If the new one can't be put in place, the older copy stays.
 fn copy_mod(source: &Path, dest_parent: &Path, name: &str) -> io::Result<()> {
     fs::create_dir_all(dest_parent)?;
     let staging = dest_parent.join(format!(".incoming-{name}"));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
-    }
+    remove(&staging)?;
     if let Err(e) = copy_dir(source, &staging) {
-        let _ = fs::remove_dir_all(&staging);
+        let _ = remove(&staging);
         return Err(e);
     }
     let dest = dest_parent.join(name);
-    if dest.exists() {
-        fs::remove_dir_all(&dest)?;
+    let old = dest_parent.join(format!(".previous-{name}"));
+    let replacing = dest.exists();
+    let result = (|| {
+        if replacing {
+            remove(&old)?;
+            patiently(|| fs::rename(&dest, &old))?;
+        }
+        patiently(|| fs::rename(&staging, &dest)).inspect_err(|_| {
+            if replacing { let _ = patiently(|| fs::rename(&old, &dest)); }
+        })
+    })();
+    if result.is_err() {
+        let _ = remove(&staging);
+    } else if replacing {
+        let _ = remove(&old); // anything left goes with the next update
     }
-    fs::rename(&staging, &dest)
+    result
 }
 
 /// The backup folder's own folder for presets and artwork, renamed from the old name once.
@@ -226,7 +261,7 @@ pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, 
                 },
             };
             if let Err(e) = result {
-                report.errors.push(format!("{} / {name}: {e}", game.name));
+                report.errors.push(format!("{} / {name} couldn't be synced: {e}. Sync again to retry it.", game.name));
             }
         }
     }
@@ -339,6 +374,30 @@ mod tests {
         assert_eq!(r.updated, 1);
         assert_eq!(fs::read_to_string(local.join("a.txt")).unwrap(), "newer and longer");
         assert!(!state.central_dir("stardew").join(".incoming-Mod").exists());
+    }
+
+    #[test]
+    fn waits_for_a_busy_folder() {
+        let mut tries = 0;
+        let r = patiently(|| { tries += 1; if tries < 3 { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(tries) } });
+        assert_eq!(r.unwrap(), 3);
+        // Other errors aren't tried again.
+        let mut tries = 0;
+        assert!(patiently(|| -> io::Result<()> { tries += 1; Err(io::ErrorKind::NotFound.into()) }).is_err());
+        assert_eq!(tries, 1);
+    }
+
+    #[test]
+    fn replacing_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, parent) = (tmp.path().join("new"), tmp.path().join("backup"));
+        write(&source.join("a.txt"), "new");
+        write(&parent.join("Mod/a.txt"), "old");
+        write(&parent.join("Mod/gone.txt"), "old");
+        copy_mod(&source, &parent, "Mod").unwrap();
+        assert_eq!(fs::read_to_string(parent.join("Mod/a.txt")).unwrap(), "new");
+        assert!(!parent.join("Mod/gone.txt").exists());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
     }
 
     #[test]
