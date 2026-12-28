@@ -34,6 +34,9 @@ pub struct Preset {
     /// For a shared loadout: the display name of who shared it, if they set one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// Made for a mod session: it goes when you leave, and isn't backed up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
     /// Their public profile on modnip.app, if it was on: the name in modnip.app/u/<name>.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by_profile: String,
@@ -48,6 +51,9 @@ pub struct Origin {
     /// The site's id for it: a mod id, "modId:fileId", or Thunderstore's "Owner-Name".
     pub id: String,
     pub version: String,
+    /// The site's id for the exact file, when known and not part of `id`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
     /// Minecraft: the version of the mod kept for each Minecraft version and loader ("1.21.4-fabric").
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<String, String>,
@@ -152,6 +158,9 @@ pub struct State {
     pub discord: Option<crate::account::Account>,
     /// Settings → Profile (experimental): show your profile in the sidebar. Off by default.
     pub profile_card: bool,
+    /// The mod session you're in, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::session::Current>,
 }
 
 /// A game added by hand: its folder, where its mods go, and optionally its .exe.
@@ -172,7 +181,7 @@ pub struct CustomGame {
 
 impl Default for State {
     fn default() -> Self {
-        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false }
+        State { central_root: default_mods_root().to_string_lossy().into(), setup_done: false, hidden_games: Vec::new(), sync_dir: String::new(), last_sync: 0, games: BTreeMap::new(), custom_games: Vec::new(), close_to_tray: false, extension_off: false, display_name: String::new(), profile_bio: String::new(), shares_made: 0, discord: None, profile_card: false, session: None }
     }
 }
 

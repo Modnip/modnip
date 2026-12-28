@@ -633,7 +633,9 @@ mod tests {
             mods_dir: r"D:\TestMods".into(),
             exe: String::new(),
             link_children: false,
-        }]);
+        }, crate::state::CustomGame { key: "custom-freelancer--test".into(), name: "Freelancer Test".into(), ..Default::default() }]);
+        let copy = by_key("custom-freelancer--test").unwrap();
+        assert_eq!(mod_sites(copy), mod_sites(by_key("freelancer").unwrap()), "a copy gets Freelancer's mod sites");
         let game = by_key("custom-test-game").unwrap();
         assert_eq!(game.name, "Test Game");
         #[cfg(windows)]
