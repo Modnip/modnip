@@ -41,6 +41,12 @@ fn mods_in(dir: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// The mods here to back up. A mod session's own copies come and go with it, so they stay out.
+fn mods_here(state: &State, key: &str) -> BTreeSet<String> {
+    let borrowed = crate::session::borrowed(state, key);
+    mods_in(&state.central_dir(key)).into_iter().filter(|n| !borrowed.contains(n)).collect()
+}
+
 /// File count, total size and newest change time of everything in a folder.
 #[derive(Debug, Default, PartialEq)]
 struct Fingerprint {
@@ -168,7 +174,7 @@ pub fn check(state: &State, root: &Path) -> Check {
     let games = crate::games::all()
         .into_iter()
         .map(|g| {
-            let here = mods_in(&state.central_dir(g.key));
+            let here = mods_here(state, g.key);
             let there = mods_in(&root.join(game_folder(g)));
             GameSync {
                 key: g.key.into(),
@@ -205,7 +211,7 @@ pub fn sync_files(state: &State, root: &Path, art_dir: &Path) -> Result<Report, 
     for game in crate::games::all() {
         let local = state.central_dir(game.key);
         let remote = root.join(game_folder(game));
-        let here = mods_in(&local);
+        let here = mods_here(state, game.key);
         let there = mods_in(&remote);
         for name in here.union(&there) {
             let (l, r) = (local.join(name), remote.join(name));
@@ -255,8 +261,8 @@ pub fn merge_presets(state: &mut State, root: &Path) -> io::Result<usize> {
     let combined: BTreeMap<String, Vec<Preset>> = state
         .games
         .iter()
-        .filter(|(_, g)| !g.presets.is_empty())
-        .map(|(k, g)| (k.clone(), g.presets.clone()))
+        .map(|(k, g)| (k.clone(), g.presets.iter().filter(|p| !p.session).cloned().collect::<Vec<_>>()))
+        .filter(|(_, presets)| !presets.is_empty())
         .collect();
     let path = presets_path(root);
     fs::create_dir_all(path.parent().unwrap())?;

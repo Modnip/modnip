@@ -36,6 +36,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["util", "bzip2", "ppmd"] }
+sha2 = "0.11"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

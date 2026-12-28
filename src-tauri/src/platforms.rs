@@ -1028,9 +1028,92 @@ async fn modrinth_file_with(project: &str, loaders: &[&str], version: Option<&st
     Ok(Some(ModrinthFile { url: s(&f["url"]), filename: s(&f["filename"]), version: s(&x["version_number"]), requires, kind: kind.to_string() }))
 }
 
+/// One exact Modrinth file, by its version's id. `name` picks among several files.
+pub async fn modrinth_exact(project: &str, version: &str, name: &str) -> Result<ModrinthFile, String> {
+    let x = modrinth_get(&format!("/version/{}", url_encode(version))).await?;
+    if x["project_id"].as_str() != Some(project) {
+        return Err("That version belongs to another mod.".into());
+    }
+    let files = x["files"].as_array().cloned().unwrap_or_default();
+    let f = files.iter().find(|f| f["filename"].as_str() == Some(name))
+        .or_else(|| files.iter().find(|f| f["primary"].as_bool() == Some(true)))
+        .or(files.first())
+        .ok_or("Modrinth has no file for that version.")?;
+    let loaders = names_of(&x["loaders"], None);
+    let has = |l: &[&str]| loaders.iter().any(|x| l.contains(&x.as_str()));
+    let kind = if has(&["fabric", "quilt", "forge", "neoforge"]) { "mod" }
+        else if has(&["datapack"]) { "datapack" }
+        else if has(&["minecraft"]) { "resourcepack" }
+        else if has(&["iris", "optifine", "canvas", "vanilla"]) { "shader" }
+        else { "mod" };
+    Ok(ModrinthFile { url: s(&f["url"]), filename: s(&f["filename"]), version: s(&x["version_number"]), requires: Vec::new(), kind: kind.into() })
+}
+
+/// The Modrinth version each file belongs to, by the file's SHA-512: (project, version id, version number).
+pub async fn modrinth_by_hash(hashes: &[String]) -> Result<HashMap<String, (String, String, String)>, String> {
+    if hashes.is_empty() { return Ok(HashMap::new()); }
+    let resp = modrinth_client().post(format!("{MODRINTH}/version_files")).json(&json!({ "hashes": hashes, "algorithm": "sha512" })).send().await.map_err(err)?;
+    let v: Value = resp.error_for_status().map_err(err)?.json().await.map_err(err)?;
+    Ok(v.as_object().into_iter().flatten().map(|(h, x)| (h.clone(), (s(&x["project_id"]), s(&x["id"]), s(&x["version_number"])))).collect())
+}
+
+/// One exact Minecraft file from CurseForge. Its `url` is empty when the author only allows
+/// downloads from CurseForge itself.
+pub async fn curseforge_exact(mod_id: &str, file_id: &str, key: &str) -> Result<ModrinthFile, String> {
+    let f = curseforge_get(&format!("/v1/mods/{mod_id}/files/{file_id}"), key).await?["data"].clone();
+    let m = curseforge_get(&format!("/v1/mods/{mod_id}"), key).await?["data"].clone();
+    if m["gameId"].as_u64() != Some(CF_MINECRAFT as u64) { return Err("That file isn't for Minecraft.".into()); }
+    let version = s(&f["displayName"]).trim_end_matches(".jar").trim_end_matches(".zip").to_string();
+    Ok(ModrinthFile {
+        url: s(&f["downloadUrl"]),
+        filename: s(&f["fileName"]),
+        version: if version.is_empty() { s(&f["fileName"]) } else { version },
+        requires: Vec::new(),
+        kind: crate::minecraft::cf_kind(m["classId"].as_u64().unwrap_or(6)).into(),
+    })
+}
+
+/// The id of a Minecraft mod's file on CurseForge, by the file's name.
+pub async fn curseforge_file_named(mod_id: &str, target: &crate::minecraft::Target, name: &str, key: &str) -> Result<Option<String>, String> {
+    let v = curseforge_get(&format!("/v1/mods/{mod_id}/files?gameVersion={}&pageSize=50", url_encode(&target.version)), key).await?;
+    Ok(v["data"].as_array().into_iter().flatten().find(|f| f["fileName"].as_str() == Some(name)).and_then(|f| f["id"].as_u64()).map(|i| i.to_string()))
+}
+
+/// A mod's file on Nexus: which one was installed, worked out from its version and folder name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NexusFile {
+    pub id: String,
+    pub version: String,
+    pub file_name: String,
+}
+
+pub async fn nexus_file(domain: &str, mod_id: &str, version: &str, folder: &str, key: &str) -> Result<Option<NexusFile>, String> {
+    let v: Value = nexus_request(client().get(format!("https://api.nexusmods.com/v1/games/{domain}/mods/{mod_id}/files.json")), Some(key))
+        .send().await.map_err(err)?
+        .error_for_status().map_err(err)?
+        .json().await.map_err(err)?;
+    Ok(pick_nexus_file(&v["files"], version, folder))
+}
+
+/// The file whose name the folder still has, or else the one with that version, when only one
+/// main file (or only one file at all) has it.
+fn pick_nexus_file(files: &Value, version: &str, folder: &str) -> Option<NexusFile> {
+    let list: Vec<&Value> = files.as_array().into_iter().flatten().collect();
+    let stem = |f: &Value| s(&f["file_name"]).rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_default();
+    let plain = |v: &str| v.trim().trim_start_matches(['v', 'V']).to_string();
+    let named = list.iter().find(|f| !folder.is_empty() && stem(f).eq_ignore_ascii_case(folder)).copied();
+    let picked = named.or_else(|| {
+        let same: Vec<&Value> = list.iter().copied().filter(|f| !version.is_empty() && plain(&s(&f["version"])) == plain(version)).collect();
+        // Category 1 is Main files; 4 is Old versions, which were main files once.
+        let main: Vec<&Value> = same.iter().copied().filter(|f| matches!(f["category_id"].as_u64(), Some(1 | 4))).collect();
+        match (main.as_slice(), same.as_slice()) { ([one], _) | (_, [one]) => Some(*one), _ => None }
+    })?;
+    Some(NexusFile { id: picked["file_id"].as_u64()?.to_string(), version: s(&picked["version"]), file_name: s(&picked["file_name"]) })
+}
+
 // Shared
 
-fn url_encode(text: &str) -> String {
+pub(crate) fn url_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -1261,6 +1344,21 @@ mod tests {
         assert_eq!(curseforge_refusal(403, "<html>nope</html>"), "CurseForge refused the API key (HTTP 403).");
         assert_eq!(curseforge_refusal(429, "Too many"), "CurseForge is limiting requests right now; try again in a minute (HTTP 429): Too many");
         assert!(curseforge_refusal(500, &"x".repeat(500)).len() < 260, "long replies are cut");
+    }
+
+    #[test]
+    fn finds_which_nexus_file_is_installed() {
+        let files = json!([
+            { "file_id": 1, "version": "1.0", "file_name": "Bags-42-1-0-111.zip", "category_id": 4 },
+            { "file_id": 2, "version": "1.1", "file_name": "Bags-42-1-1-222.zip", "category_id": 1 },
+            { "file_id": 3, "version": "1.1", "file_name": "Bags Icons-42-1-1-333.zip", "category_id": 3 },
+        ]);
+        let id = |v: &str, f: &str| pick_nexus_file(&files, v, f).map(|x| x.id);
+        assert_eq!(id("v1.0", "Bags").as_deref(), Some("1"));
+        assert_eq!(id("1.1", "Bags").as_deref(), Some("2"), "the main file wins over an optional one");
+        assert_eq!(id("", "Bags Icons-42-1-1-333").as_deref(), Some("3"), "by the folder's name");
+        assert_eq!(id("2.0", "Bags"), None);
+        assert_eq!(id("", "Bags"), None);
     }
 
     #[test]

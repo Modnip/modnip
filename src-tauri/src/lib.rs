@@ -36,6 +36,8 @@ mod modinfo;
 mod nxm;
 mod platforms;
 mod service;
+mod session;
+mod session_app;
 mod state;
 mod steam;
 mod sync;
@@ -2388,6 +2390,11 @@ fn installed_copy(data: &state::State, w: &downloads::Watch, file: &str) -> Opti
 /// replaced a copy.
 fn add_download(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<(String, bool)> {
     let file = downloads::original_name(&path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    if let Some(slot) = session_app::slot_for_file(data, &w.key, &w.source, &w.id, &file) {
+        let added = service::add_mod_zip(data, &w.key, path, Some(&slot.folder)).map_err(err)?;
+        slot.fill(data, &w.key);
+        return Ok((added, false));
+    }
     let existing = installed_copy(data, w, &file);
     let had = service::mod_names(data, &w.key);
     let added = service::add_mod_zip(data, &w.key, path, existing.as_deref()).map_err(err)?;
@@ -2418,7 +2425,8 @@ fn downloaded(handle: &tauri::AppHandle, found: downloads::Found) {
                 let jar = minecraft::is_minecraft(&w.key) && file(&path).to_lowercase().ends_with(".jar");
                 let added = if jar {
                     add_mc_jar(&mut data, &w, &path).map(|added| {
-                        service::set_enabled(&mut data, &w.key, &added, true);
+                        // The session's copy waits for the sync, so it isn't on beside your own.
+                        if !session::borrowed(&data, &w.key).contains(&added) { service::set_enabled(&mut data, &w.key, &added, true); }
                         (added, false)
                     })
                 } else {
@@ -2516,6 +2524,15 @@ fn add_mc_file(key: String, path: String, kind: String, world: Option<String>, a
 fn add_mc_jar(data: &mut state::State, w: &downloads::Watch, path: &Path) -> CmdResult<String> {
     let target = service::mc_target(data, &w.key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
     let filename = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    // For a mod session, beside your own version. It's turned on by the next sync.
+    if let Some(slot) = session_app::slot_for_file(data, &w.key, &w.source, &w.id, &filename) {
+        let keep = data.central_dir(&w.key).join(&slot.folder).join(target.id());
+        let _ = std::fs::remove_dir_all(&keep);
+        std::fs::create_dir_all(&keep).map_err(err)?;
+        std::fs::copy(path, keep.join(downloads::original_name(&filename))).map_err(err)?;
+        slot.fill(data, &w.key);
+        return Ok(slot.folder);
+    }
     let existing = data.game_ref(&w.key)
         .and_then(|g| g.origins.iter().find(|(_, o)| o.source == w.source && o.id == w.id).map(|(n, _)| n.clone()));
     let folder = existing.unwrap_or_else(|| {
@@ -3173,7 +3190,9 @@ struct ModCheck {
 
 fn origins_and_names(app: &AppState, key: &str) -> (std::collections::BTreeMap<String, state::Origin>, Vec<String>) {
     let data = app.data.lock().unwrap();
-    let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).collect();
+    // A mod session's copies stay in the host's version, so they aren't checked for updates.
+    let borrowed = session::borrowed(&data, key);
+    let names: Vec<String> = service::list_mods(&data, key).into_iter().map(|m| m.name).filter(|n| !borrowed.contains(n)).collect();
     let origins = data.game_ref(key).map(|g| g.origins.clone()).unwrap_or_default();
     // Only mods that are still installed.
     let origins = origins.into_iter().filter(|(n, _)| names.contains(n)).collect();
@@ -3314,7 +3333,7 @@ struct AutoUpdated {
 
 /// Updates mods for games that have automatic updates on. A game that's running is
 /// skipped, and checked again before each mod in case it was started meanwhile; it's
-/// tried again next time. Mods that can only be downloaded on the site are left alone.
+/// tried again next time, and so is one with a mod session on, which would stop matching. Mods that can only be downloaded on the site are left alone.
 #[tauri::command]
 async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUpdated>> {
     let mut out = Vec::new();
@@ -3323,7 +3342,7 @@ async fn auto_update_mods(app: TauriState<'_, AppState>) -> CmdResult<Vec<AutoUp
         let data = app.data.lock().unwrap();
         let installed = steam::find_installed();
         service::detect_games(&data, &installed).into_iter()
-            .filter(|s| s.found && data.game_ref(&s.key).is_some_and(|g| g.auto_update))
+            .filter(|s| s.found && data.game_ref(&s.key).is_some_and(|g| g.auto_update) && data.session.as_ref().is_none_or(|x| x.key != s.key))
             .filter_map(|s| Some((games::by_key(&s.key)?, s.install_dir.map(PathBuf::from))))
             .collect()
     };
@@ -3455,6 +3474,8 @@ struct NxmInstalled {
     name: String,
     detail: GameDetail,
     warnings: Vec<String>,
+    /// It's one of the files the mod session needs, so syncing turns it on.
+    session: bool,
 }
 
 /// Download and install the mod file an nxm:// link points at, and turn it on.
@@ -3467,14 +3488,19 @@ async fn handle_nxm(url: String, app: TauriState<'_, AppState>) -> CmdResult<Nxm
         "Add your Nexus API key in Settings → Mod sites first. Free accounts work with Mod Manager Download.",
     )?;
     let download = platforms::nexus_nxm(&link, &api_key).await?;
-    let added = download_and_add(&app, game.key, &download.url, false, None).await?;
+    let slot = session_app::slot(&app.data.lock().unwrap(), game.key, "nexus", &link.mod_id, |m| m.f == link.file_id);
+    let added = download_and_add(&app, game.key, &download.url, false, slot.as_ref().map(|s| s.folder.as_str())).await?;
     let mut data = app.data.lock().unwrap();
-    service::set_enabled(&mut data, game.key, &added, true);
-    data.game(game.key)
-        .origins
-        .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version, ..Default::default() });
+    if let Some(slot) = &slot {
+        slot.fill(&mut data, game.key);
+    } else {
+        service::set_enabled(&mut data, game.key, &added, true);
+        data.game(game.key)
+            .origins
+            .insert(added.clone(), state::Origin { source: "nexus".into(), id: link.mod_id.clone(), version: download.version, file: link.file_id.clone(), ..Default::default() });
+    }
     let changed = finish(&app, &mut data, game.key, Vec::new())?;
-    Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings })
+    Ok(NxmInstalled { key: game.key.into(), game: game.name.into(), name: download.mod_name, detail: changed.detail, warnings: changed.warnings, session: slot.is_some() })
 }
 
 /// The link Modnip was started with, if any (only returned once).
@@ -3716,6 +3742,12 @@ pub fn run() {
             sign_out_discord,
             delete_discord_account,
             view_loadout,
+            session_app::start_session,
+            session_app::look_at_session,
+            session_app::join_session,
+            session_app::check_session,
+            session_app::sync_session,
+            session_app::leave_session,
             set_avatar_png,
             set_cover,
             profile_card,

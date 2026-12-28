@@ -98,6 +98,8 @@ pub struct PresetInfo {
     pub description: String,
     /// Who shared it, for a shared loadout.
     pub by: Option<String>,
+    /// Made for a mod session.
+    pub session: bool,
     /// The address of their public profile, if it was on.
     pub by_url: String,
 }
@@ -288,6 +290,7 @@ pub fn detail(state: &State, key: &str) -> GameDetail {
             shared: p.shared,
             description: p.description.clone(),
             by: (!p.by.is_empty()).then(|| p.by.clone()),
+            session: p.session,
             by_url: crate::share::profile_page(&p.by_profile),
         }).collect(),
         active_preset: active.map(|p| p.name.clone()),

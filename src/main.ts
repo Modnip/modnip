@@ -43,7 +43,7 @@ type CollectionMod = { id: string; name: string; version: string; pageUrl: strin
 type CollectionList = { items: Collection[]; canInstall: boolean; installNote: string | null };
 type Detail = {
   mods: Mod[];
-  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string }[];
+  presets: { name: string; count: number; mods: string[]; target: string | null; creator?: string | null; shared?: boolean; description?: string; by?: string | null; byUrl?: string; session?: boolean }[];
   activePreset: string | null;
   presetChanged: boolean;
   modsDir: string;
@@ -241,6 +241,7 @@ const ICONS = {
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.5 13.5L17 17",
   trash: "M4 6h12M8 6V4h4v2M6 6l.8 10.5h6.4L14 6",
   eye: "M2.5 10S5.5 4.5 10 4.5 17.5 10 17.5 10 14.5 15.5 10 15.5 2.5 10 2.5 10ZM10 12.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8Z",
+  friends: "M7 9.5a2.75 2.75 0 1 0 0-5.5a2.75 2.75 0 0 0 0 5.5|M2 16c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5|M13 9.5a2.4 2.4 0 1 0 0-4.8|M14.5 11.8c2.1.4 3.5 1.9 3.5 4.2",
   share: "M10 3v9M6.5 6.5L10 3l3.5 3.5M5 10v6h10v-6",
   download: "M10 3v10M6 9l4 4 4-4M4 16h12",
   refresh: "M16 10a6 6 0 1 1-1.76-4.24M16 4v3.5h-3.5",
@@ -495,6 +496,7 @@ function renderSidebar() {
             title: game.beta ? `${game.name} (Beta)` : game.name,
             onClick: () => selectGame(game.key),
           }, thumb(game, "game-thumb"), el("span", { class: "game-name" }, game.name), game.beta ? betaTag() : null,
+            session?.key === game.key ? el("span", { class: "session-tag", title: session.hosting ? "Your mod session" : `In ${session.host.name}'s mod session` }, icon(ICONS.friends)) : null,
             updateCounts[game.key] ? el("span", { class: "update-count", title: `${plural(updateCounts[game.key], "mod update")} available` }, String(updateCounts[game.key])) : null),
           el("button", {
             class: `star-button${fav ? " on" : ""}`,
@@ -1826,9 +1828,10 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("div", { class: "row-buttons" }, game.flmmFound
       ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
       : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"))));
+  if (session?.key === game.key) parts.push(sessionPanel(game, session));
   parts.push(presetBar(game, d));
   const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
-  if (inUse) parts.push(loadoutPanel(game, inUse));
+  if (inUse && !inUse.session) parts.push(loadoutPanel(game, inUse));
   if (d.mods.length === 0) {
     parts.push(el("div", { class: "card empty-list" },
       el("p", { class: "empty-title" }, "No mods yet"),
@@ -2075,7 +2078,7 @@ function editPresetDialog(game: Game, d: Detail, name: string) {
 function presetBar(game: Game, d: Detail): HTMLElement {
   const select = el("select", { class: "select", "aria-label": "Loadout" },
     el("option", { value: "" }, d.presets.length ? "All mods" : "No loadouts yet"),
-    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.shared ? " · shared" : ""}`)),
+    ...d.presets.map((p) => el("option", { value: p.name, selected: p.name === d.activePreset }, `${p.name}${p.target ? ` · ${p.target}` : ""} (${p.count})${p.creator ? " · creator" : p.session ? " · session" : p.shared ? " · shared" : ""}`)),
   );
   select.disabled = d.presets.length === 0;
   select.addEventListener("change", async () => {
@@ -2095,8 +2098,11 @@ function presetBar(game: Game, d: Detail): HTMLElement {
       if (game.key === MINECRAFT && JSON.stringify(before) !== JSON.stringify(r.detail.mcTarget)) minecraftSwitched(game);
     }
   });
-  const active = d.activePreset;
+  // A session's loadout follows the session, so it isn't changed or deleted by hand.
+  const forSession = d.presets.some((p) => p.name === d.activePreset && p.session);
+  const active = forSession ? null : d.activePreset;
   const actions: HTMLElement[] = [];
+  if (game.sources.length && !game.custom && session?.key !== game.key) actions.push(button("Play with friends", ICONS.friends, () => friendsDialog(game), "button small subtle"));
   if (active && d.presetChanged) {
     actions.push(button(`Update “${active}”`, null, async () => {
       const r = await call<Changed>("save_preset", { key: game.key, name: active });
@@ -2134,7 +2140,7 @@ function presetBar(game: Game, d: Detail): HTMLElement {
   }
   return el("div", { class: "preset-bar" },
     select,
-    d.presetChanged ? el("span", { class: "changed-badge" }, "changed") : null,
+    d.presetChanged && !forSession ? el("span", { class: "changed-badge" }, "changed") : null,
     el("div", { class: "toolbar-spacer" }),
     ...actions,
   );
@@ -2164,6 +2170,7 @@ function applyChange(r: Changed) {
   const t = currentKey === MINECRAFT ? r.detail.mcTarget : null;
   if (t && mcInfo && (t.version !== mcInfo.target.version || t.loader !== mcInfo.target.loader)) loadMinecraft(true);
   if (currentKey) refreshModCheck(currentKey, true);
+  checkSessionSoon();
 }
 
 // What the mod sites say about installed mods: details, dependencies and updates.
@@ -2614,6 +2621,7 @@ function sharedLoadoutDialog(game: Game) {
   const fail = async (e: unknown) => { busy(false); status.className = "note warn small"; status.textContent = await logError("loadouts", e); };
   const show = (d: CreatorDraft) => { close(); openDraft(game, d); };
   const read = button("Open", null, async () => {
+    if (/\/s\/[0-9a-z]{10}\b|^modnip:\/\/session\//i.test(input.value.trim())) { close(); openSession(input.value); return; }
     busy(true, "Reading the loadout…");
     try { show(await invoke<CreatorDraft>("read_creator_link", { key: game.key, input: input.value })); }
     catch (e) { await fail(e); }
@@ -2689,6 +2697,7 @@ async function shareLoadoutDialog(game: Game, name: string) {
 /** A modnip:// link (or shared loadout link) opened from outside: switch to its game and show it. */
 async function openSharedLink(link: string) {
   if (/^modnip:\/\/signin\b/i.test(link.trim())) { finishSignin(link.trim()); return; }
+  if (/^modnip:\/\/session\b/i.test(link.trim())) { openSession(link.trim()); return; }
   if (/^modnip:\/\/(mod|download|collection|video)\b/i.test(link.trim())) { openSiteLink(link.trim()); return; }
   const key = await invoke<string | null>("shared_game", { input: link }).catch(() => null);
   if (!key) { toast("That loadout link couldn't be read. It may have been cut short when copied.", "warn"); return; }
@@ -2808,6 +2817,279 @@ async function openSiteLink(link: string) {
     .catch(async (e) => ({ result: null, problem: await logError("browser link", e) }));
   if (found.result?.canInstall) resultDetails(game, found.result);
   else toast(found.result?.installNote ? `${found.result.name}: ${found.result.installNote} Download it on the site, and Modnip adds it when the download finishes.` : (found.problem ?? "Modnip couldn't find that mod."), "warn");
+}
+
+// Mod sessions: friends playing with the same mods and versions.
+
+type SessionStep = {
+  index: number; name: string; action: "ready" | "on" | "install" | "change" | "host"; source: string; id: string; version: string;
+  from: string | null; installed: string | null; auto: boolean; note: string | null; page: string; fileName: string;
+};
+type SessionPlan = { steps: SessionStep[]; extras: string[]; switchTo: string | null; switchProblem: string | null; have: number; ready: boolean };
+type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean };
+type Session = {
+  id: string; url: string; key: string; hosting: boolean; joined: boolean; host: { name: string; avatar: string }; expires: number;
+  count: number; members: SessionMember[]; mods: number; plan: SessionPlan | null; synced: boolean; loadout: string;
+  added: string[]; ended: boolean; problem: string | null; byHand: string[];
+};
+/** The session you're in, on any game. */
+let session: Session | null = null;
+/** What a sync is doing, while it runs. */
+let sessionBusy = "";
+let sessionTimer = 0;
+
+function setSession(next: Session | null) {
+  const before = session;
+  if (JSON.stringify(before) === JSON.stringify(next)) return;
+  session = next;
+  if (before && next && before.id === next.id && !next.hosting) {
+    if (next.ended && !before.ended) toast(`${next.host.name} ended the session, or its 24 hours are up.`, "warn");
+    else if (before.plan?.ready && next.plan && !next.plan.ready && !sessionBusy) toast("Your mods don't match the session any more. Sync to match again.", "warn");
+  }
+  if (before?.id !== next?.id) renderSidebar();
+  drawSession();
+}
+
+/** Redraw just the session's panel, so nothing else on the page (or a window over it) is disturbed. */
+function drawSession() {
+  const game = games.find((g) => g.key === currentKey);
+  const old = document.getElementById("session-panel");
+  if (old && game && session?.key === game.key) { old.replaceWith(sessionPanel(game, session)); return; }
+  const wanted = !!game && session?.key === game.key && tab === "installed";
+  if (!!old !== wanted) renderMain();
+}
+
+/** Look at the session again: who's ready, and whether the mods still match. */
+async function checkSession() {
+  clearTimeout(sessionTimer);
+  if (!sessionBusy) {
+    const next = await invoke<Session | null>("check_session").catch(async (e) => { await logError("session", e); return session; });
+    // A sync or leaving may have started meanwhile, and knows better.
+    if (!sessionBusy) setSession(next);
+  }
+  clearTimeout(sessionTimer);
+  if (session && !session.ended) sessionTimer = window.setTimeout(checkSession, document.hidden ? 60_000 : 15_000);
+}
+
+/** Soon after something changed here, rather than at the next look. */
+function checkSessionSoon() {
+  if (!session || session.ended) return;
+  clearTimeout(sessionTimer);
+  sessionTimer = window.setTimeout(checkSession, 1500);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkSessionSoon(); });
+listen<{ done: number; total: number; name: string }>("session-progress", (e) => {
+  sessionBusy = `Getting ${e.payload.name} (${e.payload.done + 1} of ${e.payload.total})…`;
+  drawSession();
+}).catch(() => {});
+
+/** "3 to install, 1 to change to Ann's version, 2 to turn off" */
+function planSummary(p: SessionPlan, host: string): string {
+  const count = (a: SessionStep["action"]) => p.steps.filter((s) => s.action === a).length;
+  const parts = [
+    p.switchTo && `switch to ${p.switchTo}`,
+    count("install") && `${count("install")} to install`,
+    count("change") && `${count("change")} to change to ${host}'s version`,
+    count("on") && `${count("on")} to turn on`,
+    p.extras.length && `${p.extras.length} to turn off`,
+    count("host") && `${count("host")} to get from ${host}`,
+  ].filter(Boolean) as string[];
+  const text = parts.join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** What a sync can do by itself. */
+const canSync = (p: SessionPlan) => !p.switchProblem && (p.steps.some((s) => s.auto || s.action === "on") || p.extras.length > 0 || !!p.switchTo);
+
+/** The changes one by one: install, change version, turn on, turn off, and what has to be got by hand. */
+function planRows(game: Game, s: Session, p: SessionPlan): HTMLElement {
+  const host = s.host.name;
+  const row = (name: string, what: string, note?: string | null, action?: HTMLElement | null) => el("li", { class: "session-step" },
+    el("div", { class: "session-step-main" }, el("strong", {}, name), note ? el("div", { class: "muted small" }, note) : null),
+    el("span", { class: "muted small session-step-what" }, what), action ?? null);
+  const label = (x: SessionStep) => x.action === "install" ? `Install${x.version ? ` ${x.version}` : ""}`
+    : x.action === "change" ? (x.from && x.version ? `${x.from} → ${x.version}` : `Change to ${host}'s version`)
+    : x.action === "on" ? "Turn on" : `Get from ${host}`;
+  const steps = p.steps.filter((x) => x.action !== "ready").map((x) => row(x.name, label(x), x.note,
+    s.joined && x.page && !x.auto && (x.action === "install" || x.action === "change") ? button("Open page", ICONS.arrow, () => getByHand(game, x), "button small") : null));
+  return el("ul", { class: "session-steps" },
+    p.switchTo ? row("Minecraft", `Switch to ${p.switchTo}`, p.switchProblem) : null,
+    ...steps,
+    ...p.extras.map((n) => row(n, "Turn off", `Not in ${host}'s session. It comes back on when you leave.`)));
+}
+
+/** A mod only its site can give: open the page on the host's version, and add that file when it arrives. */
+async function getByHand(game: Game, x: SessionStep) {
+  if (await call("watch_download", { key: game.key, source: x.source, id: x.id, name: x.name, file: x.fileName || null, loadout: null }) !== undefined)
+    toast(`Watching Downloads for ${x.name}${x.version ? ` ${x.version}` : ""}`);
+  call("open_page", { url: x.page });
+}
+
+function sessionPanel(game: Game, s: Session): HTMLElement {
+  const host = s.host.name || "your friend";
+  const face = (m: { name: string; avatar: string }) => m.avatar ? el("img", { class: "lv-avatar small", src: m.avatar, alt: "" }) : null;
+  const people = s.members.map((m) => el("li", { class: `session-person${m.ready ? " ready" : ""}` }, face(m), el("span", {}, m.you ? "You" : m.name),
+    el("span", { class: "session-person-state" }, m.host ? "Host" : m.ready ? "Ready" : m.have === null ? "Not synced" : `${m.have} of ${s.mods}`)));
+  const others = s.members.filter((m) => !m.host);
+  const meta = [plural(s.mods, "mod"), s.expires ? `until ${new Date(s.expires).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""].filter(Boolean).join(" · ");
+  const body: (HTMLElement | null)[] = [];
+  const actions: HTMLElement[] = [];
+  const p = s.plan;
+  if (s.ended) {
+    body.push(el("p", {}, s.hosting ? "This session has ended." : s.synced ? "This session has ended. Leave it to put your own mods back." : "This session has ended."));
+  } else if (sessionBusy) {
+    body.push(el("p", { class: "session-status", role: "status" }, sessionBusy));
+  } else if (s.hosting) {
+    body.push(el("p", {}, !others.length ? "Send the link to your friends. They get the same mods and versions as you."
+      : others.every((m) => m.ready) ? "Everyone's ready." : `${others.filter((m) => m.ready).length} of ${plural(others.length, "friend")} ready.`,
+      " If you change your mods, they're asked to sync again."));
+    if (s.byHand.length) body.push(el("p", { class: "note small" }, `Send these to your friends yourself, since they aren't from a mod site: ${s.byHand.join(", ")}.`));
+    if (s.url) actions.push(button("Copy link", ICONS.share, () => copySessionLink(game, s), "button small primary"));
+  } else if (p?.ready) {
+    body.push(el("p", { class: "session-status ok" }, `You're ready: same mods and versions as ${host}.`));
+  } else if (p) {
+    body.push(el("p", { class: "session-status" }, `${planSummary(p, host)}.`));
+    if (p.switchProblem) body.push(el("p", { class: "note small" }, p.switchProblem));
+    body.push(el("details", { class: "session-details", open: s.synced }, el("summary", {}, "See the changes"), planRows(game, s, p)));
+    if (canSync(p)) actions.push(button("Sync", ICONS.sync, () => syncSession(game), "button small primary", !game.found));
+  }
+  if (s.problem) body.push(el("p", { class: "note small" }, s.problem));
+  actions.push(button(s.ended && (s.hosting || !s.synced) ? "Close" : s.hosting ? "End session" : "Leave", null, () => leaveSession(s), "button small subtle", !!sessionBusy));
+  return el("section", { id: "session-panel", class: "card session-panel", "aria-label": "Mod session" },
+    el("div", { class: "session-head" }, icon(ICONS.friends),
+      el("div", { class: "session-title" }, el("strong", {}, s.hosting ? "Your mod session" : `Session with ${host}`), el("span", { class: "muted small" }, meta)),
+      el("div", { class: "session-actions" }, ...actions)),
+    people.length ? el("ul", { class: "session-people" }, ...people) : null,
+    ...body);
+}
+
+async function copySessionLink(game: Game, s: Session) {
+  await navigator.clipboard.writeText(`Play ${game.name} with my mods (${plural(s.mods, "mod")}). Join in Modnip:\n${s.url}`);
+  toast("Copied. Paste it into a Discord chat.");
+}
+
+/** Get the host's mods and turn the session's loadout on. */
+async function syncSession(game: Game) {
+  if (sessionBusy) return;
+  sessionBusy = "Comparing your mods…";
+  drawSession();
+  const r = await call<{ changed: Changed; view: Session | null }>("sync_session");
+  sessionBusy = "";
+  if (r) {
+    session = r.view;
+    if (currentKey === game.key) applyChange(r.changed); else r.changed.warnings.forEach((w) => toast(w, "warn"));
+    if (game.key === MINECRAFT && currentKey === MINECRAFT) loadMinecraft(true);
+    const p = session?.plan;
+    if (p?.ready) toast("You're ready to play");
+    else if (p) toast(`Synced. Still to do: ${planSummary(p, session!.host.name)}.`, "warn");
+  }
+  drawSession();
+  checkSessionSoon();
+}
+
+/** A download for the session arrived: turn it on, if the session's loadout is in use. */
+async function sessionDownload(key: string) {
+  if (session?.key !== key || session.hosting || !session.synced || sessionBusy) return;
+  await checkSession();
+  const game = games.find((g) => g.key === key);
+  if (game && session?.plan?.steps.some((s) => s.action === "on")) await syncSession(game);
+}
+
+async function leaveSession(s: Session) {
+  let keep = true;
+  if (s.hosting) {
+    if (!s.ended && !(await confirmDialog("End this session?", "Your friends are told it has ended, and the link stops working. Your mods stay as they are.", "End session"))) return;
+  } else if (s.added.length) {
+    const c = await choiceDialog("Leave this session?", `Your own mods go back to how they were. The session added ${plural(s.added.length, "mod")} you didn't have: ${s.added.join(", ")}. Keep ${s.added.length === 1 ? "it, turned off" : "them, turned off"}?`,
+      [["cancel", "Cancel"], ["remove", s.added.length === 1 ? "Delete it" : "Delete them"], ["keep", s.added.length === 1 ? "Keep it" : "Keep them"]]);
+    if (c !== "keep" && c !== "remove") return;
+    keep = c === "keep";
+  } else if (!s.ended && !(await confirmDialog("Leave this session?", s.synced ? "Your own mods go back to how they were." : "Your mods stay as they are.", "Leave"))) return;
+  sessionBusy = s.hosting ? "Ending the session…" : "Putting your mods back…";
+  drawSession();
+  const r = await call<Changed>("leave_session", { keep });
+  sessionBusy = "";
+  if (!r) { drawSession(); return; }
+  clearTimeout(sessionTimer);
+  session = null;
+  if (currentKey === s.key) { applyChange(r); if (s.key === MINECRAFT) loadMinecraft(true); } else r.warnings.forEach((w) => toast(w, "warn"));
+  renderSidebar();
+  toast(s.hosting ? "Session ended" : "You left the session");
+}
+
+/** Start a session with your mods, or join a friend's from its link. */
+function friendsDialog(game: Game) {
+  if (session) { toast("Leave the session you're in first.", "warn"); return; }
+  const box = el("div", {});
+  const draw = () => {
+    if (!discord) {
+      box.replaceChildren(
+        el("p", {}, "Sessions use Sign in with Discord, so everyone can see who's in and who's ready. Modnip only gets your Discord username and picture."),
+        el("div", { class: "row-buttons" }, button("Sign in with Discord", null, async () => {
+          if (await call("start_discord_signin") !== undefined) toast("Finish signing in in your browser. It comes back to Modnip by itself.");
+        }, "button primary")));
+      return;
+    }
+    const on = detail?.mods.filter((m) => m.enabled).length ?? 0;
+    const status = el("p", { class: "muted small", role: "status" }, "");
+    const start = button("Start a session", ICONS.friends, async () => {
+      start.disabled = true;
+      status.textContent = "Checking your mods' exact versions. The first time can take a minute…";
+      try {
+        session = await invoke<Session>("start_session", { key: game.key });
+        close(); renderSidebar(); renderMain(); copySessionLink(game, session); checkSessionSoon();
+      } catch (e) { status.textContent = await logError("session", e); start.disabled = false; }
+    }, "button primary", !on || !game.found);
+    const link = el("input", { class: "text-input", type: "text", spellcheck: "false", placeholder: "https://modnip.app/s/…", "aria-label": "Session link" }) as HTMLInputElement;
+    const join = () => { if (link.value.trim()) { close(); openSession(link.value); } };
+    link.addEventListener("keydown", (e) => { if (e.key === "Enter") join(); });
+    box.replaceChildren(
+      el("h3", { class: "section-title" }, "Start one"),
+      el("p", {}, on ? `Friends who join get the ${plural(on, "mod")} you have on now, in the same versions.` : `Turn on the ${game.name} mods you want to play with first.`),
+      el("div", { class: "row-buttons" }, start), status,
+      el("h3", { class: "section-title" }, "Join a friend's"),
+      el("p", {}, "Paste the link they sent you. You see what would change before anything does."),
+      el("div", { class: "session-join" }, link, button("Look", null, join)),
+      el("p", { class: "muted small" }, "modnip.app keeps the session's mod list and who's in it for up to 24 hours. No mod files are sent."));
+  };
+  draw();
+  const redraw = () => { if (box.isConnected) draw(); };
+  document.addEventListener("account-changed", redraw);
+  const close = modal(`Play ${game.name} with friends`, [box], [], { onClose: () => document.removeEventListener("account-changed", redraw) });
+}
+
+/** A session link: show whose it is and what would change, then join. */
+async function openSession(link: string) {
+  if (!discord) {
+    const c = await choiceDialog("Sign in to join", "Sessions use Sign in with Discord, so your friends can see you're in and ready. Sign in, then open the link again.", [["no", "Not now"], ["yes", "Sign in with Discord"]]);
+    if (c === "yes" && await call("start_discord_signin") !== undefined) toast("Finish signing in in your browser, then open the session link again.");
+    return;
+  }
+  toast("Looking at the session…");
+  const s = await call<Session>("look_at_session", { input: link });
+  if (!s) return;
+  const game = games.find((g) => g.key === s.key);
+  if (!game) return;
+  await selectGame(s.key);
+  tab = "installed"; renderMain();
+  if (s.joined || s.hosting) { setSession(s); return; }
+  const p = s.plan!;
+  const status = el("p", { class: "muted small", role: "status" }, "");
+  const join = button(canSync(p) ? "Join and sync" : "Join", null, async () => {
+    join.disabled = true;
+    try {
+      session = await invoke<Session>("join_session", { id: s.id });
+      close(); renderSidebar(); renderMain();
+      if (session.plan && canSync(session.plan)) syncSession(game); else checkSessionSoon();
+    } catch (e) { status.textContent = await logError("session", e); join.disabled = false; }
+  }, "button primary", !game.found);
+  const close = modal(`Play ${game.name} with ${s.host.name}`, [
+    el("p", {}, `${plural(s.mods, "mod")}, ${s.count === 1 ? `just ${s.host.name} so far` : `${s.count} people in it`}. `, p.ready ? "You already have the same mods and versions." : `To match: ${planSummary(p, s.host.name).replace(/^./, (c) => c.toLowerCase())}.`),
+    p.ready ? null : planRows(game, s, p),
+    el("p", { class: "muted small" }, `This makes a separate loadout for the session. Your own versions and loadouts aren't changed, and come back when you leave. The others see your Discord name, picture and whether you're ready.`),
+    game.found ? null : el("p", { class: "note" }, `${game.name} isn't installed on this PC.`),
+    status,
+  ], [button("Cancel", null, () => close()), join], { wide: true });
 }
 
 /** Before opening a mod's page to download it by hand, offer to watch Downloads for it. */
@@ -4530,7 +4812,7 @@ getCurrentWebview().onDragDropEvent(async (event) => {
   }
 });
 
-type NxmInstalled = { key: string; game: string; name: string; detail: Detail; warnings: string[] };
+type NxmInstalled = { key: string; game: string; name: string; detail: Detail; warnings: string[]; session: boolean };
 
 /// Install what a Nexus "Mod Manager Download" link points at. Links are handled one at a time.
 let linkQueue: Promise<void> = Promise.resolve();
@@ -4559,6 +4841,7 @@ function handleNexusLink(url: string) {
     await refresh();
     await selectGame(r.key);
     r.warnings.forEach((w) => toast(w, "warn"));
+    if (r.session) { toast(`${r.name} is here for the session`); sessionDownload(r.key); return; }
     toast(`${r.name} is installed for ${r.game} and turned on.`);
   });
 }
@@ -4572,7 +4855,7 @@ async function downloadsChanged(key: string) {
   if (d) { detail = d; renderMain(); document.dispatchEvent(new Event("detail-changed")); }
 }
 listen<{ key: string; name: string; mod: string; file: string; loadout?: string | null; updated?: boolean }>("download-added", (e) => {
-  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key);
+  toast(`${e.payload.updated ? "Updated" : "Added"} ${e.payload.mod} from your Downloads${e.payload.loadout ? ` to “${e.payload.loadout}”` : ""}`); downloadsChanged(e.payload.key); sessionDownload(e.payload.key);
 }).catch(() => {});
 listen<{ key: string; mod: string; file: string; error: string }>("download-failed", (e) => toast(`${e.payload.mod}: ${e.payload.error}`, "warn")).catch(() => {});
 listen<{ file: string }>("download-unmatched", (e) => toast(`${e.payload.file} finished downloading, but Modnip couldn't tell which mod it is. Add it with Add zip.`, "warn")).catch(() => {});
@@ -4802,6 +5085,7 @@ setInterval(runAutoUpdates, 3600_000);
   if (currentKey && hidden.has(currentKey)) currentKey = null;
   await refresh();
   loadIcons();
+  checkSession();
   if (settings && !settings.setupDone) welcome(settings);
   else checkSync();
   const link = await call<string | null>("take_pending_link");
