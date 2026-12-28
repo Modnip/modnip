@@ -331,7 +331,7 @@ fn shared_refusal(code: u16, body: &str) -> String {
         404 if body.trim_start().starts_with('{') => "CurseForge doesn't have that mod or file (HTTP 404).".into(),
         403 => "The author only allows downloads from CurseForge itself.".into(),
         429 => "Too many CurseForge requests. Try again in a minute.".into(),
-        _ => format!("CurseForge needs an API key. Add yours in Settings → Mod sites. (HTTP {code})"),
+        _ => format!("CurseForge isn't available right now (HTTP {code}). Try again later, or add your own key in Settings → Mod sites."),
     }
 }
 
@@ -377,7 +377,7 @@ pub async fn curseforge_validate(key: &str) -> Result<(), String> {
 }
 
 /// A key that works for CurseForge's basic calls but is refused for mod search.
-pub(crate) const CURSEFORGE_NO_SEARCH: &str = "CurseForge doesn't let this key search mods (HTTP 403). CurseForge gives out keys for mod managers through a form: docs.curseforge.com/rest-api.";
+pub(crate) const CURSEFORGE_NO_SEARCH: &str = "CurseForge doesn't let this key search mods (HTTP 403). You don't need one: leave this empty and Modnip uses its own.";
 
 /// CurseForge API keys are bcrypt-style strings: "$2a$10$" and about 60 characters.
 fn looks_like_curseforge_key(key: &str) -> bool {
@@ -1408,12 +1408,12 @@ mod tests {
         assert!(!cf_file_fits(&v(&["1.21.4", "NeoForge"]), &fabric));
     }
 
-    /// Looks DogCraft's mods up on CurseForge with the saved key. Run by hand.
+    /// Looks DogCraft's mods up on CurseForge, with the saved key or through modnip.app. Run by hand.
     #[tokio::test]
     #[ignore]
     async fn curseforge_minecraft_live() {
         let keys = crate::keys::load(&crate::state::app_dir().join("keys.dat"));
-        let Some(key) = keys.get("curseforge").cloned() else { panic!("no CurseForge key saved") };
+        let key = keys.get("curseforge").cloned().unwrap_or_default();
         let target = crate::minecraft::Target::parse("1.7.10-forge").unwrap();
         let names = std::env::var("CF_NAMES").unwrap_or_else(|_| "Doggy Talents".into());
         for q in names.split('|') {
@@ -1522,7 +1522,7 @@ mod live {
         assert!(shared_refusal(404, "{\"error\":\"x\"}").contains("doesn't have that"));
         // The website before it could ask CurseForge.
         for (code, body) in [(404, "<!doctype html>"), (503, "{}"), (502, "")] {
-            assert!(shared_refusal(code, body).contains("needs an API key"), "{code}");
+            assert!(shared_refusal(code, body).contains("isn't available right now"), "{code}");
         }
         assert!(shared_refusal(429, "").contains("in a minute"));
     }

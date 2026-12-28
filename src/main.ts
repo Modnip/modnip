@@ -4469,7 +4469,7 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
   curseforge: {
     title: "CurseForge",
-    about: "Needed for CurseForge mods. In the CurseForge console, open API keys and copy the key that starts with $2a$10$.",
+    about: "No key needed. Modnip asks CurseForge through modnip.app. You can add your own to ask CurseForge directly.",
     getUrl: "https://console.curseforge.com/#/api-keys",
   },
   steamgriddb: {
@@ -5259,8 +5259,9 @@ async function moveModsRoot(picked: string): Promise<Settings | undefined> {
 
 function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement {
   const info = KEY_INFO[k.id];
-  const input = el("input", { class: "text-input", type: "password", placeholder: "Paste your API key", "aria-label": `${info.title} API key`, autocomplete: "off" });
-  const status = el("span", { class: "key-status" }, k.hint ? `Saved ${k.hint}` : "Not set");
+  const input = el("input", { class: "text-input", type: "password", placeholder: k.id === "curseforge" ? "Your own API key (optional)" : "Paste your API key", "aria-label": `${info.title} API key`, autocomplete: "off" });
+  const unset = k.id === "curseforge" ? "Not needed" : "Not set";
+  const status = el("span", { class: "key-status" }, k.hint ? `Saved ${k.hint}` : unset);
   const problem = el("p", { class: "key-error", role: "alert" }, "");
   const save = button("Save", null, async () => {
     if (!input.value.trim()) return;
@@ -5271,7 +5272,7 @@ function keyCard(k: KeyStatus, rerender: (ks: KeyStatus[]) => void): HTMLElement
     } catch (e) {
       // Shown right here in Settings, so it isn't hidden behind the window.
       problem.textContent = await logError(`${k.id} key`, e);
-      status.textContent = k.hint ? `Saved ${k.hint}` : "Not set";
+      status.textContent = k.hint ? `Saved ${k.hint}` : unset;
     } finally { save.disabled = false; }
   }, "button small primary");
   input.addEventListener("input", () => { problem.textContent = ""; });
