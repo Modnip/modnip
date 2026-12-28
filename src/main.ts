@@ -4469,7 +4469,7 @@ const KEY_INFO: Record<string, { title: string; about: string; getUrl: string }>
   },
   curseforge: {
     title: "CurseForge",
-    about: "Needed to search and install addons from CurseForge. Sign in to the CurseForge developer console, open API keys, and copy the key there. It starts with $2a$10$ and is about 60 characters; your account and organization IDs on the console won't work.",
+    about: "Needed for CurseForge mods. In the CurseForge console, open API keys and copy the key that starts with $2a$10$.",
     getUrl: "https://console.curseforge.com/#/api-keys",
   },
   steamgriddb: {

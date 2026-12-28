@@ -1579,7 +1579,7 @@ fn diagnostics(extra: Vec<String>, app_handle: tauri::AppHandle, app: TauriState
     let premium = *app.nexus_premium.lock().unwrap();
     out.push(String::new());
     out.push(format!("Nexus key: {}", if keys.contains_key("nexus") { if premium { "set (Premium)" } else { "set (free)" } } else { "not set" }));
-    out.push(format!("CurseForge key: {}", if keys.contains_key("curseforge") { "set" } else { "not set" }));
+    out.push(format!("CurseForge key: {}", if keys.contains_key("curseforge") { "set" } else { "not set (uses modnip.app)" }));
     drop(keys);
     out.push(format!("Backup folder: {}", if data.sync_dir.is_empty() { "not set" } else if data.sync_dir.starts_with("\\\\") { "network share" } else { "folder" }));
     out.push(String::new());
@@ -1676,7 +1676,7 @@ fn key_info(app: &AppState) -> platforms::KeyInfo {
     platforms::KeyInfo {
         nexus: keys.get("nexus").cloned(),
         nexus_premium: *app.nexus_premium.lock().unwrap(),
-        curseforge: keys.get("curseforge").cloned(),
+        curseforge: keys.get("curseforge").cloned().unwrap_or_default(),
         minecraft,
         mc_kind: String::new(),
     }
@@ -1916,7 +1916,7 @@ async fn minecraft_versions_for(mods: Vec<McModRef>, loader: Option<String>, app
             .iter()
             .map(|m| {
                 let (source, id, name, cf) = (m.source.clone(), m.id.clone(), m.name.clone(), cf.clone());
-                tauri::async_runtime::spawn(async move { (name, platforms::mc_support(&source, &id, cf.as_deref()).await) })
+                tauri::async_runtime::spawn(async move { (name, platforms::mc_support(&source, &id, &cf).await) })
             })
             .collect();
         for task in tasks {
@@ -2592,8 +2592,8 @@ async fn watch_download(key: String, source: String, id: String, name: String, f
         let cf_key = key_info(&app_handle.state::<AppState>()).curseforge;
         let game_id = game.sources.iter().find_map(|s| match s { Source::CurseForge { game_id, .. } => Some(*game_id), _ => None });
         slug = id.clone();
-        if let (Some(k), Some(g)) = (cf_key, game_id) {
-            match platforms::curseforge_id_for_slug(g, &slug, &k).await {
+        if let Some(g) = game_id {
+            match platforms::curseforge_id_for_slug(g, &slug, &cf_key).await {
                 Ok(Some(n)) => id = n,
                 Ok(None) => {}
                 Err(e) => applog::info("downloads", &format!("Couldn't look up {slug} on CurseForge: {e}")),
@@ -2925,11 +2925,7 @@ async fn install_mc(app: &AppState, key: &str, source: &str, project: &str, name
 /// Like install_mc; `world` is the world a data pack goes in (it keeps its world when updated).
 async fn install_mc_in(app: &AppState, key: &str, source: &str, project: &str, name: &str, world: Option<&str>, want: Option<&str>) -> CmdResult<Changed> {
     let target = service::mc_target(&app.data.lock().unwrap(), key).ok_or("Choose a Minecraft version first, at the top of the Minecraft page.")?;
-    let cf_key = if source == "curseforge" {
-        Some(key_info(app).curseforge.ok_or("Add a CurseForge API key in Settings to install CurseForge mods.")?)
-    } else {
-        None
-    };
+    let cf_key = (source == "curseforge").then(|| key_info(app).curseforge);
     let site = if source == "curseforge" { "CurseForge" } else { "Modrinth" };
     let mut queue: Vec<(String, String, Option<String>)> = vec![(project.to_string(), name.to_string(), None)];
     let mut seen = std::collections::BTreeSet::new();
@@ -3006,7 +3002,7 @@ async fn install_mc_in(app: &AppState, key: &str, source: &str, project: &str, n
         let central = app.data.lock().unwrap().central_dir(key);
         // Downloaded beside where it's kept, so moving it into place is instant.
         let temp = central.join(format!(".incoming-{}", file.filename));
-        platforms::download(&file.url, &temp).await?;
+        platforms::download_with(&file.url, &temp, cf_key.as_deref().unwrap_or_default(), &|_, _| {}).await?;
         let keep = central.join(&folder).join(target.id());
         // Replace the file kept for this version (an older one), leaving other versions alone.
         let _ = std::fs::remove_dir_all(&keep);
@@ -3705,7 +3701,7 @@ async fn download_and_add_with(app: &AppState, key: &str, url: &str, any_zip: bo
         return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));
     }
     let temp = state::app_dir().join("downloads").join(if archive { file_name } else { "package.zip".into() });
-    platforms::download_with(url, &temp, progress).await?;
+    platforms::download_with(url, &temp, &key_info(app).curseforge, progress).await?;
     let added = {
         let data = app.data.lock().unwrap();
         service::add_mod_zip(&data, key, &temp, preferred)
