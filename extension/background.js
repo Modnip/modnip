@@ -42,11 +42,16 @@ async function modnipGames() {
   } catch { return null; }
 }
 
-/** Whether Modnip is open, its version, and the newest extension version it knows of. */
+/** Whether Modnip is open, its version, and the newest extension version it knows of; null if it isn't open.
+ *  Sent as a POST: browsers leave the Origin out of an extension's GET, and Modnip up to 0.12.0's
+ *  December nightlies refuses requests without one. */
 async function modnipStatus() {
   try {
-    const res = await fetch(`${MODNIP}/v1/ping`, { headers: HELLO, signal: AbortSignal.timeout(3000) });
-    return res.ok ? await res.json() : null;
+    const res = await fetch(`${MODNIP}/v1/ping`, { method: "POST", headers: HELLO, signal: AbortSignal.timeout(3000) });
+    const body = await res.json().catch(() => null);
+    if (res.ok) return body;
+    if (body?.error === "off") return { off: true }; // open, but turned off in its Settings
+    return res.status === 404 ? {} : null; // those older versions only answer a GET here, but they're open
   } catch { return null; }
 }
 
