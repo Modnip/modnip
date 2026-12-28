@@ -269,7 +269,14 @@ impl Place<'_> {
     /// A path the way the game's folder spells it.
     fn named(&self, path: &str) -> String {
         let full = resolve(self.dir, path);
-        full.strip_prefix(self.dir).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().replace('\\', "/"))
+        let plain = || full.strip_prefix(self.dir).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().replace('\\', "/"));
+        if !cfg!(windows) { return plain() }
+        // Windows opens a file whatever the case, so ask it for the name on disk: of the file, or
+        // of the nearest folder that's there already.
+        let real = |there: &Path| Some(there.canonicalize().ok()?.strip_prefix(self.dir.canonicalize().ok()?).ok()?.to_path_buf());
+        full.ancestors().take_while(|p| p.starts_with(self.dir)).find(|p| p.exists())
+            .and_then(|there| Some(real(there)?.join(full.strip_prefix(there).ok()?)))
+            .map_or_else(plain, |p| p.to_string_lossy().trim_end_matches('\\').replace('\\', "/"))
     }
 
     fn kept(&self, path: &str) -> PathBuf {
