@@ -1409,6 +1409,7 @@ details[open] > .setup-summary::after, .session-details[open] > summary::after {
 div.profile-card-pic { display: grid; }
 .profile-card-body { padding: 6px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
 .profile-card-name { font-size: 20px; font-weight: 750; }
+.socials-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 12px; margin: 8px 0; }
 .profile-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: -4px; }
 .profile-badge { font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .profile-bio { margin: 0; font-size: 13.5px; line-height: 1.45; }

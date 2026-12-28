@@ -155,6 +155,10 @@ pub struct PublicProfile {
     pub name: String,
     pub url: String,
     pub bio: String,
+    /// Your socials there: { youtube: name, …, website: address }. None when modnip.app doesn't have them yet.
+    pub links: Option<serde_json::Value>,
+    /// The parts of your profile card you chose to show there.
+    pub card: Option<serde_json::Value>,
 }
 
 /// Ask modnip.app something as the signed-in account.
@@ -198,8 +202,12 @@ pub async fn public_profile(token: &str) -> Result<PublicProfile, String> {
     ask(token, reqwest::Method::GET, "/api/profile", None).await
 }
 
-pub async fn set_public_profile(token: &str, on: bool, bio: &str) -> Result<PublicProfile, String> {
-    ask(token, reqwest::Method::PUT, "/api/profile", Some(serde_json::json!({ "on": on, "bio": bio }))).await
+/// Socials and card stay as they are there when they're None.
+pub async fn set_public_profile(token: &str, on: bool, bio: &str, links: Option<serde_json::Value>, card: Option<serde_json::Value>) -> Result<PublicProfile, String> {
+    let mut body = serde_json::json!({ "on": on, "bio": bio });
+    if let Some(l) = links { body["links"] = l; }
+    if let Some(c) = card { body["card"] = c; }
+    ask(token, reqwest::Method::PUT, "/api/profile", Some(body)).await
 }
 
 #[cfg(test)]

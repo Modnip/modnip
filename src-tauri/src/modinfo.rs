@@ -140,16 +140,10 @@ pub async fn check_game(
             Source::Thunderstore(community) => thunderstore(game, community, &mine, origins, mod_names).await,
             Source::Modrinth => modrinth(&mine, origins, mod_names, keys).await,
             Source::BeatSaver => crate::beatsaver::check(&mine).await,
-            Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } => match keys.curseforge.as_deref() {
-                Some(key) => curseforge_mc(&mine, origins, mod_names, keys, key).await,
-                None => Err("Add a CurseForge API key in Settings to check CurseForge mods for updates.".into()),
-            },
-            Source::CurseForge { game_id, version_type } => match keys.curseforge.as_deref() {
-                Some(key) => match crate::platforms::curseforge_flavor(game_id, version_type, key).await {
-                    Ok(version_type) => curseforge(game, version_type, key, &mine, origins, mod_names).await,
-                    Err(e) => Err(e),
-                },
-                None => Err("Add a CurseForge API key in Settings to check CurseForge addons for updates.".into()),
+            Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } => curseforge_mc(&mine, origins, mod_names, keys, &keys.curseforge).await,
+            Source::CurseForge { game_id, version_type } => match platforms::curseforge_flavor(game_id, version_type, &keys.curseforge).await {
+                Ok(version_type) => curseforge(game, version_type, &keys.curseforge, &mine, origins, mod_names).await,
+                Err(e) => Err(e),
             },
         };
         match r {
@@ -229,7 +223,7 @@ async fn curseforge_mc(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mods = curseforge_post("/v1/mods", key, json!({ "modIds": ids })).await?;
+    let mods = platforms::curseforge_post("/v1/mods", key, json!({ "modIds": ids })).await?;
     let mods = mods["data"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for (name, origin) in mine {
@@ -241,7 +235,7 @@ async fn curseforge_mc(
         let update = file.as_ref().is_some_and(|f| !f.url.is_empty()) && !installed.is_empty() && latest != installed;
         let requires = file.as_ref().map(|f| f.requires.clone()).unwrap_or_default();
         let dep_ids: Vec<u64> = requires.iter().filter_map(|d| d.parse().ok()).collect();
-        let dep_mods = if dep_ids.is_empty() { Value::Null } else { curseforge_post("/v1/mods", key, json!({ "modIds": dep_ids })).await.unwrap_or(Value::Null) };
+        let dep_mods = if dep_ids.is_empty() { Value::Null } else { platforms::curseforge_post("/v1/mods", key, json!({ "modIds": dep_ids })).await.unwrap_or(Value::Null) };
         let deps = dep_mods["data"].as_array().cloned().unwrap_or_default().iter().map(|d| {
             let (dep_id, title) = (d["id"].as_u64().unwrap_or_default().to_string(), s(&d["name"]));
             Dependency {
@@ -418,23 +412,6 @@ fn cf_relation(kind: u64) -> Option<bool> {
     }
 }
 
-async fn curseforge_post(path: &str, key: &str, body: Value) -> Result<Value, String> {
-    let resp = platforms::client()
-        .post(format!("https://api.curseforge.com{path}"))
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(platforms::err)?;
-    let status = resp.status();
-    if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        return Err(platforms::curseforge_refusal(status.as_u16(), &text));
-    }
-    resp.json().await.map_err(platforms::err)
-}
-
 /// Whether CurseForge's `latest` file is newer than the installed one. File numbers only go up,
 /// so an alpha you have isn't "updated" to the release before it.
 fn cf_update(m: &Value, origin: &Origin, latest_id: u64, latest_name: &str) -> bool {
@@ -462,7 +439,7 @@ async fn curseforge(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mods = curseforge_post("/v1/mods", key, json!({ "modIds": ids })).await?;
+    let mods = platforms::curseforge_post("/v1/mods", key, json!({ "modIds": ids })).await?;
     let mods = mods["data"].as_array().cloned().unwrap_or_default();
 
     // The newest file for this game version, per mod, and its dependencies.
@@ -470,7 +447,7 @@ async fn curseforge(
         platforms::curseforge_latest(m, version_type).map(|f| (f["fileId"].as_u64().unwrap_or_default(), s(&f["filename"])))
     };
     let file_ids: Vec<u64> = mods.iter().filter_map(|m| latest_file(m).map(|f| f.0)).filter(|id| *id > 0).collect();
-    let files = if file_ids.is_empty() { Value::Null } else { curseforge_post("/v1/mods/files", key, json!({ "fileIds": file_ids })).await? };
+    let files = if file_ids.is_empty() { Value::Null } else { platforms::curseforge_post("/v1/mods/files", key, json!({ "fileIds": file_ids })).await? };
     let files = files["data"].as_array().cloned().unwrap_or_default();
     let dep_ids: Vec<u64> = files
         .iter()
@@ -478,7 +455,7 @@ async fn curseforge(
         .filter(|d| d["relationType"].as_u64().and_then(cf_relation).is_some())
         .filter_map(|d| d["modId"].as_u64())
         .collect();
-    let dep_mods = if dep_ids.is_empty() { Value::Null } else { curseforge_post("/v1/mods", key, json!({ "modIds": dep_ids })).await? };
+    let dep_mods = if dep_ids.is_empty() { Value::Null } else { platforms::curseforge_post("/v1/mods", key, json!({ "modIds": dep_ids })).await? };
     let dep_mods = dep_mods["data"].as_array().cloned().unwrap_or_default();
 
     let mut out = Vec::new();
@@ -600,7 +577,7 @@ mod live {
     //! Talks to the real sites. Run with: cargo test modinfo -- --ignored
     use super::*;
 
-    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: None, minecraft: None, mc_kind: String::new() } }
+    fn no_keys() -> KeyInfo { KeyInfo { nexus: None, nexus_premium: false, curseforge: String::new(), minecraft: None, mc_kind: String::new() } }
 
     #[tokio::test]
     #[ignore]

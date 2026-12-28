@@ -32,7 +32,7 @@ pub async fn support() -> Result<Support, String> {
             return Ok(set.clone());
         }
     }
-    let set = crate::platforms::mc_support("modrinth", VIVECRAFT, None).await?;
+    let set = crate::platforms::mc_support("modrinth", VIVECRAFT, "").await?;
     *CACHE.lock().unwrap() = Some((Instant::now(), set.clone()));
     Ok(set)
 }
