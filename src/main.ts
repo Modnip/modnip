@@ -605,7 +605,7 @@ function loaderPill(game: Game): HTMLElement | null {
   return el("div", { class: "pill pill-warn" },
     el("span", { class: "dot" }),
     `${loader.name} undetected`,
-    el("button", { class: "pill-link", type: "button", onClick: () => loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
+    el("button", { class: "pill-link", type: "button", onClick: () => game.key === RAILROADER && game.found ? ummDialog(game) : loader.installable && game.found ? loaderDialog(game, loader) : call("open_link", { key: game.key, kind: "loader" }) },
       `Get ${loader.name}`, icon(ICONS.arrow)),
   );
 }
@@ -637,6 +637,7 @@ async function refreshLoaderUpdate(key: string, force = false) {
 }
 
 async function updateLoader(game: Game, loader: Loader, newer: string) {
+  if (game.key === RAILROADER && game.found) return ummDialog(game, newer);
   if (!loader.installable || !game.found) { call("open_link", { key: game.key, kind: "loader" }); return; }
   const ok = await confirmDialog(`Update ${loader.name}?`,
     `Modnip downloads ${loader.name} ${newer} from ${loaderHost(loader)} and replaces its files in ${game.name}'s folder. Your ${loader.name} settings are kept. Close the game first.`, "Update");
@@ -703,6 +704,74 @@ function scriptExtenderDialog(game: Game) {
       button("Script Extender on GitHub", ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
       button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small")),
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+const RAILROADER = "railroader";
+
+/** Set Unity Mod Manager up in Railroader, or update it from the zip on Nexus Mods (`newer` is its version). */
+function ummDialog(game: Game, newer?: string) {
+  let close = () => {};
+  const install = async (b: HTMLElement, zip: string | null) => {
+    b.setAttribute("disabled", "");
+    b.lastChild!.textContent = "Setting up…";
+    const version = await call<string>("install_umm", { zip });
+    close();
+    if (version === null) return;
+    toast(`Unity Mod Manager ${version} set up. Start the game once to check it.`);
+    await refresh(true);
+    refreshLoaderUpdate(game.key, true);
+    if (currentKey === game.key) renderMain();
+  };
+  const auto = button("Set it up for me", ICONS.download, () => install(auto, null), "button primary");
+  const choose = button("Choose the zip…", ICONS.zip, async () => {
+    const zip = await open({ title: "Choose Unity Mod Manager's zip", defaultPath: await downloadDir().catch(() => undefined), filters: [{ name: "UnityModManager (.zip)", extensions: ["zip"] }] });
+    if (typeof zip === "string") await install(choose, zip);
+  }, newer ? "button primary" : "button small");
+  const nexus = button("Unity Mod Manager on Nexus Mods", ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small");
+  if (newer) {
+    close = modal("Update Unity Mod Manager", [
+      el("p", {}, `Unity Mod Manager ${newer} is on Nexus Mods. Download its zip there, then choose it here. Your mods and their settings are kept. Close the game first.`),
+      el("div", { class: "row-buttons" }, nexus),
+    ], [button("Cancel", null, () => close(), "button subtle"), choose]);
+    return;
+  }
+  close = modal("Set up Unity Mod Manager", [
+    el("p", {}, `${game.name} needs Unity Mod Manager to load mods. Modnip downloads it from its author's Dropbox and puts its files where its own installer does. Close the game first.`),
+    el("p", { class: "note warn-note" }, "The files stay in the game's folder when Modnip is uninstalled. To stop Unity Mod Manager later, delete ", el("code", {}, "winhttp.dll"), " and ", el("code", {}, "doorstop_config.ini"), " from the game's folder. Its other files are in ", el("code", {}, "Railroader_Data\\Managed\\UnityModManager"), "."),
+    el("h3", { class: "section-title" }, "Or do it yourself"),
+    el("p", {}, "Download the zip from Nexus Mods and choose it here. Or unzip it outside the game's folder, run ", el("code", {}, "UnityModManager.exe"), ", pick Railroader and ", el("strong", {}, "DoorstopProxy"), ", and press Install."),
+    el("div", { class: "row-buttons" }, nexus, choose),
+  ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** The last checklist, so the card doesn't blink while it's read again. */
+let railroaderSteps: VrStep[] | null = null;
+
+/** "Get Railroader ready for mods": the game, its folder and Unity Mod Manager, with a button for what isn't done. */
+function railroaderSetupCard(game: Game): HTMLElement {
+  const card = el("details", { class: "card setup-card" }) as HTMLDetailsElement;
+  const action = (s: VrStep): HTMLElement | string => {
+    if (s.ok) return "";
+    switch (s.id) {
+      case "game": return button("Choose game folder", ICONS.folder, () => chooseInstallFolder(game), "button small");
+      case "folder": return allowWritingButton(game);
+      case "umm": return button("Set up Unity Mod Manager", ICONS.download, () => ummDialog(game), "button small primary");
+      default: return "";
+    }
+  };
+  const draw = (steps: VrStep[]) => {
+    const ready = steps.every((s) => s.ok || s.optional);
+    if (!ready) card.open = true;
+    card.replaceChildren(...vrChecklist(steps, ready ? "Ready for mods" : "Get Railroader ready for mods", action));
+  };
+  if (railroaderSteps) draw(railroaderSteps);
+  else card.append(el("summary", { class: "setup-summary" }, el("strong", {}, "Get Railroader ready for mods"), el("span", { class: "muted" }, "Checking…")));
+  invoke<VrStep[]>("railroader_setup").then((steps) => {
+    if (!steps.length) return;
+    railroaderSteps = steps;
+    draw(steps);
+  }).catch((e) => logError("railroader setup", e));
+  return card;
 }
 
 /** One admin prompt so this account can change a game's mods folder under Program Files. */
@@ -1013,7 +1082,7 @@ async function installMinecraftLoader(t: McTarget) {
   if (r) { toast(`${r} added to the Minecraft Launcher`); await loadMinecraft(true); }
 }
 
-/** A "ready for VR" checklist's heading and steps, each with its button. `wanted` is false while VR is only on offer. */
+/** A "ready for VR" (or for mods) checklist's heading and steps, each with its button. `wanted` is false while VR is only on offer. */
 function vrChecklist(steps: VrStep[], title: string, action: (s: VrStep) => HTMLElement | string, wanted = true): HTMLElement[] {
   return [
     el("summary", { class: "setup-summary" },
@@ -1955,10 +2024,11 @@ let showUnfit = false;
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
   if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that ${modWord(game)}s work in the game before relying on it.`));
-  if (game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce") parts.push(el("div", { class: "note warn-note access-note" },
+  if (game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce" && game.key !== RAILROADER) parts.push(el("div", { class: "note warn-note access-note" },
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === RAILROADER && game.found) parts.push(railroaderSetupCard(game));
   if (game.key === HOGWARTS && game.found) parts.push(hogwartsVrCard());
   if (game.key === MINECRAFT && game.found) {
     const switcher = minecraftSwitcher(game);

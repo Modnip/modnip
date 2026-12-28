@@ -25,6 +25,7 @@ mod share;
 mod xdg;
 mod desktop;
 mod discord;
+mod railroader;
 mod running;
 mod winstate;
 mod netshare;
@@ -379,6 +380,36 @@ fn halo_setup(key: String, app: TauriState<'_, AppState>) -> CmdResult<Vec<halo:
     let cevr = status.loader.as_ref().and_then(|l| l.version.clone());
     let steamvr = steam::find_installed().contains_key(&halo::STEAMVR_APPID);
     Ok(halo::checklist(std::path::Path::new(&dir), cevr.as_deref(), steamvr))
+}
+
+/// What Railroader still needs for mods: the checklist on its page.
+#[tauri::command]
+fn railroader_setup(app: TauriState<'_, AppState>) -> CmdResult<Vec<halo::Step>> {
+    let status = current_status(railroader::KEY, &app.data.lock().unwrap())?;
+    let Some(dir) = status.install_dir else { return Ok(Vec::new()) };
+    let dir = std::path::Path::new(&dir);
+    let mods = status.target_dir.map(std::path::PathBuf::from).unwrap_or_else(|| dir.join("Mods"));
+    Ok(railroader::checklist(dir, &mods))
+}
+
+/// Set Unity Mod Manager up in Railroader, from its author's download or a zip the user chose.
+#[tauri::command]
+async fn install_umm(zip: Option<String>, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let status = current_status(railroader::KEY, &app.data.lock().unwrap())?;
+    let dir = std::path::PathBuf::from(status.install_dir.ok_or("The game isn't installed.")?);
+    let bytes = match zip {
+        Some(path) => std::fs::read(&path).map_err(err)?,
+        None => icons::download_large(railroader::UMM_ZIP).await
+            .ok_or("Unity Mod Manager's download didn't finish. Try again, or get its zip from Nexus Mods and choose it here.")?,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if running::game_running(&dir) {
+            return Err("Railroader is running. Close it first.".to_string());
+        }
+        railroader::install_umm(&bytes, &dir)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Download Chimera's newest release and install it next to halo.exe, set up for HaloCEVR.
@@ -3926,6 +3957,8 @@ pub fn run() {
             open_log_folder,
             get_games,
             halo_setup,
+            railroader_setup,
+            install_umm,
             allow_writing,
             install_chimera,
             install_halo_patch,

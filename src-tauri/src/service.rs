@@ -241,7 +241,8 @@ fn launch_hint(game: &Game, dir: Option<&Path>, loader: Option<&LoaderStatus>) -
         let set = crate::steam::launch_options(appid).is_some_and(|o| o.to_lowercase().contains("dwrite"));
         return Some(LaunchHint { option: "WINEDLLOVERRIDES=\"DWrite.dll=n,b\" %command%".into(), set, proton: true });
     }
-    if !loader?.name.contains("BepInEx") { return None }
+    // Unity Mod Manager starts through winhttp.dll too, as Railroader is a Windows game.
+    if !loader?.name.contains("BepInEx") && game.key != crate::railroader::KEY { return None }
     Some(hint_for(dir, crate::steam::launch_options(appid).as_deref()))
 }
 
