@@ -93,6 +93,7 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
 const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
+const BG3 = "bg3";
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
 const MC_LAUNCHERS: [McInstance["launcher"], string][] = [["minecraft", "Minecraft Launcher"], ["prism", "Prism Launcher"], ["curseforge", "CurseForge app"]];
@@ -613,7 +614,7 @@ function launchHintNote(game: Game): HTMLElement | null {
     await navigator.clipboard.writeText(h.option); toast("Launch option copied");
   } }, "Copy");
   return el("div", { class: "launch-hint" },
-    el("p", {}, `BepInEx won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
+    el("p", {}, `${game.loader?.name ?? "BepInEx"} won't load until Steam starts ${game.name} with this launch option. In Steam, right-click the game → Properties → Launch options, and paste:`),
     el("div", { class: "launch-hint-row" }, el("code", {}, h.option), copy),
     el("p", { class: "muted" }, h.proton ? "This is for the Windows version running through Proton." : "This is for the native Linux version."));
 }
@@ -647,6 +648,7 @@ function loaderHost(loader: Loader) {
 
 /** Install a loader (BepInEx) for the user, or show how to do it by hand. */
 function loaderDialog(game: Game, loader: Loader) {
+  if (game.key === BG3) return scriptExtenderDialog(game);
   if (loaderHost(loader) === "GitHub") return githubLoaderDialog(game, loader);
   const steps = el("ol", { class: "steps" },
     el("li", {}, "Download ", el("strong", {}, loader.name), " from its Thunderstore page with ", el("strong", {}, "Manual Download"), "."),
@@ -671,6 +673,31 @@ function loaderDialog(game: Game, loader: Loader) {
       button(`${loader.name} on Thunderstore`, ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
       button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small"),
     ),
+  ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
+}
+
+/** Baldur's Gate 3's Script Extender: one file in the game's bin folder, which fetches the rest and keeps it up to date. */
+function scriptExtenderDialog(game: Game) {
+  let close = () => {};
+  const auto = button("Install for me", null, async () => {
+    auto.setAttribute("disabled", "");
+    auto.lastChild!.textContent = "Installing…";
+    const r = await call<string>("install_loader", { key: game.key });
+    close();
+    if (r) { toast("Script Extender installed. Start the game once so it can finish setting up."); await refresh(true); }
+  }, "button primary");
+  close = modal("Install the Script Extender", [
+    el("p", {}, "Some Baldur's Gate 3 mods need Norbyte's Script Extender. Their pages say so, and Modnip tells you when you turn one on. Other mods work without it."),
+    el("p", {}, "It's one file in the game's own folder. When the game starts, it downloads the Script Extender and keeps it up to date."),
+    el("p", { class: "note warn-note" }, "The file stays in the game's folder when Modnip is uninstalled. To remove the Script Extender later, delete ", el("code", {}, "DWrite.dll"), " from the game's ", el("code", {}, "bin"), " folder."),
+    el("h3", { class: "section-title" }, "Or install it yourself"),
+    el("ol", { class: "steps" },
+      el("li", {}, "Download the .zip from the newest release on GitHub."),
+      el("li", {}, "Put ", el("code", {}, "DWrite.dll"), " from it in the game's ", el("code", {}, "bin"), " folder, next to ", el("code", {}, "bg3.exe"), "."),
+      el("li", {}, "Start the game once.")),
+    el("div", { class: "row-buttons" },
+      button("Script Extender on GitHub", ICONS.globe, () => call("open_link", { key: game.key, kind: "loader" }), "button small"),
+      button("Open game folder", ICONS.folder, () => call("open_game_folder", { key: game.key }), "button small")),
   ], [button("Cancel", null, () => close(), "button subtle"), auto], { wide: true });
 }
 
@@ -1545,7 +1572,9 @@ async function importDialog(game: Game) {
   if (!game.found || !scan.gameDir) {
     gameBox.append(el("p", { class: "muted" }, game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
   } else if (!scan.gameFolder.length) {
-    gameBox.append(el("p", { class: "muted" }, `No other mods in ${scan.gameDir}.`));
+    gameBox.append(el("p", { class: "muted" }, game.key === BG3
+      ? `Mods the game's own mod manager or another one put in ${scan.gameDir} stay there and keep working. To have Modnip look after one, take its .pak file out of that folder and add it here with Add file.`
+      : `No other mods in ${scan.gameDir}.`));
   } else {
     const l = list(scan.gameFolder);
     gameBox.append(
@@ -1663,7 +1692,7 @@ function renderMain() {
     // Minecraft keeps files as they are (.jar mods, .zip packs), so there's no folder to add.
     ...(game.key === MINECRAFT
       ? [button("Add file", ICONS.zip, () => addMod(game, false))]
-      : [button("Add zip", ICONS.zip, () => addMod(game, false)), button("Add folder", ICONS.plus, () => addMod(game, true))]),
+      : [button(game.key === BG3 ? "Add file" : "Add zip", ICONS.zip, () => addMod(game, false)), button("Add folder", ICONS.plus, () => addMod(game, true))]),
     el("div", { class: "toolbar-spacer" }),
   );
   if (game.modSites.length) toolbar.append(modSiteButton(game));
@@ -1791,6 +1820,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     if (switcher) parts.push(switcher);
     parts.push(minecraftCard(), minecraftVrCard(game));
   }
+  if (game.key === BG3 && game.found) parts.push(el("p", { class: "note beta-note" }, "Turning a mod on puts its .pak file in the game's Mods folder and adds it to the game's mod list, after any mods it needs. Mods from the in-game mod manager stay as they are. Close the game before changing mods."));
   if (game.key === "freelancer") parts.push(el("div", { class: "note flmm-note" },
     el("p", {}, "Freelancer mods are switched on in ", el("strong", {}, "Freelancer Mod Manager"), " (FLMM 1.31), which merges them into the game's files. Modnip keeps your mods and puts the ones you turn on into FLMM's mods folder; then activate them in FLMM."),
     el("div", { class: "row-buttons" }, game.flmmFound
@@ -1803,7 +1833,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     parts.push(el("div", { class: "card empty-list" },
       el("p", { class: "empty-title" }, "No mods yet"),
       el("p", { class: "empty-body" }, game.sources.length
-        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : "Find some in Browse mods, drag a zip here, or use Add zip.")
+        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : game.key === BG3 ? "Find some in Browse mods, drag a .zip, .7z or .pak here, or use Add file." : "Find some in Browse mods, drag a zip here, or use Add zip.")
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
       canImport(game) ? el("div", { class: "row-buttons center" }, importButton(game)) : "",
     ));
@@ -4029,7 +4059,9 @@ function gameSettings(game: Game) {
       el("h3", { class: "section-title" }, "Game's mods folder"),
       el("p", { class: "muted" }, game.key === "freelancer"
         ? "Freelancer Mod Manager's mods folder. Mods you turn on are linked here, then activated in FLMM."
-        : "The folder the game loads mods from. Mods you turn on are linked here."),
+        : game.key === BG3
+          ? "The folder the game loads .pak files from. Its mod list, modsettings.lsx, is in PlayerProfiles\\Public beside it."
+          : "The folder the game loads mods from. Mods you turn on are linked here."),
       el("code", { class: "path" }, game.targetDir ?? "Not found"),
       el("div", { class: "row-buttons" },
         button("Change…", ICONS.folder, async () => {
@@ -4456,7 +4488,9 @@ async function addMod(game: Game, folder: boolean) {
     ? { directory: true, multiple: true, title: "Choose mod folders" }
     : game.key === MINECRAFT
       ? { multiple: true, title: "Choose mods, resource packs, shaders or data packs", defaultPath: downloads, filters: [{ name: "Minecraft mods (.jar) and packs (.zip)", extensions: ["jar", "zip"] }] }
-      : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
+      : game.key === BG3
+        ? { multiple: true, title: "Choose mods", defaultPath: downloads, filters: [{ name: "Mods (.zip, .7z, .pak)", extensions: ["zip", "7z", "pak"] }] }
+        : { multiple: true, title: "Choose mod archives", defaultPath: downloads, filters: [{ name: "Mod archives (.zip, .7z)", extensions: ["zip", "7z"] }] });
   if (!picked) return;
   await addPaths(game, Array.isArray(picked) ? picked : [picked]);
 }

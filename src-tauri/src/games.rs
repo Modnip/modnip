@@ -221,6 +221,29 @@ pub const GAMES: &[Game] = &[
         finder: None,
     },
     Game {
+        key: crate::bg3::KEY,
+        name: "Baldur's Gate 3",
+        steam_appid: Some(1086940),
+        // .pak files in the game's folder under Local AppData, plus its mod list; see bg3.rs.
+        mods_subdir: "",
+        documents_subdir: None,
+        mod_site: "https://www.nexusmods.com/baldursgate3",
+        needs_manual_install: false,
+        loader: Some(Loader {
+            name: "Script Extender",
+            file: r"bin\DWrite.dll",
+            version_file: r"bin\DWrite.dll",
+            url: "https://github.com/Norbyte/bg3se/releases",
+            pack: None,
+            github: Some("Norbyte/bg3se"),
+        }),
+        link_children: false,
+        sources: &[Source::Nexus("baldursgate3")],
+        battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
         key: "fs22",
         name: "Farming Simulator 22",
         steam_appid: Some(1248130),
@@ -402,6 +425,9 @@ pub fn target_for(game: &Game, install_dir: &Path) -> Option<PathBuf> {
     if game.key == "freelancer" {
         return find_flmm_mods(install_dir);
     }
+    if crate::bg3::is_bg3(game.key) {
+        return crate::bg3::data_dir(install_dir).map(|d| d.join("Mods"));
+    }
     Some(mods_target(game, install_dir))
 }
 
@@ -414,7 +440,7 @@ fn extra_sites(key: &str) -> &'static [&'static str] {
 }
 
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::hogwarts::KEY];
+pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::hogwarts::KEY, crate::bg3::KEY];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {

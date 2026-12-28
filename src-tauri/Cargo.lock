@@ -2334,6 +2334,7 @@ name = "modnip"
 version = "0.12.0"
 dependencies = [
  "dirs",
+ "flate2",
  "image",
  "junction",
  "keyring",
@@ -2355,6 +2356,7 @@ dependencies = [
  "windows-sys 0.101.0",
  "winreg",
  "zip",
+ "zstd",
 ]
 
 [[package]]

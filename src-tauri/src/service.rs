@@ -153,6 +153,10 @@ pub fn status_for(game: &Game, state: &State, installed: &HashMap<u32, Installed
             let off = game.key == "halo-ce" && !games::rel(dir, loader.version_file).exists() && off_file.exists();
             let version = games::loader_present(dir, loader.file).then(|| {
                 let version_file = if off { off_file.clone() } else { games::rel(dir, loader.version_file) };
+                // The Script Extender's file is only what downloads it.
+                if crate::bg3::is_bg3(game.key) {
+                    return crate::bg3::extender_version(dir).unwrap_or_else(|| "installed".into());
+                }
                 fileinfo::file_version(&version_file)
                     .or_else(|| {
                         // Loaders whose files carry no version: the one Modnip installed, if it's still there.
@@ -211,7 +215,12 @@ pub fn hint_for(dir: &Path, launch: Option<&str>) -> LaunchHint {
 #[cfg(not(windows))]
 fn launch_hint(game: &Game, dir: Option<&Path>, loader: Option<&LoaderStatus>) -> Option<LaunchHint> {
     let (dir, appid) = (dir?, game.steam_appid?);
-    if !loader?.name.contains("BepInEx") || loader?.version.is_none() { return None }
+    loader?.version.as_ref()?;
+    if crate::bg3::is_bg3(game.key) {
+        let set = crate::steam::launch_options(appid).is_some_and(|o| o.to_lowercase().contains("dwrite"));
+        return Some(LaunchHint { option: "WINEDLLOVERRIDES=\"DWrite.dll=n,b\" %command%".into(), set, proton: true });
+    }
+    if !loader?.name.contains("BepInEx") { return None }
     Some(hint_for(dir, crate::steam::launch_options(appid).as_deref()))
 }
 
@@ -358,6 +367,11 @@ pub fn is_archive(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ARCHIVE_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// Whether a file can be added as a mod: an archive, or a .pak for Baldur's Gate 3.
+pub fn can_add(key: &str, path: &Path) -> bool {
+    is_archive(path) || (crate::bg3::is_bg3(key) && crate::bg3::is_pak(path))
+}
+
 /// Unpack a .zip or .7z into `dest`. Both refuse entries that would land outside it
 /// (like "../x" or an absolute path). A .7z is also capped in size and entry count,
 /// so a "zip bomb" is refused before anything is written.
@@ -390,7 +404,13 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
     let result = (|| {
-        unpack(zip_path, &staging)?;
+        if is_archive(zip_path) {
+            unpack(zip_path, &staging)?;
+        } else if can_add(key, zip_path) {
+            fs::copy(zip_path, staging.join(zip_path.file_name().unwrap_or_default()))?;
+        } else {
+            return Err(io::Error::other("Only .zip and .7z files can be added."));
+        }
         let entries: Vec<_> = fs::read_dir(&staging)?.flatten().collect();
         let single_dir = entries.len() == 1 && entries[0].file_type().map(|t| t.is_dir()).unwrap_or(false);
         if single_dir && !game.link_children {
@@ -398,6 +418,8 @@ pub fn add_mod_zip(state: &State, key: &str, zip_path: &Path, preferred_name: Op
             let folder = entries[0].file_name().to_string_lossy().to_string();
             // Hogwarts Legacy mods are often zipped as "~mods" or "Phoenix", which isn't the mod's name.
             let folder = if key == crate::hogwarts::KEY && crate::hogwarts::is_layout_folder(&folder) { stem.clone() } else { folder };
+            // Baldur's Gate 3 mods are sometimes zipped in the "Mods" folder they go in.
+            let folder = if crate::bg3::is_bg3(key) && folder.eq_ignore_ascii_case("mods") { stem.clone() } else { folder };
             let name = preferred_name.map(str::to_string).unwrap_or(folder);
             install_folder(state, key, &inner, &name)
         } else {
@@ -428,6 +450,8 @@ pub fn remove_mod(state: &mut State, key: &str, name: &str) -> io::Result<()> {
                 .filter_map(|p| p.file_name().map(|f| format!("{prefix}{}", f.to_string_lossy())))
                 .filter(|f| game.placed.contains_key(f))
                 .collect()
+        } else if crate::bg3::is_bg3(key) {
+            Vec::new() // its files and its entry in the mod list go together, in bg3::apply
         } else {
             link_names_for(key, name, &dir)
         };
@@ -492,6 +516,9 @@ pub fn apply(state: &mut State, status: &GameStatus) -> io::Result<Vec<String>> 
     let key = status.key.as_str();
     if minecraft::is_minecraft(key) {
         return apply_files(state, key, Path::new(target));
+    }
+    if crate::bg3::is_bg3(key) {
+        return crate::bg3::apply(state, status, Path::new(target));
     }
     let central = state.central_dir(key);
     let mut warnings = Vec::new();
@@ -621,6 +648,12 @@ pub fn remove_all_links(state: &mut State) -> Vec<String> {
     let mut problems = Vec::new();
     for (key, game) in state.games.iter_mut() {
         problems.extend(clear_other_places(game).iter().map(|n| format!("{key}: {n}")));
+        if !game.listed.is_empty() {
+            match crate::bg3::unlist(Path::new(&game.linked_dir), &game.listed) {
+                Ok(()) => game.listed.clear(),
+                Err(e) => problems.push(format!("{key}: {e}")),
+            }
+        }
         if game.linked_dir.is_empty() || game.links.is_empty() {
             continue;
         }

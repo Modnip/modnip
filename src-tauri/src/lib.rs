@@ -5,6 +5,7 @@ mod account;
 mod applog;
 mod artwork;
 mod battlenet;
+mod bg3;
 mod fileinfo;
 mod access;
 mod games;
@@ -143,7 +144,7 @@ fn add_mod(key: String, path: String, app: TauriState<AppState>) -> CmdResult<St
     game_or_err(&key)?;
     let data = app.data.lock().unwrap();
     let path = Path::new(&path);
-    let is_archive = service::is_archive(path);
+    let is_archive = service::can_add(&key, path);
     if path.is_file() && !is_archive {
         return Err("Only .zip and .7z files can be added for now. Unpack it first, then add the folder.".into());
     }
@@ -294,6 +295,13 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
         return Ok(());
+    }
+    if kind == "play" && bg3::is_bg3(&key) {
+        // Changes made while the game ran go in now, and mods the game dropped from its list go back.
+        let mut data = app.data.lock().unwrap();
+        if let Err(e) = finish(&app, &mut data, &key, Vec::new()) {
+            applog::error("bg3", &format!("couldn't put the mods in place before starting: {e}"));
+        }
     }
     let vr = match kind.as_str() { "play-vr" => Some(true), "play-flat" => Some(false), _ => None };
     if (kind == "play" || vr.is_some()) && minecraft::is_minecraft(&key) {
@@ -593,6 +601,10 @@ async fn install_loader(key: String, app: TauriState<'_, AppState>) -> CmdResult
         let (tag, url) = loaders::github_latest_zip(repo).await?;
         let bytes = icons::download_large(&url).await.ok_or("The download didn't finish. Check your connection and try again.")?;
         let target = std::path::PathBuf::from(&dir);
+        if bg3::is_bg3(&key) {
+            bg3::install_extender(&bytes, &target).map_err(|e| access::explain(e, &target))?;
+            return Ok("1 file".into());
+        }
         let count = tauri::async_runtime::spawn_blocking({
             let target = target.clone();
             move || loaders::install_zip(&bytes, &target)
@@ -634,6 +646,7 @@ struct LoaderUpdate {
 async fn check_loader_update(key: String, app: TauriState<'_, AppState>) -> CmdResult<Option<LoaderUpdate>> {
     let game = game_or_err(&key)?;
     let Some(loader) = game.loader.as_ref() else { return Ok(None) };
+    if bg3::is_bg3(&key) { return Ok(None); } // the Script Extender updates itself when the game starts
     let status = current_status(&key, &app.data.lock().unwrap())?;
     let Some(installed) = status.loader.and_then(|l| l.version) else { return Ok(None) };
     if installed == "installed" {
@@ -3397,7 +3410,7 @@ async fn download_and_add(app: &AppState, key: &str, url: &str, any_zip: bool, p
     let file_name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("download.zip").to_string();
     let file_name = percent_decode(&file_name);
     let lower = file_name.to_lowercase();
-    let archive = lower.ends_with(".zip") || lower.ends_with(".7z");
+    let archive = service::can_add(key, Path::new(&lower));
     if !archive && !any_zip {
         let ext = lower.rsplit('.').next().unwrap_or("?");
         return Err(format!("This mod is a .{ext} file, which can't be unpacked yet. Open it on the site instead."));

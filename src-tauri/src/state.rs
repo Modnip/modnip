@@ -91,6 +91,9 @@ pub struct GameState {
     /// Files Modnip put in the mods folder as files rather than links (Minecraft on Windows),
     /// with each one's size and modified time, so only files still as Modnip left them are removed.
     pub placed: BTreeMap<String, String>,
+    /// Baldur's Gate 3: ids of the mods Modnip added to the game's own mod list (see bg3.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<String>,
     /// Minecraft: what's on in each other folder it's played from (see mcinstances.rs), by folder;
     /// "" is the launcher's own .minecraft. The one in use is in the fields above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
