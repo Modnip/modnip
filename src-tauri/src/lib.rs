@@ -9,6 +9,7 @@ mod fileinfo;
 mod access;
 mod games;
 mod halo;
+mod hogwarts;
 mod icons;
 mod import;
 mod pixel;
@@ -324,6 +325,9 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
         }
         return Ok(());
     }
+    if vr == Some(true) && key == hogwarts::KEY {
+        return hogwarts::play_vr(&hogwarts::vr_dir());
+    }
     let url = match kind.as_str() {
         "mods" => game.mod_site.to_string(),
         site if site.starts_with("site:") => {
@@ -331,7 +335,7 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
             games::mod_sites(game).get(index).map(|(_, url)| url.clone()).unwrap_or_default()
         }
         "loader" => game.loader.as_ref().map(|l| l.url.to_string()).unwrap_or_default(),
-        "play" => match (game.steam_appid, game.battlenet) {
+        "play" | "play-flat" => match (game.steam_appid, game.battlenet) {
             (Some(id), _) => format!("steam://rungameid/{id}"),
             (None, Some(product)) => battlenet::launch_uri(product),
             _ => String::new(),
@@ -389,6 +393,37 @@ async fn install_chimera(key: String, update: Option<bool>, app: TauriState<'_, 
     .map_err(err)?
     .map_err(|e| access::explain(e, &shown))?;
     Ok(format!("Chimera {tag} installed ({count} files)"))
+}
+
+/// What Hogwarts Legacy still needs for VR: the checklist on its page. Empty where its VR mod can't run.
+#[tauri::command]
+async fn hogwarts_vr_setup() -> CmdResult<Vec<halo::Step>> {
+    if !cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let steamvr = steam::find_installed().contains_key(&halo::STEAMVR_APPID);
+        hogwarts::checklist(&hogwarts::vr_dir(), hogwarts::openxr_runtime().as_deref(), steamvr)
+    })
+    .await
+    .map_err(err)
+}
+
+/// Download the newest Hogwarts Legacy VR mod, with its launcher and UEVR, into Modnip's data folder.
+#[tauri::command]
+async fn install_hogwarts_vr() -> CmdResult<String> {
+    let (tag, url) = loaders::github_latest_asset(hogwarts::REPO, hogwarts::is_launcher_zip).await?;
+    let bytes = icons::download_within(&url, 900).await.ok_or("The download didn't finish. Check your connection and try again.")?;
+    tauri::async_runtime::spawn_blocking(move || hogwarts::install(&bytes, &hogwarts::vr_dir())).await.map_err(err)?.map_err(err)?;
+    Ok(format!("Hogwarts Legacy VR {tag} installed"))
+}
+
+/// A newer Hogwarts Legacy VR mod than the installed one, if there is one.
+#[tauri::command]
+async fn check_hogwarts_vr_update() -> CmdResult<Option<String>> {
+    let Some(have) = hogwarts::version(&hogwarts::vr_dir()) else { return Ok(None) };
+    let (latest, _) = loaders::github_latest_asset(hogwarts::REPO, hogwarts::is_launcher_zip).await?;
+    Ok((version_key(&latest) > version_key(&have)).then_some(latest))
 }
 
 /// Whether a VR headset looks ready, checked just before Play in VR.
@@ -3611,6 +3646,9 @@ pub fn run() {
             install_halo_patch,
             check_chimera_update,
             vr_headset,
+            hogwarts_vr_setup,
+            install_hogwarts_vr,
+            check_hogwarts_vr_update,
             move_game,
             set_mods_target,
             add_custom_game,

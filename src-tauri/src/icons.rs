@@ -192,7 +192,12 @@ pub async fn download(url: &str) -> Option<Vec<u8>> {
 
 /// A bigger download (like a mod loader), with a longer timeout.
 pub async fn download_large(url: &str) -> Option<Vec<u8>> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(180)).user_agent(concat!("Modnip/", env!("CARGO_PKG_VERSION"))).build().ok()?;
+    download_within(url, 180).await
+}
+
+/// The same with its own time limit in seconds, for files of 100 MB or more.
+pub async fn download_within(url: &str, seconds: u64) -> Option<Vec<u8>> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(seconds)).user_agent(concat!("Modnip/", env!("CARGO_PKG_VERSION"))).build().ok()?;
     let resp = client.get(url).send().await.ok()?.error_for_status().ok()?;
     Some(resp.bytes().await.ok()?.to_vec())
 }

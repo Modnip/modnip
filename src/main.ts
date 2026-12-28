@@ -1099,6 +1099,74 @@ function minecraftVrCard(game: Game): HTMLElement {
   return card;
 }
 
+// Hogwarts Legacy in VR, with UEVR.
+const HOGWARTS = "hogwarts-legacy";
+/** The checklist, kept so the page doesn't jump when it's redrawn. Empty where the VR mod can't run. */
+let hogwartsVr: VrStep[] | null = null;
+let hogwartsVrOpen: boolean | null = null;
+let hogwartsVrBusy = false;
+let hogwartsVrUpdate: string | null = null;
+let hogwartsVrCheckedAt = 0;
+
+const hogwartsVrOn = () => !!hogwartsVr?.find((s) => s.id === "vrmod")?.ok;
+
+async function hogwartsVrInstall(update: boolean) {
+  const ok = await confirmDialog(update ? "Update the VR mod?" : "Install the VR mod?",
+    `Modnip downloads jbusfield's Hogwarts Legacy VR mod from GitHub (about 130 MB), which comes with UEVR and a small launcher that starts the game in VR. It's kept in Modnip's own folder, not the game's.${update ? " Close the game first." : " The first time you play in VR, its launcher puts the mod's settings in AppData\\Roaming\\UnrealVRMod\\HogwartsLegacy, in place of any UEVR profile you already use for this game. Your antivirus may warn about UEVR, because it works by adding itself to the running game."}`,
+    update ? "Update" : "Install");
+  if (!ok) return;
+  hogwartsVrBusy = true;
+  hogwartsVrOpen = true;
+  if (currentKey === HOGWARTS) renderMain();
+  toast("Downloading the VR mod…");
+  const r = await call<string>("install_hogwarts_vr");
+  hogwartsVrBusy = false;
+  if (r) {
+    hogwartsVrUpdate = null;
+    if (!update) localStorage.removeItem(`playMode:${HOGWARTS}`); // Play starts in VR after setting it up
+    toast(r);
+  }
+  if (currentKey === HOGWARTS) renderMain();
+}
+
+function hogwartsVrCard(): HTMLElement {
+  const card = el("details", { class: "card setup-card" });
+  const draw = () => {
+    if (!hogwartsVr) return;
+    card.hidden = !hogwartsVr.length;
+    const ready = hogwartsVr.every((s) => s.ok || s.optional);
+    const on = hogwartsVrOn();
+    card.open = hogwartsVrOpen ?? (on && !ready);
+    const action = (s: VrStep): HTMLElement | string => {
+      if (s.id === "runtime") return s.ok ? "" : button("SteamVR on Steam", ICONS.globe, () => call("open_page", { url: "https://store.steampowered.com/app/250820/" }), "button small");
+      if (s.ok && !hogwartsVrUpdate) return "";
+      return button(hogwartsVrBusy ? "Installing…" : s.ok ? `Update to ${hogwartsVrUpdate}` : "Install the VR mod", ICONS.download, () => hogwartsVrInstall(s.ok), "button small primary", hogwartsVrBusy);
+    };
+    card.replaceChildren(
+      ...vrChecklist(hogwartsVr, ready ? "Ready for VR" : "Play Hogwarts Legacy in VR", action, on || hogwartsVrBusy),
+      el("p", { class: "muted setup-foot" }, "Before the first time in VR, and after a game update, play once on the monitor until the main menu, so the game has its shaders ready. In the game's settings, turn Frame Generation off and Camera-relative targeting on. Connect your headset, then press Play in VR: VR comes on by itself shortly after the game opens."),
+      el("div", { class: "row-buttons setup-go" }, button("How to play in VR", ICONS.globe, () => call("open_page", { url: "https://github.com/jbusfield/HL_UEVR#readme" }), "button small")),
+    );
+  };
+  card.hidden = !hogwartsVr;
+  card.append(el("summary", { class: "setup-summary" }, el("strong", {}, "Play Hogwarts Legacy in VR"), el("span", { class: "muted" }, "Checking…")));
+  // Remember it being opened or closed by hand, not by draw().
+  card.addEventListener("click", (e) => { if ((e.target as Element).closest("summary")) hogwartsVrOpen = !card.open; });
+  draw();
+  invoke<VrStep[]>("hogwarts_vr_setup").then((steps) => {
+    const before = hogwartsVrOn();
+    hogwartsVr = steps;
+    // Play gets its VR choice once the mod is installed.
+    if (before !== hogwartsVrOn() && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain();
+    else draw();
+    if (hogwartsVrOn() && Date.now() - hogwartsVrCheckedAt > 6 * 3600_000) {
+      hogwartsVrCheckedAt = Date.now();
+      invoke<string | null>("check_hogwarts_vr_update").then((newer) => { hogwartsVrUpdate = newer; if (newer && currentKey === HOGWARTS && !document.querySelector(".overlay")) renderMain(); }).catch(() => {});
+    }
+  }).catch((e) => logError("hogwarts vr", e));
+  return card;
+}
+
 function haloSetupCard(game: Game): HTMLElement {
   const card = el("details", { class: "card setup-card" });
   const load = async () => {
@@ -1565,7 +1633,7 @@ function renderMain() {
 
   const toolbar = el("div", { class: "toolbar" });
   if (game.steamAppid || (game.canPlay && game.found)) {
-    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn())) {
+    if ((game.key === "halo-ce" && game.loader?.version) || (game.key === MINECRAFT && minecraftVrOn()) || (game.key === HOGWARTS && hogwartsVrOn())) {
       toolbar.append(vrPlayButton(game));
     } else {
       toolbar.append(button("Play", ICONS.play, () => call("open_link", { key: game.key, kind: "play" }), "button primary play", !game.found));
@@ -1613,6 +1681,9 @@ function vrPlayButton(game: Game): HTMLElement {
   const modes = minecraft ? {
     vr: { label: "Play in VR", item: "In VR", note: "Has Vivecraft start in VR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Has Vivecraft start with VR off, so Minecraft runs as the normal game.", kind: "play-flat" },
+  } : game.key === HOGWARTS ? {
+    vr: { label: "Play in VR", item: "In VR", note: "Starts the game with its VR mod and UEVR. Connect and wake your headset first.", kind: "play-vr" },
+    monitor: { label: "Play on monitor", item: "On the monitor", note: "Starts the normal game through Steam, without VR.", kind: "play-flat" },
   } : {
     vr: { label: "Play in VR", item: "In VR", note: "Starts HaloCEVR through SteamVR. Connect and wake your headset first.", kind: "play-vr" },
     monitor: { label: "Play on monitor", item: "On the monitor", note: "Switches HaloCEVR off for this start, so Halo runs as the normal game.", kind: "play-flat" },
@@ -1624,8 +1695,8 @@ function vrPlayButton(game: Game): HTMLElement {
     if (mode === "vr") {
       const h = await invoke<{ found: boolean; meta: boolean; metaRunning: boolean }>("vr_headset").catch(() => null);
       const problem = !h ? null
-        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : "Halo will stop with \"Hmd Not Found\""}.`
-        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : "Halo"} can't find the headset.`
+        : !h.found ? `Modnip can't see a VR headset plugged in. Connect it (or start Air Link or Virtual Desktop) and wake it, or ${minecraft ? "Vivecraft can't start VR" : game.key === HOGWARTS ? "the game can't start in VR" : "Halo will stop with \"Hmd Not Found\""}.`
+        : h.meta && !h.metaRunning ? `Your Meta headset is plugged in, but the Meta app's service isn't running. Open the Meta Quest Link app first, or ${minecraft ? "Minecraft" : game.key === HOGWARTS ? "Hogwarts Legacy" : "Halo"} can't find the headset.`
         : null;
       if (problem && !(await confirmDialog("Headset not ready?", problem, "Start anyway"))) return;
     }
@@ -1696,6 +1767,7 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
   if (game.key === "halo-ce" && game.found) parts.push(haloSetupCard(game));
+  if (game.key === HOGWARTS && game.found) parts.push(hogwartsVrCard());
   if (game.key === MINECRAFT && game.found) {
     const switcher = minecraftSwitcher(game);
     if (switcher) parts.push(switcher);
