@@ -8,6 +8,9 @@ mod battlenet;
 mod bg3;
 mod fileinfo;
 mod access;
+mod flres;
+mod flscript;
+mod freelancer;
 mod games;
 mod halo;
 mod hogwarts;
@@ -290,8 +293,8 @@ fn open_link(key: String, kind: String, app_handle: tauri::AppHandle, app: Tauri
     let game = game_or_err(&key)?;
     if kind == "flmm" {
         let status = current_status(&key, &app.data.lock().unwrap())?;
-        let exe = status.target_dir.as_deref().map(std::path::Path::new).and_then(games::flmm_exe)
-            .ok_or("Freelancer Mod Manager wasn't found next to its mods folder.")?;
+        let exe = service::flmm_exe_for(&app.data.lock().unwrap(), status.install_dir.as_deref().map(Path::new))
+            .ok_or("Freelancer Mod Manager wasn't found.")?;
         let folder = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         std::process::Command::new(&exe).current_dir(folder).spawn().map_err(|e| format!("Couldn't open Freelancer Mod Manager: {e}"))?;
         return Ok(());
@@ -716,6 +719,128 @@ fn add_custom_game(name: String, install_dir: String, mods_dir: String, exe: Str
         link_children,
     });
     data.game(&key).install_dir = install.to_string_lossy().into();
+    games::set_custom(&data.custom_games);
+    save(&app, &data)?;
+    Ok(key)
+}
+
+// Freelancer
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FreelancerInfo {
+    /// Freelancer Mod Manager has mods on in the game, so Modnip can't change it.
+    flmm_active: bool,
+    /// The mods that are on, in the order they go into the game.
+    mods: Vec<freelancer::ModInfo>,
+}
+
+fn freelancer_or_err(key: &str) -> CmdResult<()> {
+    if freelancer::is(key) { Ok(()) } else { Err("That's only for Freelancer.".into()) }
+}
+
+#[tauri::command]
+async fn freelancer_info(key: String, app: TauriState<'_, AppState>) -> CmdResult<FreelancerInfo> {
+    freelancer_or_err(&key)?;
+    let (dir, mods) = {
+        let data = app.data.lock().unwrap();
+        let on = data.game_ref(&key).map(|g| g.enabled.clone()).unwrap_or_default();
+        (current_status(&key, &data)?.install_dir, service::freelancer_mods(&data, &key, &on))
+    };
+    tauri::async_runtime::spawn_blocking(move || FreelancerInfo {
+        flmm_active: dir.is_some_and(|d| freelancer::flmm_active(Path::new(&d))),
+        mods: mods.iter().filter(|m| m.dir.is_dir()).map(freelancer::describe).collect(),
+    }).await.map_err(err)
+}
+
+/// Choose an item in one of a Freelancer mod's options.
+#[tauri::command]
+fn set_freelancer_option(key: String, name: String, option: i64, item: i64, app: TauriState<AppState>) -> CmdResult<Changed> {
+    freelancer_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    data.game(&key).mod_options.entry(name).or_default().insert(option, item);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Change the order Freelancer's mods go into the game: `names` are the ones that are on.
+#[tauri::command]
+fn set_freelancer_order(key: String, names: Vec<String>, app: TauriState<AppState>) -> CmdResult<Changed> {
+    freelancer_or_err(&key)?;
+    let mut data = app.data.lock().unwrap();
+    let place = |n: &String| names.iter().position(|x| x == n).unwrap_or(names.len());
+    data.game(&key).enabled.sort_by_key(place);
+    finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Use Freelancer Mod Manager for Freelancer's mods, or put them in the game directly.
+#[tauri::command]
+fn set_freelancer_flmm(on: bool, app: TauriState<AppState>) -> CmdResult<Changed> {
+    let mut data = app.data.lock().unwrap();
+    let status = current_status(freelancer::KEY, &data)?;
+    service::set_freelancer_flmm(&mut data, &status, on)?;
+    finish(&app, &mut data, freelancer::KEY, Vec::new())
+}
+
+/// Add a separate copy of Freelancer, with its own mods: a new one made from the original files in
+/// `folder` (`make`), or one that's already there, like a total conversion's.
+#[tauri::command]
+async fn add_freelancer_copy(name: String, folder: String, make: bool, app: TauriState<'_, AppState>) -> CmdResult<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("Give the copy a name (up to 60 characters).".into());
+    }
+    let folder = std::path::PathBuf::from(folder.trim());
+    if !folder.is_dir() {
+        return Err("That folder wasn't found.".into());
+    }
+    let in_use = |data: &State, dir: &Path| {
+        let main = current_status(freelancer::KEY, data).ok().and_then(|s| s.install_dir);
+        main.iter().chain(data.custom_games.iter().map(|g| &g.install_dir)).any(|d| Path::new(d) == dir)
+    };
+    let dir = if make {
+        let (source, root) = {
+            let data = app.data.lock().unwrap();
+            (current_status(freelancer::KEY, &data)?.install_dir.ok_or("Freelancer isn't installed.")?, data.central_root.clone())
+        };
+        let dir = folder.join(clean_name(&name).trim_end_matches('.'));
+        if dir == folder || dir.starts_with(&source) || dir.starts_with(&root) {
+            return Err("Choose a folder outside Freelancer's own and Modnip's mods folder.".into());
+        }
+        if access::protected(&dir) {
+            return Err("Choose a folder outside Program Files, where Windows lets Modnip change the copy.".into());
+        }
+        if dir.exists() {
+            return Err(format!("{} is already there. Choose another name or folder.", dir.display()));
+        }
+        let to = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            std::fs::create_dir(&to).map_err(|e| format!("Couldn't make the folder: {e}"))?;
+            // Only what this just made is taken away again.
+            freelancer::copy_clean(Path::new(&source), &to).inspect_err(|_| { let _ = std::fs::remove_dir_all(&to); })
+        }).await.map_err(err)??;
+        dir
+    } else {
+        if !freelancer::is_install(&folder) {
+            return Err("That isn't a Freelancer folder: it has no EXE\\Freelancer.exe in it.".into());
+        }
+        folder
+    };
+    let mut data = app.data.lock().unwrap();
+    if in_use(&data, &dir) {
+        return Err("That copy of Freelancer is already in Modnip.".into());
+    }
+    let taken: Vec<String> = data.custom_games.iter().map(|g| g.key.clone()).collect();
+    let key = freelancer::copy_key(&name, &taken);
+    let path = dir.to_string_lossy().to_string();
+    data.custom_games.push(state::CustomGame {
+        key: key.clone(),
+        name,
+        install_dir: path.clone(),
+        mods_dir: path.clone(),
+        exe: dir.join("EXE").join("Freelancer.exe").to_string_lossy().into(),
+        link_children: false,
+    });
+    data.game(&key).install_dir = path;
     games::set_custom(&data.custom_games);
     save(&app, &data)?;
     Ok(key)
@@ -3755,6 +3880,11 @@ pub fn run() {
             set_mods_target,
             add_custom_game,
             remove_custom_game,
+            freelancer_info,
+            set_freelancer_option,
+            set_freelancer_order,
+            set_freelancer_flmm,
+            add_freelancer_copy,
             scan_imports,
             scan_vortex_folder,
             import_mods,

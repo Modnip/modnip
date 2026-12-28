@@ -98,6 +98,13 @@ pub struct GameState {
     /// "" is the launcher's own .minecraft. The one in use is in the fields above.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mc_places: BTreeMap<String, McPlace>,
+    /// Freelancer: its mods go through Freelancer Mod Manager instead of straight into the game.
+    /// None until its mods are first used here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flmm: Option<bool>,
+    /// Freelancer: what's chosen in each mod's options, by mod: option to item.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mod_options: BTreeMap<String, BTreeMap<i64, i64>>,
     /// Artwork chosen for this game ("icon", "hero", "logo"), instead of the usual pictures.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub art: crate::artwork::Picks,
