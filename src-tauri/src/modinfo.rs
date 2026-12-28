@@ -151,6 +151,14 @@ pub async fn check_game(
             Err(e) => problems.push(e),
         }
     }
+    // Mods people uploaded to Modnip can be for any game.
+    let uploaded: Vec<(&String, &Origin)> = origins.iter().filter(|(_, o)| o.source == crate::community::SOURCE).collect();
+    if !uploaded.is_empty() {
+        match crate::community::check(&uploaded).await {
+            Ok(list) => out.extend(list),
+            Err(e) => problems.push(e),
+        }
+    }
     (out, problems)
 }
 

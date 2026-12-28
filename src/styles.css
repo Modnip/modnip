@@ -1488,6 +1488,9 @@ div.profile-card-pic { display: grid; place-items: center; background: var(--sur
 .link-button.curator-link { font-weight: 700; margin: 0; }
 .submissions { display: grid; gap: 6px; margin: 10px 0; }
 .submission { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.upload-mine { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+.uploaded-picture { display: block; max-width: 100%; max-height: 260px; border-radius: var(--radius); }
+.uploaded-about { white-space: pre-wrap; overflow-wrap: anywhere; }
 .shared-links { display: grid; gap: 8px; }
 .shared-link { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .shared-link-text { overflow-wrap: anywhere; }

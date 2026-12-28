@@ -197,6 +197,41 @@ pub async fn creator_loadout(token: &str, id: &str, video: &str, summary: &str, 
     ask(token, reqwest::Method::POST, "/api/creator/loadout", Some(serde_json::json!({ "id": id, "video": video, "summary": summary, "minecraft": minecraft }))).await
 }
 
+/// What can be uploaded, and your published mods (worker/mods.js there).
+pub async fn mods(token: &str) -> Result<serde_json::Value, String> {
+    ask(token, reqwest::Method::GET, "/api/mods", None).await
+}
+
+/// Send in a mod: what it is, then its file.
+pub async fn send_mod(token: &str, about: serde_json::Value, file: Vec<u8>) -> Result<(), String> {
+    let v: serde_json::Value = ask(token, reqwest::Method::POST, "/api/mods", Some(about)).await?;
+    let id = v["id"].as_str().filter(|i| i.bytes().all(|b| b.is_ascii_hexdigit())).ok_or("modnip.app sent something unexpected.")?;
+    let res = crate::platforms::client()
+        .put(format!("{SITE}/api/mods/{id}/file"))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(20 * 60))
+        .body(file)
+        .send()
+        .await
+        .map_err(|_| "The upload didn't finish. Check your internet connection and try again.".to_string())?;
+    if res.status().is_success() { return Ok(()); }
+    let v: serde_json::Value = res.json().await.unwrap_or_default();
+    Err(v["error"].as_str().unwrap_or("The upload didn't finish. Try again.").to_string())
+}
+
+pub async fn take_down_mod(token: &str, id: &str) -> Result<serde_json::Value, String> {
+    if !is_mod_id(id) { return Err("That isn't one of your mods.".into()); }
+    ask(token, reqwest::Method::DELETE, &format!("/api/mods/{id}"), None).await
+}
+
+pub async fn report_mod(token: &str, id: &str, name: &str, reason: &str) -> Result<serde_json::Value, String> {
+    ask(token, reqwest::Method::POST, "/api/mods/report", Some(serde_json::json!({ "mod": id, "name": name, "reason": reason }))).await
+}
+
+fn is_mod_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 pub async fn withdraw_submission(token: &str, id: &str) -> Result<serde_json::Value, String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("That isn't one of your submissions.".into()); }
     ask(token, reqwest::Method::DELETE, &format!("/api/submissions/{id}"), None).await

@@ -74,7 +74,7 @@ type ModSiteInfo = {
   installedVersion: string; latestVersion: string; update: boolean; updateId: string | null; updateNote: string | null;
   filesUrl: string; dependencies: Dependency[];
 };
-type ModCheck = { mods: ModSiteInfo[]; problems: string[] };
+type ModCheck = { mods: ModSiteInfo[]; problems: string[]; takenDown: [string, string][] };
 type LocalMod = { path: string; added: number | null; files: number; bytes: number };
 type KeyStatus = { id: string; hint: string | null; note: string | null };
 type Settings = { setupDone: boolean; modsRoot: string; defaultModsRoot: string; modsInRoot: number; hiddenGames: string[]; syncDir: string; syncShareUser: string | null; lastSync: number; openAtLogin: boolean; closeToTray: boolean };
@@ -99,7 +99,7 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-retail": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-retail-hero.jpg" },
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
-const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth", beatsaver: "BeatSaver" };
+const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth", beatsaver: "BeatSaver", modnip: "Modnip" };
 const BG3 = "bg3";
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
@@ -269,7 +269,7 @@ invoke<BuildKind>("build_kind").then((k) => { if (k) buildKind = k; }).catch(() 
 const BUILD_NAMES: Record<BuildKind, string> = { stable: "Stable build", nightly: "Nightly build", test: "Test build" };
 let detail: Detail | null = null;
 let currentKey: string | null = localStorage.getItem("lastGame");
-let tab: "installed" | "top" | "collections" | "browse" | "creators" = "installed";
+let tab: "installed" | "top" | "collections" | "browse" | "creators" | "uploaded" = "installed";
 let top = { key: "", source: "", results: [] as Result[], loading: false, error: "" };
 let cols = { key: "", source: "", list: null as CollectionList | null, loading: false, error: "" };
 let selected = new Set<string>();
@@ -2198,6 +2198,7 @@ function renderMain() {
     game.sources.length ? tabButton("top", `Top ${modWord(game)}s`) : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
     hasCreators(game) ? tabButton("creators", "Creators") : null,
+    hasUploaded(game) ? tabButton("uploaded", UPLOADED_TAB) : null,
     el("div", { class: "tabs-spacer" }),
     storeTag(game),
   );
@@ -2207,6 +2208,7 @@ function renderMain() {
   else if (tab === "collections" && collectionSources(game).length) body = renderCollections(game);
   else if (tab === "browse" && game.sources.length) body = renderBrowse(game);
   else if (tab === "creators" && hasCreators(game)) body = renderCreators(game);
+  else if (tab === "uploaded" && hasUploaded(game)) body = renderUploaded(game);
   else body = renderInstalled(game, detail);
   main.replaceChildren(hero, ...(hint ? [hint] : []), toolbar, ...(game.key === MINECRAFT && game.found ? [minecraftBar(game)] : []), tabs, ...body);
 }
@@ -2467,6 +2469,11 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
       ? button("Open Freelancer Mod Manager", ICONS.arrow, () => call("open_link", { key: game.key, kind: "flmm" }), "button small")
       : button("Get Freelancer Mod Manager", ICONS.globe, () => call("open_page", { url: "https://www.moddb.com/games/freelancer/downloads/freelancer-mod-manager-131" }), "button small"),
       button("Let Modnip do it", null, () => switchFlmm(false), "button small primary"))));
+  for (const [name, why] of modChecks[game.key]?.check.takenDown ?? []) {
+    const mod = d.mods.find((m) => m.name === name);
+    if (mod) parts.push(el("div", { class: "note warn-note" }, el("p", {}, el("strong", {}, name), ` was taken down from Modnip: ${why}`),
+      el("div", { class: "row-buttons" }, button("Remove it…", ICONS.trash, () => removeMod(game, mod), "button small"))));
+  }
   if (session?.key === game.key) parts.push(sessionPanel(game, session));
   parts.push(presetBar(game, d));
   const inUse = d.activePreset ? d.presets.find((p) => p.name === d.activePreset) : undefined;
@@ -3209,6 +3216,77 @@ async function loadCreators(key: string) {
   // Only the tab is added or removed: redrawing the page could interrupt a search being typed.
   else if (had) document.getElementById("creators-tab")?.remove();
   else document.querySelector(".tabs .tabs-spacer")?.before(tabButton("creators", "Creators"));
+}
+
+/** A mod someone uploaded to Modnip, approved before it shows. */
+type UploadedMod = { id: string; game: string; name: string; summary: string; description: string; version: string; by: string; link: string; picture: string; page: string; updated: string; file: { size: number } };
+let uploaded: { key: string; mods: UploadedMod[] } = { key: "", mods: [] };
+const UPLOADED_TAB = "Uploaded";
+const hasUploaded = (game: Game) => uploaded.key === game.key && uploaded.mods.length > 0;
+
+/** Look for uploaded mods when a game opens, and add their tab if it has any. */
+async function loadUploaded(key: string) {
+  const mods = await invoke<UploadedMod[]>("uploaded_mods", { key }).catch((e) => { logError("uploaded mods", e); return null; });
+  if (!mods || currentKey !== key) return;
+  const had = uploaded.key === key && uploaded.mods.length > 0;
+  uploaded = { key, mods };
+  if (had === mods.length > 0) return;
+  if (tab === "uploaded") { tab = "installed"; renderMain(); }
+  else if (had) document.getElementById("uploaded-tab")?.remove();
+  else document.querySelector(".tabs .tabs-spacer")?.before(tabButton("uploaded", UPLOADED_TAB));
+}
+
+function renderUploaded(game: Game): HTMLElement[] {
+  return [
+    el("div", { class: "search-bar" }, el("p", { class: "muted small grow" }, "Made by Modnip users. Each is scanned and approved first.")),
+    el("ul", { class: "results" }, ...uploaded.mods.map((m) => uploadedCard(game, m))),
+  ];
+}
+
+const uploadedResult = (m: UploadedMod): Result => ({ source: "modnip", id: m.id, name: m.name, version: m.version, summary: m.summary, author: m.by, image: m.picture || null, pageUrl: m.page, canInstall: true, installNote: null, downloads: 0 } as unknown as Result);
+
+function uploadedCard(game: Game, m: UploadedMod): HTMLElement {
+  const r = uploadedResult(m);
+  const installed = detail?.mods.some((x) => x.origin?.source === "modnip" && x.origin.id === m.id);
+  const waiting = busy.has(`modnip:${m.id}`);
+  const img = m.picture ? el("img", { class: "result-img", src: m.picture, alt: "", loading: "lazy" }) : el("div", { class: "result-img" });
+  img.addEventListener("error", () => img.replaceWith(el("div", { class: "result-img" })));
+  const open = () => uploadedDetails(game, m);
+  return el("li", {
+    class: "result clickable", tabindex: "0", role: "button", title: "Show details",
+    onClick: (e: Event) => { if (!(e.target as HTMLElement).closest("button, a")) open(); },
+    onKeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if ((k === "Enter" || k === " ") && e.target === e.currentTarget) { e.preventDefault(); open(); } },
+  },
+    img,
+    el("div", { class: "result-text" },
+      el("div", { class: "result-name" }, m.name, installed ? el("span", { class: "installed-badge" }, "Installed") : null),
+      el("div", { class: "result-meta" }, `by ${m.by} · ${m.version}`),
+      el("p", { class: "result-summary" }, m.summary)),
+    el("div", { class: "result-actions" },
+      button(waiting ? "Installing…" : installed ? "Reinstall" : "Install", ICONS.download, () => installResult(game, r), installed ? "button small" : "button small primary", waiting)));
+}
+
+function uploadedDetails(game: Game, m: UploadedMod) {
+  const close = modal(m.name, [
+    m.picture ? el("img", { class: "uploaded-picture", src: m.picture, alt: "" }) : null,
+    el("p", { class: "muted small" }, `by ${m.by} · ${m.version} · ${m.updated}`),
+    el("p", {}, m.summary),
+    m.description ? el("p", { class: "uploaded-about" }, m.description) : null,
+  ], [
+    button("Report…", null, () => reportMod(m), "button subtle"),
+    m.link ? button("Its page", ICONS.arrow, () => call("open_page", { url: m.link }), "button subtle") : null,
+    button("Install", ICONS.download, () => { close(); installResult(game, uploadedResult(m)); }, "button primary"),
+  ].filter((b) => b !== null), { wide: true });
+}
+
+function reportMod(m: UploadedMod) {
+  if (!discord) { toast("Sign in with Discord in Settings → Profile to report a mod.", "warn"); return; }
+  const why = el("textarea", { class: "input report-text", rows: "3", maxlength: "1000", placeholder: "What's wrong with it?", "aria-label": "What's wrong with it?" }) as HTMLTextAreaElement;
+  const error = el("p", { class: "key-error", role: "alert" });
+  const close = modal(`Report ${m.name}`, [why, error], [button("Cancel", null, () => close()), button("Send report", null, async () => {
+    try { await invoke("report_mod", { id: m.id, name: m.name, reason: why.value }); close(); toast("Report sent"); }
+    catch (e) { error.textContent = await logError("report", e); }
+  }, "button primary")]);
 }
 
 function creatorCard(game: Game, cat: Catalogue, cr: Creator): HTMLElement {
@@ -4657,7 +4735,15 @@ type Submission = { id: string; kind: string; title: string; status: "waiting" |
 /** Where you stand as a creator, and what you've sent in for approval on modnip.app. Null while unknown, or not open yet. */
 type CreatorStatus = { creator: boolean; blocked: boolean; channels: CreatorChannel[]; code: string; items: Submission[] };
 let creatorStatus: CreatorStatus | null = null;
-const loadCreatorStatus = async () => { creatorStatus = discord ? await invoke<CreatorStatus>("creator_status").catch(() => null) : null; return creatorStatus; };
+type MyMod = { id: string; name: string; game: string; version: string; summary: string; description: string; link: string; page: string };
+/** What can be uploaded, and your published mods. Null while unknown, or not open yet. */
+let uploads: { types: Record<string, string[]>; max: number; mine: MyMod[] } | null = null;
+const loadCreatorStatus = async () => {
+  [creatorStatus, uploads] = discord ? await Promise.all([
+    invoke<CreatorStatus>("creator_status").catch(() => null),
+    invoke<typeof uploads>("upload_status").catch(() => null)]) : [null, null];
+  return creatorStatus;
+};
 const SUBMISSION_STATES: Record<Submission["status"], string> = { waiting: "Waiting for approval", approved: "Approved", rejected: "Not approved", withdrawn: "Withdrawn", removed: "Taken down" };
 
 /** Settings → Profile, while signed in: creator signup, and what you've sent in. Empty until modnip.app has it. */
@@ -4668,15 +4754,27 @@ function creatorSection(): HTMLElement {
     if (!s || !discord || s.blocked) { box.replaceChildren(); return; }
     const signup = s.items.find((i) => i.kind === "creator");
     const waiting = signup?.status === "waiting";
-    const shown = s.items.filter((i) => i.status !== "withdrawn").slice(0, 10);
+    const shown = s.items.filter((i) => i.status !== "withdrawn" && !(i.kind === "mod" && i.status === "approved")).slice(0, 10);
     box.replaceChildren(
       el("h3", { class: "section-title" }, "Creators"),
       el("p", { class: "muted small" }, s.creator ? "You're a verified creator. To send in a loadout, share it, then press the star in Your shared links."
         : waiting ? "Your signup is waiting for approval." : "Make videos? Sign up to put your loadouts in the Creators tab."),
       ...(s.creator || waiting ? [] : [el("div", { class: "row-buttons" }, button("Become a creator…", ICONS.star, () => creatorSignupDialog(refresh), "button small"))]),
       ...(shown.length ? [el("div", { class: "submissions" }, ...shown.map((i) => el("div", { class: "submission" },
-        el("div", {}, el("strong", {}, i.kind === "creator" ? "Creator signup" : i.title), el("div", { class: "muted small" }, SUBMISSION_STATES[i.status] + (i.reason ? `: ${i.reason}` : ""))),
-        i.status === "waiting" ? button("Withdraw", null, async () => { if (await call("withdraw_submission", { id: i.id }) !== undefined) { toast("Withdrawn"); refresh(); } }, "button small subtle") : null)))] : []));
+        el("div", {}, el("strong", {}, i.kind === "creator" ? "Creator signup" : i.title), el("div", { class: "muted small" }, (i.kind === "mod" ? "Mod · " : i.kind === "loadout" ? "Creator loadout · " : "") + SUBMISSION_STATES[i.status] + (i.reason ? `: ${i.reason}` : ""))),
+        i.status === "waiting" ? button("Withdraw", null, async () => { if (await call("withdraw_submission", { id: i.id }) !== undefined) { toast("Withdrawn"); refresh(); } }, "button small subtle") : null)))] : []),
+      ...(uploads ? [
+        el("h3", { class: "section-title" }, "Your mods"),
+        el("p", { class: "muted small" }, "Upload mods you made. Each is scanned and approved before it shows in Modnip."),
+        el("div", { class: "row-buttons" }, button("Upload a mod…", ICONS.zip, () => uploadDialog(refresh), "button small")),
+        uploads.mine.length ? el("div", { class: "submissions" }, ...uploads.mine.map((m) => el("div", { class: "submission" },
+          el("div", {}, el("strong", {}, m.name), el("div", { class: "muted small" }, `${gameNames(m.game)} · ${m.version}`)),
+          el("div", { class: "row-buttons" },
+            button("Update…", null, () => uploadDialog(refresh, m), "button small subtle"),
+            button("Take down", null, async () => {
+              if (!(await confirmDialog(`Take down ${m.name}?`, "Nobody new can get it. People who have it keep it.", "Take down"))) return;
+              if (await call("take_down_mod", { id: m.id }) !== undefined) { toast(`${m.name} was taken down`); refresh(); }
+            }, "button small subtle"))))) : null!] : []).filter(Boolean));
   };
   const refresh = async () => { await loadCreatorStatus(); draw(); };
   const changed = () => { if (box.isConnected) refresh(); else document.removeEventListener("account-changed", changed); };
@@ -4721,6 +4819,67 @@ function creatorSignupDialog(done: () => void) {
     el("p", { class: "muted small" }, "Your channel, this line and your Discord name are sent. If approved, your channel shows in the Creators tab."),
     error,
   ], [button("Cancel", null, () => close()), send], { onClose: () => window.removeEventListener("focus", back) });
+}
+
+const gameNames = (key: string) => games.find((g) => g.key === key)?.name ?? key;
+
+/** A picture as a small JPEG (at most 640 x 360, about 60 KB), drawn again so nothing else in the file is sent. */
+async function smallPicture(file: File): Promise<string> {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 640 / img.width, 360 / img.height);
+  const canvas = el("canvas", {}) as HTMLCanvasElement;
+  canvas.width = Math.max(1, Math.round(img.width * scale)); canvas.height = Math.max(1, Math.round(img.height * scale));
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#fff"; g.fillRect(0, 0, canvas.width, canvas.height); // JPEG has no see-through
+  g.drawImage(img, 0, 0, canvas.width, canvas.height);
+  for (let q = 0.85; ; q -= 0.15) { const url = canvas.toDataURL("image/jpeg", q); if (url.length < 85_000 || q < 0.2) return url; }
+}
+
+/** Upload a mod, or an update to one of yours. */
+function uploadDialog(done: () => void, old?: MyMod) {
+  const input = (label: string, value: string, max: number, placeholder = "") => el("input", { class: "text-input", type: "text", maxlength: String(max), value, placeholder, "aria-label": label }) as HTMLInputElement;
+  const field = (label: string, control: HTMLElement) => el("label", { class: "form-field" }, el("span", { class: "field-label" }, label), control);
+  const keys = Object.keys(uploads?.types ?? {}).filter((k) => games.some((g) => g.key === k)).sort((a, b) => gameNames(a).localeCompare(gameNames(b)));
+  const game = el("select", { class: "select", "aria-label": "Game" }, ...keys.map((k) => el("option", { value: k, selected: k === (old?.game ?? currentKey) }, gameNames(k)))) as HTMLSelectElement;
+  game.disabled = !!old;
+  let path = "", picture = "";
+  const name = input("Name", old?.name ?? "", 80), version = input("Version", "", 20, old ? `Now ${old.version}` : "1.0"), summary = input("In one line", old?.summary ?? "", 200);
+  const link = input("Its page elsewhere (optional)", old?.link ?? "", 300, "https://");
+  const about = el("textarea", { class: "input report-text", rows: "3", maxlength: "4000", "aria-label": "Description (optional)" }) as HTMLTextAreaElement;
+  about.value = old?.description ?? "";
+  const fileName = el("span", { class: "muted small" }, "");
+  const allowed = el("p", { class: "muted small" });
+  const showTypes = () => { allowed.textContent = `Up to ${Math.floor((uploads?.max ?? 0) / 1048576)} MB. It can hold: ${(uploads?.types[game.value] ?? []).map((t) => `.${t}`).join(", ")}.`; };
+  game.addEventListener("change", showTypes); showTypes();
+  const pic = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp", "aria-label": "Picture (optional)" }) as HTMLInputElement;
+  const error = el("p", { class: "key-error", role: "alert" });
+  pic.addEventListener("change", async () => {
+    error.textContent = ""; picture = "";
+    if (pic.files?.[0]) try { picture = await smallPicture(pic.files[0]); } catch { pic.value = ""; error.textContent = "That picture can't be read."; }
+  });
+  const mine = el("input", { type: "checkbox" }) as HTMLInputElement;
+  const send = button("Send for approval", null, async () => {
+    error.textContent = !path ? "Choose the mod's .zip." : !mine.checked ? "Tick the box to say it's yours to share." : "";
+    if (error.textContent) return;
+    send.disabled = true; send.textContent = "Uploading…";
+    try {
+      await invoke("upload_mod", { path, about: { game: game.value, name: name.value, version: version.value, summary: summary.value, description: about.value, link: link.value, picture, mine: true, updates: old?.id ?? "" } });
+      close(); toast("Sent for approval"); done();
+    } catch (e) { error.textContent = await logError("upload", e); send.disabled = false; send.textContent = "Send for approval"; }
+  }, "button primary") as HTMLButtonElement;
+  const close = modal(old ? `Update ${old.name}` : "Upload a mod", [
+    field("Game", game),
+    el("div", { class: "row-buttons" }, button("Choose .zip…", ICONS.zip, async () => {
+      const picked = await open({ title: "Choose the mod's .zip", filters: [{ name: "Zip", extensions: ["zip"] }] });
+      if (typeof picked === "string") { path = picked; fileName.textContent = picked.split(/[\\/]/).pop() ?? picked; }
+    }, "button small"), fileName),
+    allowed,
+    field("Name", name), field("Version", version), field("In one line", summary), field("Description (optional)", about),
+    field("Its page elsewhere (optional)", link), field("Picture (optional)", pic),
+    el("label", { class: "upload-mine" }, mine, el("span", {}, "I made this, or its author lets me share it.")),
+    el("p", { class: "muted small" }, "If approved, it's public with your Discord name."),
+    error,
+  ], [button("Cancel", null, () => close()), send], { wide: true });
 }
 
 /** Send in a shared loadout for the Creators tab, with the video it's from. */
@@ -5759,7 +5918,7 @@ async function refresh(quiet = false) {
     if (!document.querySelector(".overlay") && !typing) renderMain();
   }
   // All are cached, so calling them on every refresh only asks the sites now and then.
-  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); loadCreators(currentKey); }
+  if (currentKey) { refreshModCheck(currentKey); refreshLoaderUpdate(currentKey); loadCreators(currentKey); loadUploaded(currentKey); }
   // Minecraft open at start: its version and launcher details.
   if (currentKey === MINECRAFT && !mcInfo) loadMinecraft();
 }
@@ -5779,7 +5938,7 @@ async function selectGame(key: string) {
   renderMain();
   refreshModCheck(key);
   refreshLoaderUpdate(key);
-  loadCreators(key);
+  loadCreators(key); loadUploaded(key);
   if (key === MINECRAFT) loadMinecraft();
 }
 

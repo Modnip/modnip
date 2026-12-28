@@ -35,6 +35,7 @@ mod mcinstances;
 mod mcvr;
 mod minecraft;
 mod beatsaver;
+mod community;
 mod loaders;
 mod local;
 mod modinfo;
@@ -1109,7 +1110,7 @@ fn known_page(url: &str) -> bool {
 async fn open_page(url: String, app_handle: tauri::AppHandle) -> CmdResult<()> {
     let allowed = known_page(&url) || url.starts_with("https://") && creator::catalogue(false).await.is_ok_and(|c| {
         c.creators.iter().any(|c| c.url == url || c.links.iter().any(|l| l.url == url))
-    });
+    }) || url.starts_with("https://") && community::list().await.is_ok_and(|l| l.mods.iter().any(|m| m.page == url || m.link == url));
     if !allowed {
         return Err("That link isn't on a known mod site.".into());
     }
@@ -2905,6 +2906,9 @@ async fn install_mod(
     if key == minecraft::KEY && is_mc_source(&source) {
         return install_mc_in(&app, &key, &source, &id, &name, world.as_deref(), kind.as_deref()).await;
     }
+    if source == community::SOURCE {
+        return install_uploaded(&app, &key, &id, None).await;
+    }
     let src = source_for(&key, &source)?;
     if src == Source::BeatSaver {
         return install_song(&app, &key, &id).await;
@@ -2917,6 +2921,63 @@ async fn install_mod(
     service::set_enabled(&mut data, &key, &added, true);
     data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version, ..Default::default() });
     finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Install a mod someone uploaded to Modnip, or its newest version in place of the one called `have`.
+/// Only the exact file that was approved is ever unpacked.
+async fn install_uploaded(app: &AppState, key: &str, id: &str, have: Option<String>) -> CmdResult<Changed> {
+    let m = community::find(id).await?;
+    if m.game != key {
+        return Err("That mod is for another game.".into());
+    }
+    let have = have.or_else(|| {
+        let (origins, _) = origins_and_names(app, key);
+        origins.into_iter().find(|(_, o)| o.source == community::SOURCE && o.id == id).map(|(n, _)| n)
+    });
+    let updating = have.is_some();
+    let temp = state::app_dir().join("downloads").join(format!("{}.zip", m.id));
+    platforms::download_with(&m.file.url, &temp, "", &|_, _| {}).await?;
+    let added = community::verify(&temp, &m).and_then(|_| {
+        let data = app.data.lock().unwrap();
+        service::add_mod_zip(&data, key, &temp, Some(&have.unwrap_or_else(|| clean_name(&m.name)))).map_err(err)
+    });
+    let _ = std::fs::remove_file(&temp);
+    let added = added?;
+    let mut data = app.data.lock().unwrap();
+    // An update stays on or off, as it was.
+    if !updating { service::set_enabled(&mut data, key, &added, true); }
+    data.game(key).origins.insert(added, state::Origin { source: community::SOURCE.into(), id: m.id, version: m.version, ..Default::default() });
+    finish(app, &mut data, key, Vec::new())
+}
+
+/// Mods people uploaded to Modnip for a game, newest first.
+#[tauri::command]
+async fn uploaded_mods(key: String) -> CmdResult<Vec<community::Mod>> {
+    let mut mods: Vec<_> = community::list().await?.mods.into_iter().filter(|m| m.game == key).collect();
+    mods.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.name.cmp(&b.name)));
+    Ok(mods)
+}
+
+/// What can be uploaded, and your published mods.
+#[tauri::command]
+async fn upload_status(app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::mods(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
+}
+
+/// Send in a mod for approval.
+#[tauri::command]
+async fn upload_mod(path: String, about: serde_json::Value, app: TauriState<'_, AppState>) -> CmdResult<()> {
+    community::upload(&session_token(&app).ok_or(NOT_SIGNED_IN)?, Path::new(&path), about).await
+}
+
+#[tauri::command]
+async fn take_down_mod(id: String, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::take_down_mod(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id).await
+}
+
+#[tauri::command]
+async fn report_mod(id: String, name: String, reason: String, app: TauriState<'_, AppState>) -> CmdResult<serde_json::Value> {
+    account::report_mod(&session_token(&app).ok_or(NOT_SIGNED_IN)?, &id, &name, &reason).await
 }
 
 /// Download a Beat Saber song from BeatSaver and turn it on. One you already have is replaced
@@ -3476,6 +3537,8 @@ async fn get_missing_mc(app: &AppState) -> CmdResult<Changed> {
 struct ModCheck {
     mods: Vec<modinfo::ModSiteInfo>,
     problems: Vec<String>,
+    /// Installed mods from Modnip that were taken down, and why.
+    taken_down: Vec<(String, String)>,
 }
 
 fn origins_and_names(app: &AppState, key: &str) -> (std::collections::BTreeMap<String, state::Origin>, Vec<String>) {
@@ -3508,7 +3571,8 @@ async fn check_mods(key: String, app: TauriState<'_, AppState>) -> CmdResult<Mod
     let (origins, names) = origins_and_names(&app, &key);
     let (mods, problems) = modinfo::check_game(game, &origins, &names, &key_info(&app)).await;
     local::remember_updates(&key, &mods);
-    Ok(ModCheck { mods, problems })
+    let taken_down = community::taken_down(&origins).await;
+    Ok(ModCheck { mods, problems, taken_down })
 }
 
 /// Number of mods with a newer version, for every game that has mods from a site.
@@ -3585,6 +3649,9 @@ async fn update_one(app: &AppState, key: String, name: String) -> CmdResult<Chan
     if key == minecraft::KEY && is_mc_source(&origin.source) {
         // Gets the newest file for the chosen Minecraft version, in place of the one kept for it.
         return install_mc(&app, &key, &origin.source, &origin.id, &name).await;
+    }
+    if origin.source == community::SOURCE {
+        return install_uploaded(app, &key, &origin.id, Some(name)).await;
     }
     let one = std::collections::BTreeMap::from([(name.clone(), origin.clone())]);
     let keys = key_info(&app);
@@ -4230,6 +4297,11 @@ pub fn run() {
             delete_shared_link,
             get_public_profile,
             set_public_profile,
+            uploaded_mods,
+            upload_status,
+            upload_mod,
+            take_down_mod,
+            report_mod,
             creator_status,
             creator_connect,
             creator_signup,
