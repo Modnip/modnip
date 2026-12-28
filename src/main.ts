@@ -126,11 +126,26 @@ type Account = { id: string; name: string; username: string; avatar: string };
 /** Signed in with Discord: who as. */
 let discord: Account | null = null;
 /** Your public profile page on modnip.app, once it's known: off unless you turned it on. */
-type PublicProfile = { on: boolean; name: string; url: string; bio: string };
+type PublicProfile = { on: boolean; name: string; url: string; bio: string; links: Record<string, string> | null; card: PublicCard | null };
+/** The parts of your profile card that are on your public page: only the ones you turned on are there. */
+type PublicCard = { badges?: string[]; games?: [string, number][]; totals?: { mods: number; games: number; loadouts: number; shares: number; top?: string } };
 let publicProfile: PublicProfile | null = null;
 async function loadPublicProfile() {
   publicProfile = discord ? await invoke<PublicProfile>("get_public_profile").catch(() => null) : null;
   document.dispatchEvent(new Event("public-profile-changed"));
+  window.clearTimeout(publicCardTimer);
+  publicCardTimer = window.setTimeout(refreshPublicCard, 20_000);
+}
+let publicCardTimer = 0;
+/** After starting, once games are found: bring what your public page shows from your card up to date. */
+async function refreshPublicCard() {
+  const p = publicProfile;
+  const parts = Object.keys(p?.card ?? {}) as (keyof PublicCard)[];
+  if (!p?.on || !parts.length || !games.length) return;
+  const card = await publicCard(parts).catch(() => null);
+  if (!card || publicProfile !== p || JSON.stringify(parts.map((k) => card[k])) === JSON.stringify(parts.map((k) => p.card![k]))) return;
+  const now = await invoke<PublicProfile>("set_public_profile", { on: true, card }).catch(() => null);
+  if (now && publicProfile === p) publicProfile = now; // no redraw: socials may be being typed
 }
 // Curated by on the open loadout links to it.
 document.addEventListener("public-profile-changed", () => { if (tab === "installed" && detail?.activePreset) renderMain(); });
@@ -4477,7 +4492,32 @@ function renderProfileChip() {
 
 type ProfileCard = { games: { key: string; mods: number; loadouts: string[] }[]; shares: number; playing: [string, string | null] | null };
 
-/** Your profile card, like a chat app's: what you mod, worked out on this PC. Nothing is sent anywhere. */
+/** The badges for a number of loadouts, links shared and games modded: [id, name, why]. */
+function badgesFor(loadouts: number, shares: number, keys: string[]): [string, string, string][] {
+  const badges: [string, string, string][] = [];
+  if (appVersion.includes("nightly")) badges.push(["nightly", "Nightly tester", "Uses Modnip's nightly builds"]);
+  if (shares > 0) badges.push(["sharer", "Sharer", `Shared ${plural(shares, "loadout link")}`]);
+  if (loadouts >= 5) badges.push(["collector", "Collector", `${loadouts} loadouts`]);
+  if (keys.length >= 3) badges.push(["multi", "Multi-modder", `Mods in ${keys.length} games`]);
+  if (keys.includes(MINECRAFT)) badges.push(["blockhead", "Blockhead", "Mods Minecraft"]);
+  return badges;
+}
+
+/** The chosen parts of your profile card, for your public page. Games you added by hand, what you're
+ *  playing and your loadouts' names are never in it. */
+async function publicCard(parts: (keyof PublicCard)[]): Promise<PublicCard> {
+  const data = await invoke<ProfileCard>("profile_card");
+  const list = data.games.filter((g) => !g.key.startsWith("custom-"));
+  const loadouts = list.reduce((n, g) => n + g.loadouts.length, 0);
+  const all: Required<PublicCard> = {
+    badges: badgesFor(loadouts, data.shares, list.map((g) => g.key)).map(([id]) => id),
+    games: list.map((g) => [g.key, g.mods]),
+    totals: { mods: list.reduce((n, g) => n + g.mods, 0), games: list.length, loadouts, shares: data.shares, ...(list[0] ? { top: list[0].key } : {}) },
+  };
+  return Object.fromEntries(parts.map((k) => [k, all[k]]));
+}
+
+/** Your profile card, like a chat app's: what you mod, worked out on this PC. Opening it sends nothing anywhere. */
 async function openProfileCard() {
   document.querySelector(".profile-card")?.remove();
   const data = await call<ProfileCard>("profile_card");
@@ -4485,12 +4525,7 @@ async function openProfileCard() {
   const named = data.games.map((g) => ({ ...g, game: games.find((x) => x.key === g.key) })).filter((g) => g.game) as (ProfileCard["games"][number] & { game: Game })[];
   const mods = named.reduce((n, g) => n + g.mods, 0);
   const loadouts = named.reduce((n, g) => n + g.loadouts.length, 0);
-  const badges: [string, string][] = [];
-  if (appVersion.includes("nightly")) badges.push(["Nightly tester", "Uses Modnip's nightly builds"]);
-  if (data.shares > 0) badges.push(["Sharer", `Shared ${plural(data.shares, "loadout link")}`]);
-  if (loadouts >= 5) badges.push(["Collector", `${loadouts} loadouts`]);
-  if (named.length >= 3) badges.push(["Multi-modder", `Mods in ${named.length} games`]);
-  if (named.some((g) => g.key === MINECRAFT)) badges.push(["Blockhead", "Mods Minecraft"]);
+  const badges = badgesFor(loadouts, data.shares, named.map((g) => g.key));
   const playing = data.playing ? games.find((g) => g.key === data.playing![0]) : undefined;
   const close = () => { card.remove(); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", esc, true); };
   const outside = (e: Event) => { if (!card.contains(e.target as Node) && !(e.target as HTMLElement).closest(".profile-me")) close(); };
@@ -4505,7 +4540,7 @@ async function openProfileCard() {
     el("div", { class: "profile-card-body" },
       el("div", { class: "profile-card-name" }, myName() || "You"),
       discord ? el("div", { class: "muted small profile-discord" }, `@${discord.username} on Discord`) : null,
-      badges.length ? el("div", { class: "profile-badges" }, ...badges.map(([b, why]) => el("span", { class: "profile-badge", title: why }, b))) : null,
+      badges.length ? el("div", { class: "profile-badges" }, ...badges.map(([, b, why]) => el("span", { class: "profile-badge", title: why }, b))) : null,
       profile.bio ? el("p", { class: "profile-bio" }, profile.bio) : null,
       playing ? el("div", { class: "profile-panel profile-playing" }, thumb(playing, "profile-game-icon"),
         el("div", {}, el("div", { class: "muted small" }, "Playing"), el("strong", {}, playing.name), data.playing![1] ? el("div", { class: "muted small" }, `with “${data.playing![1]}”`) : null)) : null,
@@ -4606,6 +4641,52 @@ async function editSharedLink(l: SharedLink, done: (now: SharedLink) => void) {
   ], [button("Cancel", null, () => close()), saveButton]);
 }
 
+/** Settings → Profile: which parts of your profile card are on your public page. Each is off until turned on. */
+function publicCardSwitches(): HTMLElement {
+  const PARTS: [keyof PublicCard, string, string][] = [
+    ["badges", "Show my badges", "The ones on your profile card."],
+    ["games", "Show my game collection", "Your games and how many mods each has."],
+    ["totals", "Show my totals", "Mods, loadouts and most modded game."],
+  ];
+  return el("div", {}, ...PARTS.map(([part, label, note]) => switchRow(label, !!publicProfile?.card?.[part], async (want) => {
+    const parts = PARTS.map(([k]) => k).filter((k) => (k === part ? want : !!publicProfile?.card?.[k]));
+    let card: PublicCard;
+    try { card = await publicCard(parts); } catch (e) { toast(await logError("profile", e), "warn"); return false; }
+    const p = await call<PublicProfile>("set_public_profile", { on: true, card });
+    if (!p) return false;
+    publicProfile = p;
+    return true;
+  }, note)), el("p", { class: "muted small" }, "What you're playing and unshared loadouts always stay private."));
+}
+
+const SOCIALS: [string, string, string][] = [
+  ["youtube", "YouTube", "@name"], ["twitch", "Twitch", "name"], ["tiktok", "TikTok", "@name"], ["instagram", "Instagram", "name"], ["x", "X", "@name"],
+  ["bluesky", "Bluesky", "name.bsky.social"], ["github", "GitHub", "name"], ["kofi", "Ko-fi", "name"], ["website", "Website", "https://…"],
+];
+
+/** Settings → Profile: your socials, shown on your public page. modnip.app checks them and makes the links. */
+function socialsForm(): HTMLElement {
+  const links = publicProfile?.links ?? {};
+  const error = el("p", { class: "key-error", role: "alert" });
+  const inputs = SOCIALS.map(([key, , hint]) => el("input", { class: "text-input", type: "text", maxlength: "250", autocomplete: "off", spellcheck: "false", value: links[key] ?? "", placeholder: hint, "data-social": key }) as HTMLInputElement);
+  const save = button("Save socials", null, async () => {
+    error.textContent = ""; save.disabled = true;
+    try {
+      publicProfile = await invoke<PublicProfile>("set_public_profile", { on: true, links: Object.fromEntries(inputs.map((i) => [i.dataset.social!, i.value.trim()])) });
+      // As modnip.app keeps them: just the name, when a whole address was pasted.
+      for (const i of inputs) i.value = publicProfile.links?.[i.dataset.social!] ?? "";
+      toast("Socials saved");
+    } catch (e) { error.textContent = await logError("profile", e); }
+    save.disabled = false;
+  }, "button small") as HTMLButtonElement;
+  for (const i of inputs) i.addEventListener("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") save.click(); });
+  return el("div", { class: "socials-form" },
+    el("h3", { class: "section-title" }, "Socials"),
+    el("p", { class: "muted small" }, "Shown on your page. Type a name or paste a link."),
+    el("div", { class: "socials-grid" }, ...SOCIALS.map(([, label], n) => el("label", { class: "form-field" }, el("span", { class: "field-label" }, label), inputs[n]))),
+    error, el("div", { class: "row-buttons" }, save));
+}
+
 /** Settings → Profile, while signed in: your shared links, and your public profile page. */
 function publicProfileSection(): HTMLElement {
   const box = el("div", {});
@@ -4625,10 +4706,12 @@ function publicProfileSection(): HTMLElement {
         publicProfile = p; document.dispatchEvent(new Event("public-profile-changed"));
         toast(p.on ? "Your public profile is on" : "Your public profile is off");
         return true;
-      }, "A page with your name, picture and shared loadouts. Curated by links to it on loadouts you share. Off unless you turn it on."),
+      }, "A page anyone can open, with your name, picture and shared loadouts."),
       ...(on ? [el("div", { class: "row-buttons" },
         button("Open your page", ICONS.globe, () => call("open_page", { url: publicProfile!.url }), "button small"),
-        button("Copy its link", null, async () => { await navigator.clipboard.writeText(publicProfile!.url); toast("Link copied"); }, "button small subtle"))] : []));
+        button("Copy its link", null, async () => { await navigator.clipboard.writeText(publicProfile!.url); toast("Link copied"); }, "button small subtle")),
+        // Not there until modnip.app has them.
+        ...(publicProfile!.card && publicProfile!.links ? [publicCardSwitches(), socialsForm()] : [])] : []));
   };
   draw();
   const redraw = () => {

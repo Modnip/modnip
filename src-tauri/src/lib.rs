@@ -2560,12 +2560,13 @@ async fn get_public_profile(app: TauriState<'_, AppState>) -> CmdResult<account:
     account::public_profile(&session_token(&app).ok_or(NOT_SIGNED_IN)?).await
 }
 
-/// Turn your public profile on (or update its line about you) or off.
+/// Turn your public profile on (or update what's on it) or off. `links` and `card` are the socials and the
+/// parts of the profile card to show; left out, they stay as they are.
 #[tauri::command]
-async fn set_public_profile(on: bool, app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
+async fn set_public_profile(on: bool, links: Option<serde_json::Value>, card: Option<serde_json::Value>, app: TauriState<'_, AppState>) -> CmdResult<account::PublicProfile> {
     let token = session_token(&app).ok_or(NOT_SIGNED_IN)?;
     let bio = app.data.lock().unwrap().profile_bio.clone();
-    account::set_public_profile(&token, on, &bio).await
+    account::set_public_profile(&token, on, &bio, links, card).await
 }
 
 /// Save one of your loadouts as a file to send to someone.
