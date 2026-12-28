@@ -290,7 +290,7 @@ World of Warcraft and WoW Forever have been tested with a real addon (WeakAuras,
 ## Roadmap
 
 Soon:
-- Publish mod sessions on modnip.app, then try one between two PCs with Thunderstore, CurseForge and Nexus mods, and with shared files over the internet.
+- Try a mod session between two PCs with Thunderstore, CurseForge and Nexus mods, and with shared files over the internet.
 - A Modnip bot for Discord servers (after mod sessions): `/session` showing who's ready in the channel, and `/mods @friend` for people who turn on sharing. Not before sessions: shared links already preview well in Discord, and Discord's buttons can't open `modnip://` links.
 - Modnip's Discord server: a Join the Discord link in the sidebar footer and About, and Report a problem offering the server's bugs channel alongside a GitHub issue. New GitHub issues can also be posted to that channel by GitHub itself, so no Discord webhook (which anyone could misuse) is built into the app.
 - Railroader: try the Unity Mod Manager setup and a mod with the real game.
