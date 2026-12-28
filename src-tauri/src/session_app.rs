@@ -67,6 +67,8 @@ pub struct View {
     added: Vec<String>,
     /// It ended on modnip.app; leaving puts your own mods back.
     ended: bool,
+    /// The host took you out of it. `ended` is set too: it's over for you.
+    removed: bool,
     /// Why modnip.app couldn't be asked just now.
     problem: Option<String>,
     /// Hosting: mods friends have to get from you, since they aren't from a mod site.
@@ -485,6 +487,25 @@ async fn join(app: &AppState, id: String) -> CmdResult<View> {
     Ok(view(Some(&cur), &r, &r.g, Some(plan)))
 }
 
+/// Whether nothing more will come of the session for you.
+fn over(p: &Problem) -> bool { matches!(p, Problem::Gone | Problem::Removed) }
+
+/// Take someone out of the session you host. `person` is what modnip.app gave to remove them by.
+/// They can't come back to this session.
+#[tauri::command]
+pub async fn remove_from_session(person: String, app: TauriState<'_, AppState>) -> CmdResult<Option<View>> {
+    remove(&app, &person).await
+}
+
+async fn remove(app: &AppState, person: &str) -> CmdResult<Option<View>> {
+    let cur = current(app).filter(|c| c.hosting).ok_or("You're not hosting a session.")?;
+    let r = session::ask(&token(app)?, &format!("/{}/remove", cur.id), Some(serde_json::json!({ "p": person }))).await?;
+    peer::shut_out(&r.keys);
+    remember(&r);
+    applog::info("session", "removed someone from the session");
+    check(app).await
+}
+
 /// The session you're in as it is now, or None. Asked again and again while you're in one:
 /// it tells the others whether you're ready, and sends the host's changes.
 #[tauri::command]
@@ -496,7 +517,8 @@ async fn check(app: &AppState) -> CmdResult<Option<View>> {
     let Some(cur) = current(app) else { return Ok(None) };
     let failed = |p: Problem| {
         let last = remembered(&cur.id).unwrap_or(Remote { id: cur.id.clone(), host: Person { name: cur.host_name.clone(), ..Default::default() }, ..Default::default() });
-        View { ended: p == Problem::Gone, problem: (p != Problem::Gone).then(|| p.into()), ..view(Some(&cur), &last, &cur.key, None) }
+        let (removed, ended) = (p == Problem::Removed, over(&p));
+        View { ended, removed, problem: (!ended).then(|| p.into()), ..view(Some(&cur), &last, &cur.key, None) }
     };
     let Some(token) = session_token(app) else { return Ok(Some(failed(Problem::SignIn))) };
     let path = format!("/{}", cur.id);
@@ -544,7 +566,7 @@ async fn check(app: &AppState) -> CmdResult<Option<View>> {
         let status = serde_json::json!({ "rev": r.rev, "have": plan.have, "extras": plan.extras.len() });
         let next = match session::ask(&token, &format!("{path}/status"), Some(status)).await {
             Ok(n) => n,
-            Err(p) => return Ok(Some(View { plan: if p == Problem::Gone { None } else { Some(plan) }, ..failed(p) })),
+            Err(p) => return Ok(Some(View { plan: if over(&p) { None } else { Some(plan) }, ..failed(p) })),
         };
         let same = next.rev == r.rev;
         r = next;
@@ -861,7 +883,7 @@ async fn leave(app: &AppState, keep: bool) -> CmdResult<Changed> {
     if !cur.hosting && !cur.before.is_empty() { not_running(app, &cur.key)?; }
     if let Some(token) = session_token(app) {
         match session::ask(&token, &format!("/{}/leave", cur.id), Some(serde_json::json!({}))).await {
-            Ok(_) | Err(Problem::Gone) => {}
+            Ok(_) | Err(Problem::Gone | Problem::Removed) => {}
             // Friends would go on seeing a session its host thinks has ended.
             Err(p) if cur.hosting && p != Problem::SignIn => return Err(p.into()),
             Err(p) => applog::info("session", &format!("Couldn't tell modnip.app: {}", String::from(p))),
@@ -1297,7 +1319,30 @@ mod tests {
         share_files(&host, false, true, false).await.unwrap();
         let plan = join(&friend, id).await.unwrap().plan.unwrap();
         assert!(plan.steps.iter().all(|s| !s.auto));
+
+        // Removed while a mod is on its way: it stops, and the link doesn't let them back in.
+        share_files(&host, true, true, false).await.unwrap();
+        check(&friend).await.unwrap();
+        peer::SLOWLY.store(true, Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let removing = async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let v = check(&host).await.unwrap().unwrap();
+            let p = v.members.iter().find(|m| !m.host).unwrap().p.clone();
+            assert!(v.members.iter().all(|m| m.host == m.p.is_empty()));
+            assert_eq!(remove(&host, &p).await.unwrap().unwrap().count, 1);
+        };
+        let got = Mutex::new(0);
+        let (changed, ()) = tokio::join!(sync(&friend, |p| { if p.name == "Big one" { *got.lock().unwrap() = p.got; } }), removing);
+        peer::SLOWLY.store(false, Ordering::SeqCst);
+        assert!(*got.lock().unwrap() > 0, "it had started");
+        assert_eq!(changed.unwrap().warnings.len(), 2);
+        assert!(began.elapsed().as_secs() < 40 && !friend_mods.join("Big one.jar").exists());
+        let v = check(&friend).await.unwrap().unwrap();
+        assert!(v.removed && v.ended && v.problem.is_none(), "{v:?}");
         leave(&friend, false).await.unwrap();
+        assert!(join(&friend, v.id).await.is_err_and(|e| e.contains("removed you")));
+        assert_eq!(check(&host).await.unwrap().unwrap().count, 1);
         leave(&host, true).await.unwrap();
     }
 }

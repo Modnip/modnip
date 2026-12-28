@@ -3551,7 +3551,7 @@ type SessionStep = {
   from: string | null; installed: string | null; auto: boolean; viaHost: boolean; note: string | null; page: string; fileName: string;
 };
 type SessionPlan = { steps: SessionStep[]; extras: string[]; switchTo: string | null; switchProblem: string | null; have: number; ready: boolean };
-type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean };
+type SessionMember = { name: string; avatar: string; host: boolean; you: boolean; have: number | null; ready: boolean; p: string };
 /** Hosting: which files friends can get from you, and who has trouble getting them. */
 type SessionSharing = {
   direct: boolean; online: boolean; byHand: boolean; nexus: string[]; nexusWaiting: string[];
@@ -3561,7 +3561,7 @@ type SessionSharing = {
 type Session = {
   id: string; url: string; key: string; hosting: boolean; joined: boolean; host: { name: string; avatar: string }; expires: number;
   count: number; members: SessionMember[]; mods: number; plan: SessionPlan | null; synced: boolean; loadout: string;
-  added: string[]; ended: boolean; problem: string | null; byHand: string[];
+  added: string[]; ended: boolean; removed: boolean; problem: string | null; byHand: string[];
   sharing: SessionSharing | null; shares: boolean; asked: "" | "slow" | "failed"; copyReady: boolean;
 };
 /** How far a sync is. `got` and `size` are bytes of the mod it's getting now; a size of 0 isn't known. */
@@ -3580,7 +3580,8 @@ function setSession(next: Session | null) {
   if (JSON.stringify(before) === JSON.stringify(next)) return;
   session = next;
   if (before && next && before.id === next.id && !next.hosting) {
-    if (next.ended && !before.ended) toast(`${next.host.name} ended the session, or its 24 hours are up.`, "warn");
+    if (next.removed && !before.removed) toast(`${next.host.name || "The host"} removed you from the session.`, "warn");
+    else if (next.ended && !before.ended) toast(`${next.host.name} ended the session, or its 24 hours are up.`, "warn");
     else if (before.plan?.ready && next.plan && !next.plan.ready && !sessionBusy) toast("Your mods don't match the session any more. Sync to match again.", "warn");
   }
   if (before?.id !== next?.id) renderSidebar();
@@ -3767,14 +3768,16 @@ function sessionPanel(game: Game, s: Session): HTMLElement {
   const host = s.host.name || "your friend";
   const face = (m: { name: string; avatar: string }) => m.avatar ? el("img", { class: "lv-avatar small", src: m.avatar, alt: "" }) : null;
   const people = s.members.map((m) => el("li", { class: `session-person${m.ready ? " ready" : ""}` }, face(m), el("span", {}, m.you ? "You" : m.name),
-    el("span", { class: "session-person-state" }, m.host ? "Host" : m.ready ? "Ready" : m.have === null ? "Not synced" : `${m.have} of ${s.mods}`)));
+    el("span", { class: "session-person-state" }, m.host ? "Host" : m.ready ? "Ready" : m.have === null ? "Not synced" : `${m.have} of ${s.mods}`),
+    s.hosting && !s.ended && m.p ? iconButton(`Remove ${m.name}`, ICONS.close, () => removeFromSession(m), "icon-button session-person-remove") : null));
   const others = s.members.filter((m) => !m.host);
   const meta = [plural(s.mods, "mod"), s.expires ? `until ${new Date(s.expires).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : ""].filter(Boolean).join(" · ");
   const body: (HTMLElement | null)[] = [];
   const actions: HTMLElement[] = [];
   const p = s.plan;
   if (s.ended) {
-    body.push(el("p", {}, s.hosting ? "This session has ended." : s.synced ? "This session has ended. Leave it to put your own mods back." : "This session has ended."));
+    const why = s.removed ? `${s.host.name || "The host"} removed you from this session.` : "This session has ended.";
+    body.push(el("p", {}, !s.hosting && s.synced ? `${why} Leave it to put your own mods back.` : why));
   } else if (sessionBusy) {
     body.push(sessionProgress ? progressBar() : el("p", { class: "session-status", role: "status" }, sessionBusy));
   } else if (s.hosting) {
@@ -3835,6 +3838,15 @@ async function sessionDownload(key: string) {
   await checkSession();
   const game = games.find((g) => g.key === key);
   if (game && session?.plan?.steps.some((s) => s.action === "on")) await syncSession(game);
+}
+
+/** The host takes someone out of the session. */
+async function removeFromSession(m: SessionMember) {
+  if (!(await confirmDialog(`Remove ${m.name}?`, "They can't rejoin this session.", "Remove", true))) return;
+  const next = await call<Session | null>("remove_from_session", { person: m.p });
+  if (next === undefined) return;
+  setSession(next);
+  toast(`${m.name} was removed`);
 }
 
 async function leaveSession(s: Session) {
