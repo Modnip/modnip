@@ -866,6 +866,7 @@ body:has(.overlay) .kofi-link { display: none; }
 .mc-another .form-field { flex: 1 1 150px; margin: 0; }
 .mc-another .select { width: 100%; }
 .mc-another .button { min-height: 34px; }
+.access-note { margin-bottom: 12px; }
 .access-note p { margin: 0 0 8px; }
 .about-made { margin-top: 2px; }
 /* Sidebar width handle */
