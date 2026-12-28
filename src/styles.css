@@ -850,9 +850,22 @@ body:has(.overlay) .kofi-link { display: none; }
 .fl-foot .button { flex: none; }
 
 .setup-card { margin-bottom: 14px; }
-.mc-switcher { display: flex; align-items: center; gap: 12px; padding: 10px 16px; margin-bottom: 14px; }
+/* Minecraft: what's being played, above the tabs */
+.mc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; margin: -10px 0 18px; }
+.mc-bar .setup-text { flex: 1 1 260px; }
+.mc-bar-actions { display: flex; align-items: center; gap: 8px; }
+.mc-bar-title { font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-bar-title .muted { font-weight: 500; font-size: 13px; }
+.mc-bar strong { color: var(--text); }
+.mc-more { min-width: 290px; }
+.mc-instances { max-height: 290px; overflow-y: auto; }
 .mc-instance { padding-block: 8px; }
-.mc-switcher .muted, .mc-switcher .setup-title, .mc-instance .setup-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-instance .setup-title, .mc-instance .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-instance > .muted, .mc-instance > .button { flex: none; }
+.mc-another { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.mc-another .form-field { flex: 1 1 150px; margin: 0; }
+.mc-another .select { width: 100%; }
+.mc-another .button { min-height: 34px; }
 .access-note p { margin: 0 0 8px; }
 .about-made { margin-top: 2px; }
 /* Sidebar width handle */
