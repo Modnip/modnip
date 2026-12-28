@@ -27,6 +27,7 @@ mod linker;
 mod mcinstances;
 mod mcvr;
 mod minecraft;
+mod beatsaver;
 mod loaders;
 mod local;
 mod modinfo;
@@ -1425,7 +1426,7 @@ struct CreatorDraft {
 
 /// Does this mod link belong to one of the game's mod sites? Returns that site.
 fn source_for_link(game: &games::Game, l: &creator::ModLink) -> Result<Source, String> {
-    let site = match l.site.as_str() { "nexus" => "Nexus Mods", "curseforge" => "CurseForge", "modrinth" => "Modrinth", _ => "Thunderstore" };
+    let site = match l.site.as_str() { "nexus" => "Nexus Mods", "curseforge" => "CurseForge", "modrinth" => "Modrinth", "beatsaver" => "BeatSaver", _ => "Thunderstore" };
     let mut same_site = game.sources.iter().copied().filter(|s| s.id() == l.site).peekable();
     if same_site.peek().is_none() {
         return Err(format!("Modnip doesn't get {} mods from {site}.", game.name));
@@ -1436,6 +1437,7 @@ fn source_for_link(game: &games::Game, l: &creator::ModLink) -> Result<Source, S
             Source::Thunderstore(community) => l.site_game.is_empty() || community.eq_ignore_ascii_case(&l.site_game),
             Source::CurseForge { game_id, .. } => (*game_id == 1 && l.site_game == "wow") || (*game_id == platforms::CF_MINECRAFT && l.site_game == "minecraft"),
             Source::Modrinth => l.site_game.is_empty() || l.site_game == "minecraft",
+            Source::BeatSaver => true,
         })
         .ok_or_else(|| format!("This link is for another game ({}).", l.site_game))
 }
@@ -1804,9 +1806,9 @@ async fn read_creator_link(key: String, input: String, app: TauriState<'_, AppSt
     let found_links = text.matches("http").count();
     if links.is_empty() {
         return Err(if video.is_some() {
-            "That video's description has no links to Nexus Mods, CurseForge or Thunderstore mods.".into()
+            "That video's description has no links to mods on a site Modnip knows (Nexus Mods, CurseForge, Thunderstore, Modrinth or BeatSaver).".into()
         } else {
-            "No links to Nexus Mods, CurseForge or Thunderstore mods were found in that text.".into()
+            "No links to mods on Nexus Mods, CurseForge, Thunderstore, Modrinth or BeatSaver were found in that text.".into()
         });
     }
     let mods = resolve_links(&app, &key, links).await?;
@@ -2137,6 +2139,7 @@ fn shared_loadout(app: &AppState, key: &str, name: &str) -> CmdResult<(share::Sh
                 Source::Nexus(d) => d.to_string(),
                 Source::Thunderstore(c) => c.to_string(),
                 Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } | Source::Modrinth => "minecraft".to_string(),
+                Source::BeatSaver => beatsaver::KEY.to_string(),
                 Source::CurseForge { .. } => "wow".to_string(),
             }).map(|sg| (o, sg))
         });
@@ -2477,6 +2480,9 @@ async fn install_mod(
         return install_mc_in(&app, &key, &source, &id, &name, world.as_deref(), kind.as_deref()).await;
     }
     let src = source_for(&key, &source)?;
+    if src == Source::BeatSaver {
+        return install_song(&app, &key, &id).await;
+    }
     let url = platforms::download_url(src, &id, &key_info(&app)).await?;
     // Thunderstore packages are loose files, so name them after the package.
     let preferred = (source == "thunderstore").then(|| clean_name(&name));
@@ -2485,6 +2491,19 @@ async fn install_mod(
     service::set_enabled(&mut data, &key, &added, true);
     data.game(&key).origins.insert(added.clone(), state::Origin { source: source.clone(), id: id.clone(), version, ..Default::default() });
     finish(&app, &mut data, &key, Vec::new())
+}
+
+/// Download a Beat Saber song from BeatSaver and turn it on. One you already have is replaced
+/// where it is, keeping its name and loadouts.
+async fn install_song(app: &AppState, key: &str, id: &str) -> CmdResult<Changed> {
+    let song = beatsaver::song(id).await?;
+    let (origins, _) = origins_and_names(app, key);
+    let have = origins.iter().find(|(_, o)| o.source == "beatsaver" && o.id.eq_ignore_ascii_case(id)).map(|(n, _)| n.clone());
+    let added = download_and_add(app, key, &song.url, true, Some(&have.unwrap_or(song.folder))).await?;
+    let mut data = app.data.lock().unwrap();
+    service::set_enabled(&mut data, key, &added, true);
+    data.game(key).origins.insert(added, state::Origin { source: "beatsaver".into(), id: id.to_lowercase(), version: song.version, ..Default::default() });
+    finish(app, &mut data, key, Vec::new())
 }
 
 // Minecraft

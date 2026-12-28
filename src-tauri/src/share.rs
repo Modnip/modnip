@@ -77,6 +77,7 @@ pub fn page_url(site: &str, site_game: &str, id: &str) -> String {
             Some((owner, name)) => format!("https://thunderstore.io/package/{owner}/{name}/"),
             None => String::new(),
         },
+        "beatsaver" => crate::beatsaver::page_url(id),
         _ if id.chars().all(|c| c.is_ascii_digit()) => format!("https://www.curseforge.com/projects/{id}"),
         _ => format!("https://www.curseforge.com/{site_game}/addons/{id}"),
     }

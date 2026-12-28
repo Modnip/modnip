@@ -31,6 +31,8 @@ pub enum Source {
     Thunderstore(&'static str),
     /// Modrinth, for Minecraft mods. Searches and downloads follow the Minecraft version and loader chosen.
     Modrinth,
+    /// BeatSaver, for Beat Saber songs.
+    BeatSaver,
 }
 
 impl Source {
@@ -40,6 +42,7 @@ impl Source {
             Source::CurseForge { .. } => "curseforge",
             Source::Thunderstore(_) => "thunderstore",
             Source::Modrinth => "modrinth",
+            Source::BeatSaver => "beatsaver",
         }
     }
 }
@@ -200,6 +203,22 @@ pub const GAMES: &[Game] = &[
         }),
         link_children: false,
         sources: &[Source::Nexus("railroader")],
+        battlenet: None,
+        exe: None,
+        finder: None,
+    },
+    Game {
+        key: crate::beatsaver::KEY,
+        name: "Beat Saber",
+        steam_appid: Some(620980),
+        // The game's own folder for custom songs, which works without any mods.
+        mods_subdir: r"Beat Saber_Data\CustomLevels",
+        documents_subdir: None,
+        mod_site: "https://beatsaver.com",
+        needs_manual_install: false,
+        loader: None,
+        link_children: false,
+        sources: &[Source::BeatSaver],
         battlenet: None,
         exe: None,
         finder: None,
@@ -398,7 +417,7 @@ fn extra_sites(key: &str) -> &'static [&'static str] {
 }
 
 /// Games that haven't been tested with real mods yet. The app shows them with a Beta tag.
-pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY];
+pub const BETA: &[&str] = &["halo-ce", "freelancer", crate::minecraft::KEY, crate::beatsaver::KEY];
 
 /// The store the game comes from, shown on its page.
 pub fn store(game: &Game) -> &'static str {
@@ -434,6 +453,7 @@ pub fn mod_sites(game: &Game) -> Vec<(String, String)> {
             Source::CurseForge { game_id: crate::platforms::CF_MINECRAFT, .. } => "https://www.curseforge.com/minecraft/search?class=mc-mods".into(),
             Source::CurseForge { .. } => "https://www.curseforge.com/".into(),
             Source::Modrinth => "https://modrinth.com/mods".into(),
+            Source::BeatSaver => "https://beatsaver.com".into(),
         });
     }
     for url in extra_sites(game.key) {
@@ -452,6 +472,7 @@ fn site_name(url: &str) -> String {
         "flightsim.to" => "Flightsim.to",
         "the-starport.com" => "The Starport",
         "moddb.com" => "ModDB",
+        "beatsaver.com" => "BeatSaver",
         other => return other.to_string(),
     }
     .to_string()
@@ -609,6 +630,7 @@ mod tests {
         assert_eq!(mod_sites(by_key("wow-forever").unwrap()).len(), 1);
         let freelancer: Vec<_> = mod_sites(by_key("freelancer").unwrap()).into_iter().map(|(n, _)| n).collect();
         assert_eq!(freelancer, ["The Starport", "Nexus Mods", "ModDB"]);
+        assert_eq!(mod_sites(by_key("beat-saber").unwrap()), [("BeatSaver".to_string(), "https://beatsaver.com".to_string())]);
         // Without Freelancer Mod Manager there's nowhere to link mods to.
         let tmp = tempfile::tempdir().unwrap();
         let fl = tmp.path().join("Freelancer");

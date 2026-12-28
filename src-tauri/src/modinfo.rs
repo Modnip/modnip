@@ -139,6 +139,7 @@ pub async fn check_game(
             Source::Nexus(domain) => nexus(game, domain, &mine, origins, mod_names, keys).await,
             Source::Thunderstore(community) => thunderstore(game, community, &mine, origins, mod_names).await,
             Source::Modrinth => modrinth(&mine, origins, mod_names, keys).await,
+            Source::BeatSaver => crate::beatsaver::check(&mine).await,
             Source::CurseForge { game_id: platforms::CF_MINECRAFT, .. } => match keys.curseforge.as_deref() {
                 Some(key) => curseforge_mc(&mine, origins, mod_names, keys, key).await,
                 None => Err("Add a CurseForge API key in Settings to check CurseForge mods for updates.".into()),

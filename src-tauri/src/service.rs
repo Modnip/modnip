@@ -816,6 +816,33 @@ pub fn delete_preset(state: &mut State, key: &str, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_beat_saber_songs_into_custom_levels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game_dir = tmp.path().join("Beat Saber");
+        fs::create_dir_all(&game_dir).unwrap();
+        // BeatSaver's zips have the song's files at the top.
+        let zip_path = tmp.path().join("abc.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        for f in ["Info.dat", "ExpertStandard.dat", "song.egg"] {
+            zip.start_file(f, zip::write::SimpleFileOptions::default()).unwrap();
+            io::Write::write_all(&mut zip, b"x").unwrap();
+        }
+        zip.finish().unwrap();
+        let key = crate::beatsaver::KEY;
+        let mut state = State { central_root: tmp.path().join("mods").to_string_lossy().into(), ..Default::default() };
+        let name = add_mod_zip(&state, key, &zip_path, Some("Song - Mapper (25f)")).unwrap();
+        set_enabled(&mut state, key, &name, true);
+        let installed = HashMap::from([(620980, Installed { name: "Beat Saber".into(), install_dir: game_dir.clone() })]);
+        let status = status_for(games::by_key(key).unwrap(), &state, &installed);
+        assert!(status.found && status.can_play);
+        apply(&mut state, &status).unwrap();
+        let song = game_dir.join("Beat Saber_Data").join("CustomLevels").join("Song - Mapper (25f)");
+        assert!(linker::is_link(&song) && song.join("Info.dat").is_file(), "the game finds the song's folder");
+        remove_mod(&mut state, key, &name).unwrap();
+        assert!(!song.exists());
+    }
     use std::io::Write;
 
     #[test]

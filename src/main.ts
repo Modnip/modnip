@@ -92,7 +92,7 @@ const LOCAL_ART: Record<string, { icon: string; hero: string }> = {
   "wow-retail": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-retail-hero.jpg" },
   "wow-forever": { icon: "/art/wow-retail-icon.png", hero: "/art/wow-forever-hero.jpg" },
 };
-const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth" };
+const SOURCE_NAMES: Record<string, string> = { nexus: "Nexus Mods", curseforge: "CurseForge", thunderstore: "Thunderstore", modrinth: "Modrinth", beatsaver: "BeatSaver" };
 const MINECRAFT = "minecraft-java";
 const MC_LOADERS: [string, string][] = [["fabric", "Fabric"], ["neoforge", "NeoForge"], ["forge", "Forge"], ["quilt", "Quilt"]];
 const MC_LAUNCHERS: [McInstance["launcher"], string][] = [["minecraft", "Minecraft Launcher"], ["prism", "Prism Launcher"], ["curseforge", "CurseForge app"]];
@@ -375,7 +375,7 @@ function loadoutPanel(game: Game, p: Detail["presets"][number]): HTMLElement {
     thumb(game, "loadout-panel-img"),
     el("div", { class: "loadout-panel-text" },
       el("div", { class: "loadout-panel-title" }, p.name),
-      el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : "mod"), p.target ? ` · ${p.target}` : "",
+      el("div", { class: "muted small loadout-panel-meta" }, plural(p.count, game.key === MINECRAFT ? "project" : modWord(game)), p.target ? ` · ${p.target}` : "",
         " · Curated by ", pic, el("strong", {}, curator)),
       p.description
         ? el("p", { class: "loadout-panel-about" }, p.description)
@@ -1297,7 +1297,7 @@ function canImport(game: Game) {
 }
 
 function importButton(game: Game): HTMLElement {
-  return button(game.key === "freelancer" ? "Import from Freelancer Mod Manager" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
+  return button(game.key === "freelancer" ? "Import from Freelancer Mod Manager" : game.key === BEAT_SABER ? "Import songs from the game" : "Import from Vortex or CurseForge", ICONS.download, () => importDialog(game), "button small");
 }
 
 /** Bring in mods from Vortex or from the game's own folder (CurseForge app, by hand). */
@@ -1392,7 +1392,7 @@ async function importDialog(game: Game) {
   const scan = await call<ImportScan>("scan_imports", { key: game.key });
   if (!scan) return;
   let close = () => {};
-  const describe = (o: Origin | null) => o ? `${({ nexus: "Nexus", curseforge: "CurseForge", thunderstore: "Thunderstore" } as Record<string, string>)[o.source] ?? o.source}${o.version ? " · " + o.version : ""}` : "Not from a known site";
+  const describe = (o: Origin | null) => o ? `${({ nexus: "Nexus", curseforge: "CurseForge", thunderstore: "Thunderstore", beatsaver: "BeatSaver" } as Record<string, string>)[o.source] ?? o.source}${o.version ? " · " + o.version : ""}` : "Not from a known site";
   const list = (items: ImportItem[]) => {
     const boxes: [HTMLInputElement, ImportItem][] = [];
     const rows = el("div", { class: "import-list" }, ...items.map((item) => {
@@ -1459,12 +1459,14 @@ async function importDialog(game: Game) {
   if (!game.found || !scan.gameDir) {
     gameBox.append(el("p", { class: "muted" }, game.found ? `${game.name}'s mods sit next to its .exe, so there's no separate mods folder to look in.` : "The game's folder isn't known yet."));
   } else if (!scan.gameFolder.length) {
-    gameBox.append(el("p", { class: "muted" }, `No other mods in ${scan.gameDir}.`));
+    gameBox.append(el("p", { class: "muted" }, `No other ${modWord(game)}s in ${scan.gameDir}.`));
   } else {
     const l = list(scan.gameFolder);
     gameBox.append(
       el("p", { class: "muted small" }, game.key === "freelancer"
         ? "Mods in Freelancer Mod Manager's mods folder. Modnip moves them into its own folder and links them back under the same names, so FLMM still sees them and remembers which are active. The originals are kept in a backup folder, not deleted."
+        : game.key === BEAT_SABER
+        ? "Songs you or another app put straight into CustomLevels. Modnip moves them into its own folder and links them back, so the game still sees them. The originals are kept in a backup folder, not deleted."
         : "Mods the CurseForge app (or you) put straight into the game's folder. Modnip moves them into its own folder and links them back, so the game sees the same files and they're turned on. The originals are kept in a backup folder, not deleted."),
       l.rows,
       game.targetWritable
@@ -1472,7 +1474,7 @@ async function importDialog(game: Game) {
         : el("div", {}, el("p", { class: "note warn-note" }, "This folder is in Program Files, so Windows has to allow Modnip to change it first."), el("div", { class: "row-buttons" }, allowWritingButton(game))),
     );
   }
-  close = modal(`Import mods into ${game.name}`, [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
+  close = modal(`Import ${modWord(game)}s into ${game.name}`, game.key === BEAT_SABER ? [gameBox] : [vortexBox, gameBox], [button("Close", null, () => close(), "button subtle")], { wide: true });
 }
 
 /** Report a problem: opens a new issue on GitHub with the app's details filled in. */
@@ -1550,7 +1552,7 @@ function renderMain() {
   main.style.setProperty("--hero", heroArt ? `url("${heroArt}")` : "none");
   if (heroArt) hero.classList.add("has-art");
   const subtitle = game.found
-    ? game.targetDir ? `Mods link into ${game.targetDir}` : game.key === "freelancer"
+    ? game.targetDir ? `${game.key === BEAT_SABER ? "Songs" : "Mods"} link into ${game.targetDir}` : game.key === "freelancer"
       ? "Freelancer Mod Manager wasn't found. Install it, or choose its mods folder in this game's settings."
       : "The folder this game loads mods from wasn't found. Choose it in this game's settings."
     : game.needsManualInstall
@@ -1588,8 +1590,8 @@ function renderMain() {
 
   const tabs = el("div", { class: "tabs", role: "tablist" },
     tabButton("installed", `Installed${detail.mods.length ? ` · ${detail.mods.length}` : ""}`),
-    game.sources.length ? tabButton("browse", "Browse mods") : null,
-    game.sources.length ? tabButton("top", "Top mods") : null,
+    game.sources.length ? tabButton("browse", `Browse ${modWord(game)}s`) : null,
+    game.sources.length ? tabButton("top", `Top ${modWord(game)}s`) : null,
     collectionSources(game).length ? tabButton("collections", "Collections") : null,
     game.sources.length ? tabButton("creators", "Creators") : null,
     el("div", { class: "tabs-spacer" }),
@@ -1691,7 +1693,7 @@ let showUnfit = false;
 
 function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   const parts: HTMLElement[] = [];
-  if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that mods work in the game before relying on it.`));
+  if (game.beta) parts.push(el("p", { class: "note beta-note" }, `${game.name} support is in beta: it hasn't been tested with the real game yet, so check that ${modWord(game)}s work in the game before relying on it.`));
   if (game.found && game.targetDir && !game.targetWritable && game.key !== "halo-ce") parts.push(el("div", { class: "note warn-note access-note" },
     el("p", {}, `Windows doesn't let Modnip add mods to ${game.targetDir}, because it's in Program Files.`),
     el("div", { class: "row-buttons" }, allowWritingButton(game))));
@@ -1711,9 +1713,9 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   if (inUse) parts.push(loadoutPanel(game, inUse));
   if (d.mods.length === 0) {
     parts.push(el("div", { class: "card empty-list" },
-      el("p", { class: "empty-title" }, "No mods yet"),
+      el("p", { class: "empty-title" }, `No ${modWord(game)}s yet`),
       el("p", { class: "empty-body" }, game.sources.length
-        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : "Find some in Browse mods, drag a zip here, or use Add zip.")
+        ? (game.key === MINECRAFT ? "Find some in Browse mods, or drag .jar mods and .zip packs here, or use Add file." : `Find some in Browse ${modWord(game)}s, drag a zip here, or use Add zip.`)
         : "Drag a mod's zip, 7z or folder here, or use Add zip."),
       canImport(game) ? el("div", { class: "row-buttons center" }, importButton(game)) : "",
     ));
@@ -1811,6 +1813,10 @@ function renderInstalled(game: Game, d: Detail): HTMLElement[] {
   if (!game.found && d.mods.length) parts.push(el("p", { class: "note" }, "Mods can be turned on once the game is installed."));
   return parts;
 }
+
+const BEAT_SABER = "beat-saber";
+/** What a game's mods are called: Beat Saber has songs. */
+function modWord(game: Game) { return game.key === BEAT_SABER ? "song" : "mod"; }
 
 function plural(n: number, word: string) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 
@@ -2137,7 +2143,7 @@ async function modDetails(game: Game, mod: Mod) {
     info?.update && info.updateNote ? el("p", { class: "note" }, info.updateNote) : null,
     deps.length ? el("h3", { class: "section-title" }, "Needs") : null,
     deps.length ? el("ul", { class: "dep-list" }, ...deps.map(depRow)) : null,
-    info && !deps.length ? el("p", { class: "muted small" }, "The site lists nothing this mod needs.") : null,
+    info && !deps.length && game.key !== BEAT_SABER ? el("p", { class: "muted small" }, "The site lists nothing this mod needs.") : null,
   ];
   const actions = [
     button("Open folder", ICONS.folder, () => call("open_mod_folder", { key: game.key, name: mod.name }), "button"),
@@ -2156,7 +2162,7 @@ function renderBrowse(game: Game): HTMLElement[] {
   if (search.key !== game.key) search = { key: game.key, source: game.sources[0], query: "", results: [], loading: false, searched: false, error: "" };
   const input = el("input", {
     id: "search-input", class: "search-input", type: "search", placeholder: `Search ${SOURCE_NAMES[search.source]}`,
-    value: search.query, "aria-label": "Search mods",
+    value: search.query, "aria-label": `Search ${modWord(game)}s`,
   });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(game, input.value); });
   const sourceSwitch = game.sources.length > 1
@@ -2179,7 +2185,7 @@ function renderBrowse(game: Game): HTMLElement[] {
     search.error.includes("Settings") ? button("Open Settings", ICONS.gear, () => openSettings(), "button small") : null);
   else if (!search.searched) content = el("div", { class: "card empty-list" },
     el("p", { class: "empty-title" }, `Search ${SOURCE_NAMES[search.source]}`),
-    el("p", { class: "empty-body" }, search.source === "thunderstore" ? "Leave it empty and press Search to see the most popular." : "Type a mod's name and press Enter."));
+    el("p", { class: "empty-body" }, search.source === "thunderstore" ? "Leave it empty and press Search to see the most popular." : search.source === "beatsaver" ? "Type a song, artist or mapper and press Enter. A BeatSaver link or a !bsr code works too." : "Type a mod's name and press Enter."));
   else if (!search.results.length) content = el("div", { class: "card empty-list" }, el("p", { class: "empty-body" }, "Nothing found. Try fewer words."));
   else content = el("ul", { class: "results" }, ...search.results.map((r) => resultCard(game, r)));
   return [bar, content];
@@ -2206,7 +2212,7 @@ function settingsLink(error: string) {
 function renderTop(game: Game): HTMLElement[] {
   if (top.key !== game.key) { top = { key: game.key, source: game.sources[0], results: [], loading: false, error: "" }; loadTop(game); }
   const bar = el("div", { class: "search-bar" },
-    el("p", { class: "muted small grow" }, `The most popular ${game.key === MINECRAFT ? (MC_KINDS.find(([k]) => k === mcKind)?.[1] ?? "mods").toLowerCase() : `${game.name} mods`} on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
+    el("p", { class: "muted small grow" }, `The ${game.key === BEAT_SABER ? "best rated" : "most popular"} ${game.key === MINECRAFT ? (MC_KINDS.find(([k]) => k === mcKind)?.[1] ?? "mods").toLowerCase() : `${game.name} ${modWord(game)}s`} on ${SOURCE_NAMES[top.source]}${game.key === MINECRAFT && detail?.mcTarget ? ` for ${detail.mcTarget.version} · ${mcLoaderName(detail.mcTarget.loader)}` : ""}.`),
     kindSwitch(game, () => { top.results = []; loadTop(game); }),
     sourceSwitch(game.sources, top.source, (s) => { top.source = s; top.results = []; loadTop(game); }),
   );
@@ -2714,7 +2720,7 @@ function creatorDialog(game: Game, info: CreatorInfo, load: Promise<CreatorMod[]
           onClick: () => { tabKind = k; draw(); },
         }, label))));
     } else tabs.replaceChildren();
-    countLine.textContent = `${plural(mods.length, game.key === MINECRAFT ? "project" : "mod")} · ${game.name}`;
+    countLine.textContent = `${plural(mods.length, game.key === MINECRAFT ? "project" : modWord(game))} · ${game.name}`;
     let group = "\u0000";
     mods.forEach((m, i) => {
       if (tabKind !== "all" && (m.result?.kind || "mod") !== tabKind) return;
@@ -3077,7 +3083,8 @@ async function installResult(game: Game, r: Result) {
 async function resultDetails(game: Game, r: Result) {
   const installed = !!installedAs(r.source, r.id, r.name);
   const site = SOURCE_NAMES[r.source] ?? r.source;
-  const deps = el("div", {}, el("p", { class: "muted small" }, `Asking ${site} what it needs…`));
+  const deps = el("div", {}, el("p", { class: "muted small" }, `Asking ${site} ${game.key === BEAT_SABER ? "about it" : "what it needs"}…`));
+  const note = r.installNote ? el("p", { class: "note" }, r.installNote) : null;
   const fact = (label: string, value: string | null) => value ? el("div", { class: "fact" }, el("span", { class: "muted small" }, label), el("span", {}, value)) : null;
   let close = () => {};
   const body = [
@@ -3089,6 +3096,7 @@ async function resultDetails(game: Game, r: Result) {
         installed ? el("span", { class: "installed-badge" }, "Installed") : null,
       )),
     r.summary ? el("p", { class: "details-summary" }, r.summary) : null,
+    note,
     el("div", { class: "facts" },
       fact("Newest version", r.version || null),
       fact("Downloads", r.downloads ? fmt.format(r.downloads) : null),
@@ -3105,6 +3113,8 @@ async function resultDetails(game: Game, r: Result) {
   try {
     const info = await invoke<ModSiteInfo | null>("site_details", { key: game.key, source: r.source, id: r.id, name: r.name });
     const list = info?.dependencies ?? [];
+    // The song's own description can already say what it needs.
+    if (r.installNote && info?.summary.includes(r.installNote)) note?.remove();
     if (info?.summary && info.summary !== r.summary) body[1]?.replaceWith(el("p", { class: "details-summary" }, info.summary));
     deps.replaceChildren(...(list.length
       ? [el("h3", { class: "section-title" }, "Needs"), el("ul", { class: "dep-list" }, ...list.map((d) => el("li", { class: "dep-row", "data-dep": d.name },
@@ -3122,7 +3132,7 @@ async function resultDetails(game: Game, r: Result) {
             : el("span", { class: `dep-status${d.installed || d.loader ? " ok" : ""}` },
               d.installed ? "Installed" : d.loader ? (game.loader?.version ? `${game.loader.name} ${game.loader.version} found` : "Mod loader") : "Not installed"),
         )))]
-      : [el("p", { class: "muted small" }, info ? "The site lists nothing this mod needs." : "")]));
+      : [el("p", { class: "muted small" }, info && game.key !== BEAT_SABER ? "The site lists nothing this mod needs." : "")]));
   } catch (e) {
     deps.replaceChildren(el("p", { class: "muted small" }, `Couldn't ask ${site} what it needs: ${await logError("mod details", e)}`));
   }
@@ -3153,7 +3163,7 @@ function resultCard(game: Game, r: Result): HTMLElement {
       el("div", { class: "result-name" }, r.name, kindTag(r.kind), sideTag(r.side), installed ? el("span", { class: "installed-badge" }, "Installed") : null),
       el("div", { class: "result-meta" }, meta),
       el("p", { class: "result-summary" }, r.summary),
-      !r.canInstall && r.installNote ? el("p", { class: "result-note" }, r.installNote) : null,
+      r.installNote ? el("p", { class: "result-note" }, r.installNote) : null,
     ),
     actions,
   );

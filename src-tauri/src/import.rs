@@ -359,6 +359,8 @@ pub fn scan_game_folder(game: &Game, dir: &Path, our_links: &[String], existing:
             {
                 // r2modman and Thunderstore installs name the folder "Owner-Name".
                 Some(Origin { source: "thunderstore".into(), id: format!("{folder}-{version}"), version, ..Default::default() })
+            } else if game.key == crate::beatsaver::KEY {
+                crate::beatsaver::id_in_folder(&folder).map(|id| Origin { source: "beatsaver".into(), id, ..Default::default() })
             } else {
                 None
             };

@@ -78,6 +78,11 @@ pub fn parse_url(url: &str) -> Option<ModLink> {
         if path.len() >= 2 && path[0] == "mod" {
             return Some(link("modrinth", "minecraft", path[1].to_lowercase()));
         }
+    } else if host == "beatsaver.com" || host == "www.beatsaver.com" {
+        // beatsaver.com/maps/<id>
+        if path.len() >= 2 && path[0] == "maps" && crate::beatsaver::is_id(path[1]) {
+            return Some(link("beatsaver", "beat-saber", path[1].to_lowercase()));
+        }
     }
     None
 }
@@ -362,6 +367,9 @@ mod tests {
         let m = parse_url("https://modrinth.com/mod/sodium/versions").unwrap();
         assert_eq!((m.site.as_str(), m.site_game.as_str(), m.id.as_str()), ("modrinth", "minecraft", "sodium"));
         assert!(parse_url("https://modrinth.com/user/someone").is_none());
+        let m = parse_url("https://beatsaver.com/maps/25F?x=1").unwrap();
+        assert_eq!((m.site.as_str(), m.id.as_str()), ("beatsaver", "25f"));
+        assert!(parse_url("https://beatsaver.com/profile/58338").is_none());
         assert!(parse_url("https://www.nexusmods.com/stardewvalley/users/123").is_none());
         assert!(parse_url("https://www.curseforge.com/members/someone").is_none());
         assert!(parse_url("https://boot.dev/?promo=X").is_none());

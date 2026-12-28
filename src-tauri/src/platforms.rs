@@ -1,4 +1,5 @@
 //! Searching and downloading from mod sites: Nexus Mods, CurseForge, Thunderstore and Modrinth.
+//! (BeatSaver, for Beat Saber songs, is in beatsaver.rs.)
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -803,7 +804,7 @@ pub async fn collections(source: Source) -> Result<Vec<CollectionInfo>, String> 
     match source {
         Source::Nexus(domain) => nexus_collections(domain).await,
         Source::Thunderstore(community) => thunderstore_collections(community).await,
-        Source::CurseForge { .. } | Source::Modrinth => Ok(Vec::new()),
+        Source::CurseForge { .. } | Source::Modrinth | Source::BeatSaver => Ok(Vec::new()),
     }
 }
 
@@ -811,7 +812,7 @@ pub async fn collection_mods(source: Source, id: &str) -> Result<Vec<CollectionM
     match source {
         Source::Nexus(domain) => nexus_collection_mods(domain, id).await,
         Source::Thunderstore(community) => thunderstore_collection_mods(community, id).await,
-        Source::CurseForge { .. } | Source::Modrinth => Ok(Vec::new()),
+        Source::CurseForge { .. } | Source::Modrinth | Source::BeatSaver => Ok(Vec::new()),
     }
 }
 
@@ -1030,7 +1031,7 @@ async fn modrinth_file_with(project: &str, loaders: &[&str], version: Option<&st
 
 // Shared
 
-fn url_encode(text: &str) -> String {
+pub(crate) fn url_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -1071,6 +1072,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
         }
         Source::Thunderstore(community) => thunderstore_search(community, query).await,
         Source::Modrinth => modrinth_search(query, need_target(keys)?, mc_kind(keys)).await,
+        Source::BeatSaver => crate::beatsaver::search(query).await,
     }
 }
 
@@ -1079,6 +1081,7 @@ pub async fn search(source: Source, query: &str, keys: &KeyInfo) -> Result<Vec<S
 pub async fn lookup(source: Source, refs: &[String], keys: &KeyInfo) -> Result<HashMap<String, SearchResult>, String> {
     let mut found = HashMap::new();
     match source {
+        Source::BeatSaver => return crate::beatsaver::lookup(refs).await,
         Source::Nexus(domain) => {
             for r in nexus_by_ids(domain, refs, keys.nexus.is_some() && keys.nexus_premium).await? {
                 found.insert(r.id.clone(), r);
@@ -1165,6 +1168,7 @@ pub async fn download_url(source: Source, id: &str, keys: &KeyInfo) -> Result<St
             curseforge_download_url(id, key).await
         }
         Source::Thunderstore(community) => thunderstore_download_url(community, id).await,
+        Source::BeatSaver => crate::beatsaver::song(id).await.map(|s| s.url),
         Source::Modrinth => {
             let target = need_target(keys)?;
             modrinth_file(id, target).await?.map(|f| f.url).ok_or_else(|| format!("It has no version for Minecraft {} yet.", target.label()))
